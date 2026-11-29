@@ -843,25 +843,27 @@ async function loadOpencodeProvider(
 
 /** Гонит тело через fetch провайдера Go и возвращает JSON, ушедший на провод. */
 async function sentBodyOf(
-  t: TestContext,
   provider: ProviderModule,
   url: string,
   body: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const originalFetch = globalThis.fetch;
   let captured: string | undefined;
-  globalThis.fetch = (_input, init) => {
-    const raw = init?.body;
-    if (typeof raw === "string") captured = raw;
-    return Promise.resolve(new Response("{}", { status: 200 }));
-  };
-  t.after(() => {
+  try {
+    globalThis.fetch = (_input, init) => {
+      const raw = init?.body;
+      if (typeof raw === "string") captured = raw;
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    };
+    await provider.opencodeFetch(url, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  } finally {
+    // Возврат в finally, а не через t.after: два вызова подряд в одном тесте иначе
+    // сохраняют заглушку первого как «настоящий» fetch и оставляют её следующим тестам.
     globalThis.fetch = originalFetch;
-  });
-  await provider.opencodeFetch(url, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  }
   assert.ok(captured, "тело запроса не ушло");
   return JSON.parse(captured) as Record<string, unknown>;
 }
@@ -982,18 +984,18 @@ await test(`ID сессии уходит как есть, пустой заме�
 
 // --- Go: max effort на нужном поле протокола --------------------------------------------------
 // Уровни Go: low|high|max. eve канонического max не знает и подменяет его xhigh, поэтому при
-// THINKING_EFFORT=max правка возвращает литерал max уже на проводе. Поле зависит от маршрута:
+// верхнем уровне правка возвращает литерал max уже на проводе. Поле зависит от маршрута:
 // Chat Completions читает верхний reasoning_effort, Responses — вложенный reasoning.effort.
 const GO_CHAT_URL = "https://opencode.ai/zen/go/v1/chat/completions";
 const GO_RESPONSES_URL = "https://opencode.ai/zen/go/v1/responses";
 
-await test("Go: max уходит в reasoning_effort на Chat Completions", async (t) => {
+await test("Go: max уходит в reasoning_effort на Chat Completions", async () => {
   const go = await loadOpencodeProvider(
     { THINKING_EFFORT: "max" },
     "effort=max-chat",
   );
-  const body = await sentBodyOf(t, go, GO_CHAT_URL, {
-    model: "deepseek-v4.1-flash",
+  const body = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.textModel,
     messages: [],
     reasoning_effort: "xhigh",
   });
@@ -1001,13 +1003,26 @@ await test("Go: max уходит в reasoning_effort на Chat Completions", asy
   assert.equal("reasoning" in body, false);
 });
 
-await test("Go: max уходит в reasoning.effort на Responses, верхнее поле не добавляется", async (t) => {
+await test("Go: верхняя кнопка /think (xhigh) шлёт тот же max, что и ручной max", async () => {
+  const go = await loadOpencodeProvider(
+    { THINKING_EFFORT: "xhigh" },
+    "effort=xhigh",
+  );
+  const body = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.textModel,
+    messages: [],
+    reasoning_effort: "xhigh",
+  });
+  assert.equal(body.reasoning_effort, "max");
+});
+
+await test("Go: max уходит в reasoning.effort на Responses, верхнее поле не добавляется", async () => {
   const go = await loadOpencodeProvider(
     { THINKING_EFFORT: "max" },
     "effort=max-responses",
   );
-  const body = await sentBodyOf(t, go, GO_RESPONSES_URL, {
-    model: "deepseek-v4.1-flash",
+  const body = await sentBodyOf(go, GO_RESPONSES_URL, {
+    model: go.providerConfig.textModel,
     input: [],
     reasoning: { effort: "xhigh", summary: "auto" },
   });
@@ -1015,20 +1030,38 @@ await test("Go: max уходит в reasoning.effort на Responses, верхн�
   assert.equal("reasoning_effort" in body, false);
 });
 
-await test("Go: при другом уровне тело запроса не меняется", async (t) => {
+await test("Go: чужая модель (хелпер, vision) остаётся без правки", async () => {
+  const go = await loadOpencodeProvider(
+    { THINKING_EFFORT: "max" },
+    "effort=max-other-model",
+  );
+  const chat = await sentBodyOf(go, GO_CHAT_URL, {
+    model: `${go.providerConfig.textModel}-helper`,
+    messages: [],
+  });
+  assert.equal("reasoning_effort" in chat, false);
+  const responses = await sentBodyOf(go, GO_RESPONSES_URL, {
+    model: go.providerConfig.visionModel,
+    input: [],
+    reasoning: { effort: "low" },
+  });
+  assert.deepEqual(responses.reasoning, { effort: "low" });
+});
+
+await test("Go: при другом уровне тело запроса не меняется", async () => {
   const go = await loadOpencodeProvider(
     { THINKING_EFFORT: "high" },
     "effort=high",
   );
   const original = {
-    model: "deepseek-v4.1-flash",
+    model: go.providerConfig.textModel,
     input: [],
     reasoning: { effort: "xhigh" },
   };
-  const responses = await sentBodyOf(t, go, GO_RESPONSES_URL, original);
+  const responses = await sentBodyOf(go, GO_RESPONSES_URL, original);
   assert.deepEqual(responses, original);
-  const chat = await sentBodyOf(t, go, GO_CHAT_URL, {
-    model: "deepseek-v4.1-flash",
+  const chat = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.textModel,
     messages: [],
   });
   assert.equal("reasoning_effort" in chat, false);

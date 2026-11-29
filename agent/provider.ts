@@ -205,19 +205,27 @@ export const opencodeFetch: typeof fetch = (input, init) => {
 
 /**
  * max effort: каталог Go отдаёт уровни low|high|max, а eve знает только xhigh и молча
- * подменяет им max. При THINKING_EFFORT=max правило кладёт max в тело запроса уже на
- * проводе, но поле зависит от протокола: Chat Completions читает верхний
- * reasoning_effort, Responses — вложенный reasoning.effort. Пишем то, которое прочтёт
- * маршрут из адреса запроса; при любом другом уровне тело не трогаем.
+ * подменяет им max. При верхнем уровне правило кладёт max в тело запроса уже на проводе,
+ * но поле зависит от протокола: Chat Completions читает верхний reasoning_effort,
+ * Responses — вложенный reasoning.effort. Пишем то, которое прочтёт маршрут из адреса
+ * запроса; при любом другом уровне тело не трогаем.
+ *
+ * Верхний уровень приходит двумя значениями: max — если владелец выставил его руками, и
+ * xhigh — если выбрал верхнюю кнопку в /think (каталог Go отдаёт max, а мастер показывает
+ * его как xhigh, единственный уровень, который eve пропускает наружу). На проводе оба
+ * означают одно и то же. Модель сверяем с выбранной текстовой: у хелперов и vision-фоллбэка
+ * свой id и своя каталоговая запись, и "max" там может отвалиться с 400.
  */
-const MAX_EFFORT_REQUESTED =
-  (process.env.THINKING_EFFORT ?? "").toLowerCase() === "max";
+const MAX_EFFORT_REQUESTED = ["max", "xhigh"].includes(
+  (process.env.THINKING_EFFORT ?? "").toLowerCase(),
+);
 
 function withMaxEffort(url: string, body: unknown): string | undefined {
   if (!MAX_EFFORT_REQUESTED || typeof body !== "string") return undefined;
   try {
     const parsed: unknown = JSON.parse(body);
     if (!isRecord(parsed)) return undefined;
+    if (parsed.model !== providerConfig.textModel) return undefined;
     if (url.endsWith("/responses")) {
       const reasoning = isRecord(parsed.reasoning) ? parsed.reasoning : {};
       if (String(reasoning.effort ?? "").toLowerCase() === "max")
