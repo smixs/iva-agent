@@ -193,7 +193,8 @@ export const opencodeFetch: typeof fetch = (input, init) => {
     init?.headers ?? (input instanceof Request ? input.headers : undefined),
   );
   headers.set("user-agent", IVA_USER_AGENT);
-  const body = withMaxEffort(init?.body);
+  const url = String(input instanceof Request ? input.url : input);
+  const body = withMaxEffort(url, init?.body);
   if (body !== undefined) {
     // Длина тела изменилась: заголовок SDK пересчитывать нечем, пусть его считает fetch.
     headers.delete("content-length");
@@ -204,18 +205,28 @@ export const opencodeFetch: typeof fetch = (input, init) => {
 
 /**
  * max effort: каталог Go отдаёт уровни low|high|max, а eve знает только xhigh и молча
- * подменяет им max. При THINKING_EFFORT=max правило ставит reasoning_effort:max в тело
- * запроса уже на проводе; при любом другом уровне тело не трогаем.
+ * подменяет им max. При THINKING_EFFORT=max правило кладёт max в тело запроса уже на
+ * проводе, но поле зависит от протокола: Chat Completions читает верхний
+ * reasoning_effort, Responses — вложенный reasoning.effort. Пишем то, которое прочтёт
+ * маршрут из адреса запроса; при любом другом уровне тело не трогаем.
  */
 const MAX_EFFORT_REQUESTED =
   (process.env.THINKING_EFFORT ?? "").toLowerCase() === "max";
 
-function withMaxEffort(body: unknown): string | undefined {
+function withMaxEffort(url: string, body: unknown): string | undefined {
   if (!MAX_EFFORT_REQUESTED || typeof body !== "string") return undefined;
   try {
     const parsed: unknown = JSON.parse(body);
     if (!isRecord(parsed)) return undefined;
-    if (String(parsed.reasoning_effort ?? "").toLowerCase() === "max") return undefined;
+    if (url.endsWith("/responses")) {
+      const reasoning = isRecord(parsed.reasoning) ? parsed.reasoning : {};
+      if (String(reasoning.effort ?? "").toLowerCase() === "max")
+        return undefined;
+      parsed.reasoning = { ...reasoning, effort: "max" };
+      return JSON.stringify(parsed);
+    }
+    if (String(parsed.reasoning_effort ?? "").toLowerCase() === "max")
+      return undefined;
     parsed.reasoning_effort = "max";
     return JSON.stringify(parsed);
   } catch {
@@ -236,7 +247,13 @@ export const thinkingEffort = EFFORTS.includes(effortRaw)
 // (provider-default|none|minimal|low|medium|high|xhigh) — канонического "max" там нет,
 // и с ним определение агента не проходит сборку. Поэтому max уезжает как xhigh:
 // OpenAI-compatible шлюзы (OpenCode Go) понимают xhigh и сами упираются в свой потолок.
-const COMPATIBLE_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
+const COMPATIBLE_EFFORTS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+] as const;
 type CompatibleEffort = (typeof COMPATIBLE_EFFORTS)[number];
 const compatibleEffort = effortRaw === "max" ? "xhigh" : effortRaw;
 // CUSTOM_REASONING=1 (.env): владелец custom-эндпоинта подтверждает, что тот понимает
