@@ -150,9 +150,9 @@ iva plugin marketplace remove your-plugins
 ```
 
 The default list is `smixs/iva-plugins`, and it stays in place when you add your own. It is
-the one list that is reviewed: an entry gets there by a pull request, after a maintainer has
+the one list that is reviewed: an entry gets there by a pull request, after Codex has
 read the commit it names — what starts on the machine, which keys are read, where the plugin
-connects (ADR-0029). The same plugins, with their authors and repositories, are at
+connects (ADR-0029, ADR-0032). The same plugins, with their authors and repositories, are at
 [iva-agent.com/plugins](https://iva-agent.com/plugins). Being listed means that commit was
 read; it does not make a plugin safe for every machine, so [What you risk](#what-you-risk)
 still applies. To get your own plugin listed, follow
