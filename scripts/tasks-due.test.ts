@@ -242,6 +242,41 @@ await test("update explicitly clears a deadline and accepts a previously absent 
   }
 });
 
+await test("update changes text and priority in place, keeping id, due and creation date", async () => {
+  reset([original()]);
+  const answer = await call({
+    action: "update",
+    id: 117,
+    text: "позвонить Ивану",
+    priority: "low",
+  });
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.deepEqual(read()[0], {
+    ...original(),
+    text: "позвонить Ивану",
+    priority: "low",
+  });
+  const both = await call({
+    action: "update",
+    id: 117,
+    text: "позвонить Ивану завтра",
+    due: "2026-09-24",
+    expectedDue: "завтра",
+  });
+  assert.equal(both.ok, true, JSON.stringify(both));
+  assert.equal(read()[0].text, "позвонить Ивану завтра");
+  assert.equal(read()[0].due, "2026-09-24");
+  const stale = await call({
+    action: "update",
+    id: 117,
+    text: "не должно записаться",
+    due: null,
+    expectedDue: "завтра",
+  });
+  assert.equal(stale.ok, false);
+  assert.equal(read()[0].text, "позвонить Ивану завтра");
+});
+
 await test("missing update fields, unknown ids, stale deadlines and invalid dates do not write", async () => {
   reset([original()]);
   const attempts: Input[] = [
