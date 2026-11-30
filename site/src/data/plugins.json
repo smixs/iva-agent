@@ -1,6 +1,6 @@
 {
   "list": "https://github.com/smixs/iva-plugins",
-  "commit": "158ef62d308b99aef42d296188df54a647526a5f",
+  "commit": "a3c3965129488381a5bab58d58d879b8839709d4",
   "categories": [
     {
       "id": "voice",
@@ -41,7 +41,7 @@
       "repository": "https://github.com/smixs/iva-plugins/tree/main/trace",
       "added": "2026-08-18",
       "version": "0.1.1",
-      "commit": "158ef62d308b99aef42d296188df54a647526a5f",
+      "commit": "a3c3965129488381a5bab58d58d879b8839709d4",
       "summary": {
         "en": "A viewer for Iva's turn journal: the schema of Iva with the path of a turn lit across it, a feed of turns and a replay. You see what Iva did in a turn, step by step, and where the time went.",
         "ru": "Просмотр журнала ходов Ивы: схема Ивы, на которой подсвечен путь хода, лента ходов и повтор. Видно, что Ива делала в ходе шаг за шагом и куда ушло время."
@@ -80,7 +80,7 @@
       "repository": "https://github.com/smixs/iva-plugins/tree/main/hello",
       "added": "2026-08-18",
       "version": "0.1.1",
-      "commit": "158ef62d308b99aef42d296188df54a647526a5f",
+      "commit": "a3c3965129488381a5bab58d58d879b8839709d4",
       "summary": {
         "en": "The smallest plugin that carries code: one skill and one tool that greets by name. Copy the folder, rename it, and the whole path of a code plugin is already wired.",
         "ru": "Самый маленький плагин с кодом: один скилл и один инструмент, который здоровается по имени. Скопируйте папку, переименуйте, и весь путь плагина с кодом уже собран."
@@ -117,7 +117,7 @@
       "repository": "https://github.com/smixs/yandex-taxi-skill",
       "added": "2026-11-22",
       "version": "1.1.0",
-      "commit": "158ef62d308b99aef42d296188df54a647526a5f",
+      "commit": "a3c3965129488381a5bab58d58d879b8839709d4",
       "summary": {
         "en": "Iva orders Yandex Taxi in a browser from your account: she quotes the price, picks the tariff and the card, places the order and watches where the car is. Nothing is ordered without your explicit yes.",
         "ru": "Ива заказывает Яндекс Такси в браузере от вашего аккаунта: называет цену, выбирает тариф и карту, оформляет заказ и следит, где машина. Без вашего явного «да» заказ не делается."
@@ -158,8 +158,8 @@
       "version": "0.6.2",
       "commit": "6653001a5a22ab5dfc6b349405a8a32cdba42916",
       "summary": {
-        "en": "Iva answers with voice messages in Telegram. A speak button appears under long answers, and you can ask her to read any text aloud. Two engines to choose from at install: paid OpenRouter voices or the free local Silero.",
-        "ru": "Ива отвечает голосовыми сообщениями в Telegram. Под длинными ответами появляется кнопка озвучки, и любой текст можно попросить озвучить. Два движка на выбор при установке: платные голоса OpenRouter или бесплатный локальный Silero."
+        "en": "Iva answers with voice messages in Telegram. A speak button appears under long answers, and you can ask her to read any text aloud. Two engines to choose from at install: paid OpenRouter voices or the free local Silero. For now the free engine works only on the author's server: the path to its model is hard-coded.",
+        "ru": "Ива отвечает голосовыми сообщениями в Telegram. Под длинными ответами появляется кнопка озвучки, и любой текст можно попросить озвучить. Два движка на выбор при установке: платные голоса OpenRouter или бесплатный локальный Silero. Бесплатный движок пока работает только на сервере автора: в код вшит путь к его модели."
       },
       "runs": {
         "en": "Code inside the agent's process: three tools and two hooks. It starts ffmpeg, and for the free engine a Python script with the Silero model that you install yourself. It reads the bot token to send voice messages.",
