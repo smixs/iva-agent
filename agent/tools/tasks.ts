@@ -66,7 +66,7 @@ function isTask(value: unknown): value is Task {
 export default defineTool({
   description:
     "Задачи: add (text, priority, due), list (includeDone; по умолчанию — незавершённые), " +
-    "update (id, due, expectedDue — прежний срок из list), done (id), " +
+    "update (id и что менять: text, priority, due; для due ещё expectedDue — прежний срок из list), done (id), " +
     "remove (id; закрывает как удалённую, запись и номер остаются). " +
     "Срок — календарная дата YYYY-MM-DD, null — без срока. Для относительных сроков и " +
     "исправления старых записей загрузи skill task-management. Задачи не выдумываются из памяти: список ведёт тул.",
@@ -174,24 +174,38 @@ async function run({
       return { ok: true, count: items.length, tasks: items };
     }
     case "update": {
-      if (!id || due === undefined || expectedDue === undefined)
+      if (
+        !id ||
+        (text === undefined && priority === undefined && due === undefined)
+      )
         return {
           ok: false,
           error:
-            'Для update нужны id, due и expectedDue из list: {action:"update",id:117,due:"2026-09-24",expectedDue:"завтра"}. ' +
+            'Для update нужны id и хотя бы одно из text, priority, due: {action:"update",id:117,text:"новый текст",priority:"high"}. ' +
+            'Для due ещё нужен expectedDue из list: {action:"update",id:117,due:"2026-09-24",expectedDue:"завтра"}. ' +
             "due:null очищает срок; expectedDue:null означает, что срока не было.",
+        };
+      if (due !== undefined && expectedDue === undefined)
+        return {
+          ok: false,
+          error:
+            'Для смены due нужен expectedDue из list: {action:"update",id:117,due:"2026-09-24",expectedDue:"завтра"}. ' +
+            "expectedDue:null означает, что срока не было.",
         };
       const task = tasks.find((item) => item.id === id);
       if (!task) return { ok: false, error: `Задача ${id} не найдена` };
       if (task.removedAt !== undefined)
         return { ok: false, error: `Задача ${id} удалена` };
-      if (task.due !== expectedDue)
+      if (due !== undefined && task.due !== expectedDue)
         return {
           ok: false,
           error: `Срок задачи ${id} изменился. Повтори list и проверь актуальный срок перед update.`,
           current: task,
         };
-      task.due = due;
+      // id и createdAt остаются прежними: на номер задачи могут ссылаться.
+      if (text !== undefined) task.text = text;
+      if (priority !== undefined) task.priority = priority;
+      if (due !== undefined) task.due = due;
       await save(tasks);
       return { ok: true, updated: task };
     }
