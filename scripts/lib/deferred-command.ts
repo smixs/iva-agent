@@ -71,7 +71,9 @@ export function fromTurn(dir: string, argv: readonly string[]) {
   if (process.env.IVA_AGENT_TURN !== "1") return null;
   if (
     argv[0] === "plugin" &&
-    "trust enable update sync install-proposal".split(" ").includes(argv[1])
+    "trust enable update sync install-proposal install-menu"
+      .split(" ")
+      .includes(argv[1])
   ) {
     console.error("это ставится по тапу владельца: iva plugin propose <папка>");
     process.exitCode = 1;

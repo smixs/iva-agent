@@ -10,6 +10,7 @@
 // конфиг, а жаловаться на значения будет схема самого расширения.
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
+import { writeFileAtomicSync } from "./fs-atomic.ts";
 import { dataDir } from "./data-dir.ts";
 import { pluginConfigFile, pluginEnvFile } from "./plugin-store.ts";
 
@@ -122,4 +123,78 @@ export function expandPluginEnv(name: string, template: string): string {
     }
     return "";
   });
+}
+
+function formatEnvValue(value: string): string {
+  if (/[\r\n]/u.test(value))
+    throw new Error("plugin env values must be single-line");
+  if (value === "" || /[\s#"'`\\$]/u.test(value))
+    return JSON.stringify(value);
+  return value;
+}
+
+/**
+ * Записать или удалить одну переменную в `data/custom/plugins/<name>.env`.
+ * Атомарно, с правами `0600` (файл держит секреты плагина). Остальные строки и
+ * комментарии файла сохраняются.
+ */
+export function writePluginEnvValue(
+  name: string,
+  key: string,
+  value: string | null,
+  dir: string = dataDir(),
+): void {
+  const file = pluginEnvFile(dir, name);
+  let lines: string[] = [];
+  try {
+    lines = readFileSync(file, "utf8").split(/\r?\n/u);
+    if (lines.length > 0 && lines.at(-1) === "") lines.pop();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const keyPattern = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`, "u");
+  const next: string[] = [];
+  let replaced = false;
+  for (const line of lines) {
+    if (keyPattern.test(line)) {
+      if (value !== null && !replaced) {
+        next.push(`${key}=${formatEnvValue(value)}`);
+        replaced = true;
+      }
+      continue;
+    }
+    next.push(line);
+  }
+  if (value !== null && !replaced) {
+    next.push(`${key}=${formatEnvValue(value)}`);
+  }
+  const body = next.length > 0 ? `${next.join("\n")}\n` : "";
+  writeFileAtomicSync(file, body, { mode: 0o600 });
+}
+
+/**
+ * Записать или удалить одно верхнеуровневое поле в `data/custom/plugins/<name>.config.json`.
+ * Атомарно; если файл повреждён — кидает ошибку вместо молчаливой перезаписи.
+ */
+export function writePluginConfigValue(
+  name: string,
+  key: string,
+  value: unknown,
+  dir: string = dataDir(),
+): void {
+  const state = readPluginConfigState(name, dir);
+  if (state.state === "damaged")
+    throw new Error(`${name}.config.json is damaged: ${state.reason}`);
+  const next: Record<string, unknown> =
+    state.state === "loaded" ? { ...state.values } : {};
+  if (value === undefined || value === null || value === "") {
+    delete next[key];
+  } else {
+    next[key] = value;
+  }
+  writeFileAtomicSync(
+    pluginConfigFile(dir, name),
+    `${JSON.stringify(next, null, 2)}\n`,
+    { mode: 0o600 },
+  );
 }

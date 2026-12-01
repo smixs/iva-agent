@@ -29,7 +29,27 @@ import {
   listPluginSkills,
   type PluginSkillRef,
 } from "./plugin-skills.ts";
+import {
+  PLUGIN_MENU_FILE,
+  parsePluginMenu,
+  type PluginMenu,
+} from "./plugin-menu.ts";
 import { isRecord } from "../../packages/guards/index.ts";
+
+export type {
+  LocalizedText,
+  PluginMenu,
+  PluginMenuAction,
+  PluginMenuActionStyle,
+  PluginMenuCommand,
+  PluginMenuField,
+  PluginMenuOption,
+} from "./plugin-menu.ts";
+export {
+  PLUGIN_MENU_SCHEMA_URL,
+  localizeText,
+  menuCommandLines,
+} from "./plugin-menu.ts";
 
 export const PLUGIN_SCHEMA_URL =
   "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
@@ -124,6 +144,8 @@ export type PluginReport = {
   readonly code: boolean;
   /** Принятые сервисы `sh.iva/services/<svc>/service.json`. */
   readonly services: Readonly<Record<string, PluginService>>;
+  /** Декларативный экран плагина `sh.iva/menu.json` (ADR-0033). */
+  readonly menu: PluginMenu | null;
   /** Всё, что пропущено или проигнорировано, — поимённо, без молчаливых потерь. */
   readonly diagnostics: readonly string[];
 };
@@ -626,6 +648,36 @@ async function readServices(
   return services;
 }
 
+async function readPluginMenu(
+  root: string,
+  diagnostics: string[],
+): Promise<PluginMenu | null> {
+  const file = join(root, IVA_NAMESPACE, PLUGIN_MENU_FILE);
+  const label = `${IVA_NAMESPACE}/${PLUGIN_MENU_FILE}`;
+  let stat;
+  try {
+    stat = await lstat(file);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT")
+      diagnostics.push(`${label}: unreadable: ${reason(error)}`);
+    return null;
+  }
+  if (!stat.isFile()) {
+    diagnostics.push(`${label}: not a regular file; menu component skipped`);
+    return null;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
+    diagnostics.push(
+      `${label}: not valid JSON (${reason(error)}); menu component skipped`,
+    );
+    return null;
+  }
+  return parsePluginMenu(root, raw, executableProblem, diagnostics, label);
+}
+
 /**
  * Прочитать папку плагина. Никогда не кидает: отчёт с `manifest: null` — это
  * отказ плагину целиком, диагностики объясняют причину.
@@ -640,6 +692,7 @@ export async function readPlugin(root: string): Promise<PluginReport> {
     mcp: {},
     code: false,
     services: {},
+    menu: null,
     diagnostics: [...diagnostics, why],
   });
 
@@ -702,6 +755,7 @@ export async function readPlugin(root: string): Promise<PluginReport> {
       mcp,
       code,
       services: ours ? await readServices(resolvedRoot, diagnostics) : {},
+      menu: ours ? await readPluginMenu(resolvedRoot, diagnostics) : null,
       diagnostics,
     };
   } catch (error) {

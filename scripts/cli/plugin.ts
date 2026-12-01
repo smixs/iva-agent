@@ -259,18 +259,28 @@ ${C.b}iva plugin${C.x} — ${translate("install and manage plugins", "устан
       throw new Error(
         "plugins are not available: the agent tree is missing — run: iva update",
       );
-    if (sub === "propose" || sub === "install-proposal")
+    if (
+      sub === "propose" ||
+      sub === "install-proposal" ||
+      sub === "install-menu"
+    )
       return runProposal(core, sub, rest);
     return run(core, sub, rest);
   }
 
   async function runProposal(
     core: PluginCore,
-    sub: "propose" | "install-proposal",
+    sub: "propose" | "install-proposal" | "install-menu",
     argv: readonly string[],
   ): Promise<void> {
     const { proposal } = commandsFor(core, argv);
     if (sub === "propose") return proposal.propose();
+    if (sub === "install-menu")
+      return proposal.installMenu((source) =>
+        commandsFor(core, [source, "--trust"]).install.add({
+          fromProposal: true,
+        }),
+      );
     // Только из Bridge, по тапу владельца: `add` копии одним вызовом, с доверием.
     return proposal.installProposal((folder, digest12, source) =>
       commandsFor(core, [folder, "--trust"]).install.add({
