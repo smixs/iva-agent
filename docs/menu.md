@@ -10,16 +10,17 @@ The menu lives in the long-poll bridge, not the agent. That has three consequenc
 ⚙️ Settings
 [🧠 Model]     [💬 Chat]
 [💾 Memory]    [🔗 Connections]
-[⏰ Schedule]  [🛠 System]
-[✖ Close]
+[🧩 Plugins]   [⏰ Schedule]
+[🛠 System]    [✖ Close]
 ```
 
-Each of the six sections opens its own sub-menu with a **‹ Menu** button back to the root, and every leaf screen has a **‹ Back** button back to its section:
+Each section opens its sub-menu (or the Plugins screen directly) with a **‹ Menu** button back to the root, and every leaf screen has a **‹ Back** button back to its section:
 
 - **🧠 Model** — 🧠 Model (`/model`), 🤔 Thinking (`/think`), 🔍 Search, 🔀 New messages
 - **💬 Chat** — 💬 Rich replies, 🎤 Voice, 🌐 Language, 🎭 Character
 - **💾 Memory** — 💾 Memory, 🧩 Skills
 - **🔗 Connections** — 🔗 Google, 📡 Userbot, 🤝 Colleagues (off by default)
+- **🧩 Plugins** — Installed plugins, one-tap Marketplace install, trust/enable/update/remove, and declarative `sh.iva/menu.json` Plugin screens ([ADR-0033](adr/0033-declarative-plugin-screens-in-menu.md))
 - **⏰ Schedule** — ⏰ Timers, 🔔 Notices
 - **🛠 System** — 📊 Status, 🛠 Maintenance, ✨ New menu / ◀︎ Classic menu
 

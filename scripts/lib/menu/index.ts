@@ -45,6 +45,7 @@ import core from "./core.ts";
 import userbot from "./userbot.ts";
 import gws from "./gws.ts";
 import colleagues from "./colleagues.ts";
+import plugins from "./plugins.ts";
 import crons from "./crons.ts";
 import notices from "./notices.ts";
 import skills from "./skills.ts";
@@ -196,6 +197,7 @@ export const SCREENS = {
   ub: userbot,
   gws,
   col: colleagues,
+  plg: plugins,
   cron: crons,
   ntc: notices,
   sk: skills,

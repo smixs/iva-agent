@@ -36,6 +36,7 @@ const englishRootButtons: Array<[string, string]> = [
   ["💬 Chat", "iva_menu:gc:o"],
   ["💾 Memory", "iva_menu:gmem:o"],
   ["🔗 Connections", "iva_menu:gcon:o"],
+  ["🧩 Plugins", "iva_menu:plg:o"],
   ["⏰ Schedule", "iva_menu:gsch:o"],
   ["🛠 System", "iva_menu:gsys:o"],
   ["✖ Close", "iva_menu:r:x"],
@@ -46,12 +47,13 @@ const russianRootButtons: Array<[string, string]> = [
   ["💬 Общение", "iva_menu:gc:o"],
   ["💾 Память", "iva_menu:gmem:o"],
   ["🔗 Подключения", "iva_menu:gcon:o"],
+  ["🧩 Плагины", "iva_menu:plg:o"],
   ["⏰ Расписание", "iva_menu:gsch:o"],
   ["🛠 Система", "iva_menu:gsys:o"],
   ["✖ Закрыть", "iva_menu:r:x"],
 ];
 
-test("root shows exactly six sections plus Close in English", () => {
+test("root shows exactly seven sections plus Close in English", () => {
   const state = { page: 3 };
   const view = root.render(state, makeCtx("en"));
 
@@ -109,7 +111,7 @@ test("root exposes the top-level screen contract", () => {
   assert.equal(root.on("ignored", [], {}, makeCtx("en")), undefined);
 });
 
-test("every one of the 16 legacy items, Colleagues, and menu-style switch is reachable from root", () => {
+test("every one of the 16 legacy items, Colleagues, Plugins, and menu-style switch is reachable from root", () => {
   const prev = process.env.ASSISTANT_DATA_DIR;
   const dir = tempDir("iva-menu-walk-");
   try {
@@ -121,14 +123,23 @@ test("every one of the 16 legacy items, Colleagues, and menu-style switch is rea
     const ctx = makeCtx("ru");
 
     const rootButtons = buttonsOf(root.render({}, ctx).text);
-    const groupSids = rootButtons
+    const rootSids = rootButtons
       .filter(([, data]) => data !== "iva_menu:r:x")
       .map(([, data]) => {
         const match = /^iva_menu:([^:]+):o$/u.exec(data);
         assert.ok(match, `unexpected root callback: ${data}`);
         return match[1];
       });
-    assert.deepEqual(groupSids, ["gm", "gc", "gmem", "gcon", "gsch", "gsys"]);
+    assert.deepEqual(rootSids, [
+      "gm",
+      "gc",
+      "gmem",
+      "gcon",
+      "plg",
+      "gsch",
+      "gsys",
+    ]);
+    const groupSids = rootSids.filter((sid) => sid !== "plg");
 
     const expectedGroups: Record<string, Array<[string, string]>> = {
       gm: [
@@ -233,6 +244,7 @@ test("every one of the 16 legacy items, Colleagues, and menu-style switch is rea
       );
     }
     assert.equal(discovered.get("iva_menu:col:o"), "gcon");
+    assert.equal(SCREENS.plg.parent, "r");
     assert.equal(discovered.get("iva_menu:svc:menu:rich"), "gsys");
 
     // Verify every exported group screen is registered in SCREENS.
@@ -248,7 +260,7 @@ test("every one of the 16 legacy items, Colleagues, and menu-style switch is rea
   }
 });
 
-test("createMenu engine navigates from root into every one of the 16 legacy items and toggles Colleagues", async () => {
+test("createMenu engine navigates from root into every one of the 16 legacy items, Colleagues, and Plugins", async () => {
   const prevData = process.env.ASSISTANT_DATA_DIR;
   const prevVault = process.env.ASSISTANT_VAULT_DIR;
   const rootDir = tempDir("iva-menu-e2e-");
@@ -354,6 +366,14 @@ test("createMenu engine navigates from root into every one of the 16 legacy item
     assert.equal(st.screen, "col");
     await tap("iva_menu:col:set:0");
     assert.equal(st.screen, "col");
+    await tap("iva_menu:r:o");
+    assert.equal(st.screen, "r");
+
+    // Open Plugins directly from root and return back.
+    await tap("iva_menu:plg:o");
+    assert.equal(st.screen, "plg");
+    await tap("iva_menu:r:o");
+    assert.equal(st.screen, "r");
   } finally {
     if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
     else process.env.ASSISTANT_DATA_DIR = prevData;

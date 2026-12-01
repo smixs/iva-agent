@@ -70,7 +70,11 @@ import {
 } from "../lib/telegram-reset-intent.ts";
 import { deliverDirectUpdate } from "./routing.ts";
 import { parseUpdateCallbackData } from "./update-callback.ts";
-import { handleUpdateCallback, handleUpdateCheck } from "./update-flow.ts";
+import {
+  handleUpdateCallback,
+  handleUpdateCheck,
+  launchIvaCommand,
+} from "./update-flow.ts";
 import {
   endWizard,
   flows,
@@ -450,6 +454,10 @@ const menu = createMenu({
     handleModelCmd,
     handleThinkCmd,
     handleUpdateCheck,
+    launchIva: async (unit: string, args: string[]) => {
+      const res = await launchIvaCommand(unit, args);
+      return { ok: res.ok, ...(res.ok ? {} : { error: res.msg }) };
+    },
   },
 });
 

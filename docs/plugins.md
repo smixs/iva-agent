@@ -234,10 +234,11 @@ index truncates the description to 120 UTF-16 code units.
 
 ### Code: an eve Extension under `sh.iva/`
 
-`sh.iva` is Iva's namespace, and it holds two different things: an eve Extension, which is
-`sh.iva/package.json`, and services, which are `sh.iva/services/<svc>/service.json`. Either
-alone is fine. The manifest has to declare the namespace in both cases — a `sh.iva/` no
-manifest claims is ignored, with a diagnostic in `iva plugin list`.
+`sh.iva` is Iva's namespace, and it holds three different things: an eve Extension, which is
+`sh.iva/package.json`, long-running services under `sh.iva/services/<svc>/service.json`, and an
+optional **Plugin screen** in `sh.iva/menu.json` (ADR-0033). Any one alone is fine. The manifest
+has to declare the namespace in all cases — a `sh.iva/` no manifest claims is ignored, with a
+diagnostic in `iva plugin list`.
 
 For code, declare the key and put a real eve Extension package in the folder:
 
@@ -366,6 +367,56 @@ its units, and `iva plugin update` restarts them onto the code it just brought.
 
 Units are Linux-only. On a machine without systemd the commands print `no systemd` and carry
 on: state is still recorded, so the same installation on a server brings the processes up.
+
+### Plugin screen: `sh.iva/menu.json`
+
+Every installed plugin appears under `/menu → 🧩 Plugins`, where you can also browse and install
+plugins from your marketplaces with one tap. By default a plugin gets its status, enable/disable,
+trust/untrust, update and remove controls.
+
+A plugin that needs settings, a status check or a sign-in flow can add a declarative
+`sh.iva/menu.json` (with `"extensions": { "sh.iva": {} }` in `plugin.json`; ADR-0033):
+
+```json
+{
+  "$schema": "https://iva-agent.com/schemas/1.0.0/menu.schema.json",
+  "title": { "en": "My Plugin", "ru": "Мой плагин" },
+  "status": { "command": "node", "args": ["helper.ts", "status"] },
+  "fields": [
+    {
+      "id": "model",
+      "label": { "en": "Model", "ru": "Модель" },
+      "target": "env",
+      "key": "MY_MODEL",
+      "type": "select",
+      "allowEmpty": true,
+      "optionsCommand": { "command": "node", "args": ["helper.ts", "models"] }
+    }
+  ],
+  "actions": [
+    {
+      "id": "login",
+      "label": { "en": "Sign in", "ru": "Войти" },
+      "kind": "auth-code",
+      "command": "node",
+      "args": ["helper.ts", "login"],
+      "style": "success"
+    }
+  ]
+}
+```
+
+- **Fields** write to `data/custom/plugins/<name>.env` (`target: "env"`, restarts only the
+  plugin's own units) or `data/custom/plugins/<name>.config.json` (`target: "config"`, offers a
+  restart button). Supported types: `select`, `toggle`, `text`, `secret` (private chat only;
+  message deleted right away).
+- **Commands** (`status`, `optionsCommand`, `actions`) follow the exact same trust boundary as
+  `mcp.json`: nothing runs while the plugin is untrusted, every command is disclosed before
+  trust, and each command runs with the narrow MCP environment (`PATH`, `HOME`, `PLUGIN_ROOT`,
+  `PLUGIN_DATA` and `<name>.env` — never the agent's `.env`).
+- **`auth-code` actions** stream the first `https://` sign-in URL to the private chat, wait for
+  the pasted code or callback URL, delete the owner's message and feed the line to the process's
+  `stdin`.
 
 ## Check it
 

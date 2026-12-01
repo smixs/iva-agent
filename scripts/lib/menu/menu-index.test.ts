@@ -547,7 +547,7 @@ test("group text cannot mutate a pending menu setting", async () => {
 // Кнопка корня или раздела, чей sid не зарегистрирован в SCREENS, в Telegram превращается
 // в вечный спиннер: движок гасит спиннер, ищет экран, не находит и молча выходит. Ни tsgo,
 // ни линт этого не видят — sid живёт в строке callback_data. Обходим всё дерево от корня.
-test("every button in root and its six sections resolves to a registered screen, and no screen is orphaned", () => {
+test("every button in root and its sections resolves to a registered screen, and no screen is orphaned", () => {
   const ctx = {
     tr: (_english: string, russian: string) => russian,
   };
@@ -571,17 +571,18 @@ test("every button in root and its six sections resolves to a registered screen,
     );
     if (reachable.has(sid)) continue;
     reachable.add(sid);
-    // Разделы (parent === "r") раскрываем дальше до листовых экранов.
-    if (Object.hasOwn(SCREENS, sid)) {
+    // Статические разделы-группы (gm..gsys, parent === "r") раскрываем дальше до листовых экранов.
+    // Динамические верхнеуровневые экраны вроде plg самодостаточны и требуют dataDir в deps.
+    if (Object.hasOwn(SCREENS, sid) && sid !== "plg") {
       const mod = SCREENS[sid as keyof typeof SCREENS] as {
         parent?: string | null;
         render?: (
           st: Record<string, unknown>,
           c: typeof ctx,
-        ) => { text: string } | Promise<{ text: string }>;
+        ) => { text: string };
       };
       if (mod.parent === "r" && typeof mod.render === "function") {
-        const view = mod.render({}, ctx) as { text: string };
+        const view = mod.render({}, ctx);
         for (const childSid of sidsOf(view.text)) queue.push(childSid);
       }
     }
