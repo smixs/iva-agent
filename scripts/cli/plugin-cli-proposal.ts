@@ -257,5 +257,43 @@ export function createPluginProposalCommands(
     if (failure !== null) throw new Error(failure);
   }
 
-  return { propose, installProposal };
+  /**
+   * Установка плагина из `/menu → 🧩 Плагины → ➕ Из списка` по прямому тапу владельца
+   * (ADR-0033): идёт вне хода модели, с доверием, и шлёт владельцу итог с кнопкой
+   * прямого перехода на экран только что поставленного плагина.
+   */
+  async function installMenu(
+    addSource: (source: string) => Promise<PendingCount | null>,
+  ): Promise<void> {
+    const source = (args[0] ?? "").trim();
+    if (!source || source.startsWith("-"))
+      throw new Error("iva plugin install-menu <name|source>");
+    const owner = ownerChat();
+    const label = source.includes("@") ? source.slice(0, source.indexOf("@")) : source;
+    let failure: string | null = null;
+    let count: PendingCount | null = null;
+    try {
+      count = await addSource(source);
+    } catch (error) {
+      failure = errorText(error);
+    }
+    const openBtn =
+      failure === null && /^[a-z0-9][a-z0-9.-]{0,40}$/u.test(label)
+        ? `\n\n<tg-button type="callback_data" style="success" data="iva_menu:plg:p:${label}">${translate(`Open ${label}`, `Открыть ${label}`)}</tg-button>`
+        : "";
+    const text =
+      failure === null
+        ? `${withCountNotice(installedText(translate, label), count)}${openBtn}`
+        : notInstalledText(translate, label, failure);
+    const sent = await (
+      await textSender()
+    )(owner.token, owner.chat, text, {
+      retryTransient: true,
+    });
+    if (!sent.ok) bad(`Telegram send failed: ${sent.error}`);
+    else await count?.send();
+    if (failure !== null) throw new Error(failure);
+  }
+
+  return { propose, installProposal, installMenu };
 }

@@ -72,6 +72,8 @@ export function createPluginTrustCommands(context: PluginCliContext) {
       lines.push(
         `service ${service}: ${[declared.command, ...(declared.args ?? [])].join(" ")}`,
       );
+    for (const line of core.reader.menuCommandLines(report.menu))
+      lines.push(line);
     return lines;
   }
 
