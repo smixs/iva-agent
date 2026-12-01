@@ -1,6 +1,6 @@
 {
   "list": "https://github.com/smixs/iva-plugins",
-  "commit": "a3c3965129488381a5bab58d58d879b8839709d4",
+  "commit": "48fcc97c83922fe9f0445b5bf4ed5dc8ee200d29",
   "categories": [
     {
       "id": "voice",
@@ -41,7 +41,7 @@
       "repository": "https://github.com/smixs/iva-plugins/tree/main/trace",
       "added": "2026-08-18",
       "version": "0.1.1",
-      "commit": "a3c3965129488381a5bab58d58d879b8839709d4",
+      "commit": "48fcc97c83922fe9f0445b5bf4ed5dc8ee200d29",
       "summary": {
         "en": "A viewer for Iva's turn journal: the schema of Iva with the path of a turn lit across it, a feed of turns and a replay. You see what Iva did in a turn, step by step, and where the time went.",
         "ru": "Просмотр журнала ходов Ивы: схема Ивы, на которой подсвечен путь хода, лента ходов и повтор. Видно, что Ива делала в ходе шаг за шагом и куда ушло время."
@@ -80,7 +80,7 @@
       "repository": "https://github.com/smixs/iva-plugins/tree/main/hello",
       "added": "2026-08-18",
       "version": "0.1.1",
-      "commit": "a3c3965129488381a5bab58d58d879b8839709d4",
+      "commit": "48fcc97c83922fe9f0445b5bf4ed5dc8ee200d29",
       "summary": {
         "en": "The smallest plugin that carries code: one skill and one tool that greets by name. Copy the folder, rename it, and the whole path of a code plugin is already wired.",
         "ru": "Самый маленький плагин с кодом: один скилл и один инструмент, который здоровается по имени. Скопируйте папку, переименуйте, и весь путь плагина с кодом уже собран."
@@ -117,7 +117,7 @@
       "repository": "https://github.com/smixs/yandex-taxi-skill",
       "added": "2026-11-22",
       "version": "1.1.0",
-      "commit": "a3c3965129488381a5bab58d58d879b8839709d4",
+      "commit": "48fcc97c83922fe9f0445b5bf4ed5dc8ee200d29",
       "summary": {
         "en": "Iva orders Yandex Taxi in a browser from your account: she quotes the price, picks the tariff and the card, places the order and watches where the car is. Nothing is ordered without your explicit yes.",
         "ru": "Ива заказывает Яндекс Такси в браузере от вашего аккаунта: называет цену, выбирает тариф и карту, оформляет заказ и следит, где машина. Без вашего явного «да» заказ не делается."
@@ -262,6 +262,91 @@
         "services": [],
         "mcp": [
           "vkusvill"
+        ]
+      }
+    },
+    {
+      "name": "digest-bookmarks",
+      "title": "Digest Bookmarks",
+      "tagline": {
+        "en": "Recurring digests that resume where they stopped",
+        "ru": "Дайджесты, которые продолжают с места остановки"
+      },
+      "description": "Per-source cursors for recurring digests: the agent delivers with Iva's own tools, then commits, and only then do cursors move.",
+      "category": "tools",
+      "author": {
+        "name": "Igor Malyarov",
+        "github": "igor1309",
+        "picture": "/media/authors/igor1309.jpg"
+      },
+      "repository": "https://github.com/igor1309/digest-bookmarks",
+      "added": "2026-11-30",
+      "version": "3.0.4",
+      "commit": "2fb88e4a2ce15b784437a2233b8a47a9c7005dd4",
+      "summary": {
+        "en": "A recurring digest reads each source from where the last delivered digest stopped, not from a fixed calendar window. The agent delivers the digest with Iva's own tools, then commits: only then do the cursors move. A missed, failed or crashed run is read again by the next one, so delivery is at least once: a crash right after delivery can repeat a digest, never skip messages. An incomplete fetch marked complete can still miss messages.",
+        "ru": "Регулярный дайджест читает каждый источник с того места, где остановился последний доставленный, а не за фиксированное окно. Агент доставляет дайджест собственными средствами Ивы и затем фиксирует его: только тогда закладки сдвигаются. Пропущенный, неудачный или прерванный запуск перечитывается следующим, поэтому доставка — хотя бы один раз: сбой сразу после доставки может повторить дайджест, но не пропустить сообщения. Неполная выборка, помеченная полной, всё ещё может пропустить сообщения."
+      },
+      "runs": {
+        "en": "One skill and a local Python 3 script (standard library only): a ledger of per-source cursors. It sends nothing, starts no other program, has no network code and reads no keys. Its only state is one file of cursors under data/plugin-data, with no message content. No service, no timers.",
+        "ru": "Один скилл и локальный скрипт на Python 3 (только стандартная библиотека): реестр закладок по источникам. Он ничего не отправляет, не запускает других программ, не имеет сетевого кода и не читает ключей. Его состояние — один файл закладок в data/plugin-data, без содержимого сообщений. Без сервиса и таймеров."
+      },
+      "keys": [],
+      "network": [],
+      "parts": {
+        "skills": [
+          "digest-bookmarks"
+        ],
+        "code": false,
+        "services": [],
+        "mcp": []
+      }
+    },
+    {
+      "name": "antigravity",
+      "title": "Antigravity",
+      "tagline": {
+        "en": "Gemini models via official agy acp",
+        "ru": "Модели Gemini через официальный agy acp"
+      },
+      "description": "Gemini models via the official Google Antigravity ACP server (agy acp): live discovery, sessions, images, and autonomous workspace tasks.",
+      "category": "tools",
+      "author": {
+        "name": "Sergey Shima",
+        "github": "smixs",
+        "picture": "/media/authors/smixs.jpg"
+      },
+      "repository": "https://github.com/smixs/iva-antigravity",
+      "added": "2026-12-02",
+      "version": "0.2.0",
+      "commit": "a199a002b60e2fc11b2473ae56b0fc11e64000cf",
+      "summary": {
+        "en": "Delegates coding, research, image and multi-turn tasks to Gemini models through Google's official Antigravity ACP server (agy acp). Sign in with Google, pick a model and adjust permissions right from /menu → Plugins → Antigravity, with no token scraping or raw model proxy.",
+        "ru": "Передаёт задачи по коду, анализу, картинкам и многошаговым сессиям моделям Gemini через официальный сервер Google Antigravity ACP (agy acp). Вход в Google, выбор модели и прав доступа работают прямо из /menu → Плагины → Antigravity, без извлечения токенов и сырого прокси модели."
+      },
+      "runs": {
+        "en": "One stdio MCP server (node server.ts) behind Iva's isolated MCP proxy, plus a declarative /menu screen (sh.iva/menu.json → node lib/menu-helper.ts for status, live models and Google sign-in). Each call runs the local official agy acp binary with --dangerously-skip-permissions by default (configurable in /menu or antigravity.env). No code inside the agent's process.",
+        "ru": "Один stdio MCP-сервер (node server.ts) за изолированным MCP proxy Ивы и экран /menu (sh.iva/menu.json → node lib/menu-helper.ts для статуса, списка моделей и входа в Google). На каждый вызов запускает локальный официальный бинарник agy acp с --dangerously-skip-permissions по умолчанию (настраивается в /menu или antigravity.env). Кода внутри процесса агента нет."
+      },
+      "keys": [
+        "GEMINI_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION"
+      ],
+      "network": [
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "accounts.google.com",
+        "aiplatform.googleapis.com"
+      ],
+      "parts": {
+        "skills": [
+          "antigravity"
+        ],
+        "code": false,
+        "services": [],
+        "mcp": [
+          "acp"
         ]
       }
     }
