@@ -449,7 +449,7 @@ test("the setup wizard treats an invalid provider as unconfigured, not as comple
     const { output } = await runWizard(
       t,
       value,
-      /Provider \(1\/2\/3\/4\/5\/6\)/u,
+      /Provider \(1\/2\/3\/4\/5\/6\/7\)/u,
     );
 
     assert.doesNotMatch(output, /already configured/u, value);
@@ -460,7 +460,7 @@ test("the setup wizard treats an invalid provider as unconfigured, not as comple
       value,
     );
     // И он именно СПРАШИВАЕТ провайдера, а не проходит мимо шага.
-    assert.match(output, /Provider \(1\/2\/3\/4\/5\/6\)/u, value);
+    assert.match(output, /Provider \(1\/2\/3\/4\/5\/6\/7\)/u, value);
   }
 });
 
@@ -549,13 +549,13 @@ test("the setup wizard sees the key the agent process will get, not the file tex
   const { output } = await runWizard(
     t,
     "ollama",
-    /Provider \(1\/2\/3\/4\/5\/6\)|Reconfigure from scratch/u,
+    /Provider \(1\/2\/3\/4\/5\/6\/7\)|Reconfigure from scratch/u,
     [],
     (text) => text.replace("OLLAMA_API_KEY=key", "OLLAMA_API_KEY=#secret"),
   );
 
   assert.doesNotMatch(output, /Iva is already configured/u, output);
-  assert.match(output, /Provider \(1\/2\/3\/4\/5\/6\)/u, output);
+  assert.match(output, /Provider \(1\/2\/3\/4\/5\/6\/7\)/u, output);
 });
 
 // Полный прогон: владелец вставляет ключ с решёткой — сервис и команда прочитали бы

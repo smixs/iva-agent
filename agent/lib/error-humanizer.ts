@@ -41,6 +41,7 @@ interface ProviderName {
 }
 
 const NAMED: Readonly<Record<string, string>> = {
+  antigravity: "Antigravity",
   claude: "Anthropic",
   codex: "OpenAI",
   ollama: "Ollama",
