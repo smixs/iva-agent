@@ -399,6 +399,25 @@ export type BotPollLoopOptions = {
   readonly logImpl?: (...args: unknown[]) => void;
 };
 
+export const IDLE_POLL_SECONDS = 20;
+
+/**
+ * HTTP deadline for Telegram getUpdates long-poll. Stays strictly above the server
+ * long-poll window (so idle returns arrive normally) while bounding recovery if a
+ * network path stalls mid-poll.
+ */
+export function pollHttpTimeoutMs(pollSeconds: number): number {
+  return pollSeconds > 1 ? (pollSeconds + 5) * 1_000 : 10_000;
+}
+
+/**
+ * Pause after a getUpdates network failure: quick 500ms reconnect on a single blip,
+ * standard 3000ms backoff on consecutive failures.
+ */
+export function networkErrorBackoffMs(consecutiveErrors: number): number {
+  return consecutiveErrors <= 1 ? 500 : 3_000;
+}
+
 /**
  * Независимый цикл long-polling для одного бота внутри общего процесса Bridge (ADR-0030).
  * Каждый бот держит собственный offset и backoff: зависание или 409-конфликт одного бота
@@ -409,7 +428,7 @@ export async function runBotPollLoop({
   initialOffset,
   assertLease,
   tgImpl = tg,
-  pollTimeoutSeconds = () => 30,
+  pollTimeoutSeconds = () => IDLE_POLL_SECONDS,
   processUpdateImpl,
   handleControlImpl = handleControl,
   saveOffsetImpl,
@@ -455,6 +474,7 @@ export async function runBotPollLoop({
   let offset = initialOffset;
   let initializeOffset = initializeOffsetImpl;
   let consecutiveConflicts = 0;
+  let consecutiveNetworkErrors = 0;
 
   while (shouldContinue()) {
     assertLease();
@@ -497,17 +517,19 @@ export async function runBotPollLoop({
             : COLLEAGUE_ALLOWED_UPDATES,
         },
         {
-          timeoutMs: pollSeconds > 1 ? 40_000 : 10_000,
+          timeoutMs: pollHttpTimeoutMs(pollSeconds),
           token: bot.token,
         },
       )) as TelegramResponse;
+      consecutiveNetworkErrors = 0;
     } catch (error) {
       logImpl(
         `[${label}] getUpdates network:`,
         redactBotLogText(errorMessage(error), bot),
       );
       consecutiveConflicts = 0;
-      await sleepImpl(3000);
+      consecutiveNetworkErrors += 1;
+      await sleepImpl(networkErrorBackoffMs(consecutiveNetworkErrors));
       continue;
     }
     if (!data.ok) {
@@ -648,7 +670,7 @@ const configuredCollectQuietMs =
 const turnsRunning = () =>
   listChatStatuses().some(({ status }) => chatHeld(chatState(status)));
 const pollTimeout = (queued: number, collected: number) =>
-  queued > 0 || collected > 0 || turnsRunning() ? 1 : 30;
+  queued > 0 || collected > 0 || turnsRunning() ? 1 : IDLE_POLL_SECONDS;
 
 export async function main({
   acquireProcessLockImpl = acquireTelegramProcessLock,
@@ -817,6 +839,7 @@ export async function main({
   }
 
   let consecutiveConflicts = 0;
+  let consecutiveNetworkErrors = 0;
   for (;;) {
     assertTelegramProcessLease(processLease);
     if (fatalBotState.error !== null) throw fatalBotState.error;
@@ -882,15 +905,17 @@ export async function main({
           timeout: pollSeconds,
           allowed_updates: PRIMARY_ALLOWED_UPDATES,
         },
-        { timeoutMs: pollSeconds > 1 ? 40_000 : 10_000 },
+        { timeoutMs: pollHttpTimeoutMs(pollSeconds) },
       )) as TelegramResponse;
+      consecutiveNetworkErrors = 0;
     } catch (error) {
       log(
         "getUpdates network:",
         redactBotLogText(errorMessage(error), primaryBot),
       );
       consecutiveConflicts = 0;
-      await sleep(3000);
+      consecutiveNetworkErrors += 1;
+      await sleep(networkErrorBackoffMs(consecutiveNetworkErrors));
       continue;
     }
     if (!data.ok) {

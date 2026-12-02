@@ -678,3 +678,44 @@ await test("PBT смешивает ходы, шаги, инструменты, �
     { seed: 101416, numRuns: 60 },
   );
 });
+
+await test("closeTelegramDraftTurn never schedules a negative setTimeout when Date.now advances across pauseUntil", async (t) => {
+  const warnings: string[] = [];
+  const onWarning = (w: Error) => warnings.push(`${w.name}: ${w.message}`);
+  process.on("warning", onWarning);
+  const originalNow = Date.now;
+  let tick = 1_700_000_000_000;
+  Date.now = () => {
+    tick += 5;
+    return tick;
+  };
+  t.after(() => {
+    Date.now = originalNow;
+    process.off("warning", onWarning);
+  });
+
+  const handle = {
+    chatId: "909",
+    request: () =>
+      Promise.resolve({ ok: true, body: { ok: true, result: true } }),
+  };
+  const turn = status.telegramDraftTurn(
+    handle,
+    "neg-timer-session",
+    "turn-1",
+    true,
+  );
+  turn?.append(0, "hello");
+  await status.closeTelegramDraftTurn(
+    "neg-timer-session",
+    "turn-1",
+    10_000,
+    true,
+  );
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.deepEqual(
+    warnings.filter((w) => w.includes("TimeoutNegativeWarning")),
+    [],
+  );
+});

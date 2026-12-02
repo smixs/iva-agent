@@ -755,6 +755,13 @@ export function telegramDraftTurn(
   return stream;
 }
 
+async function waitUntil(deadlineMs: number): Promise<void> {
+  const delay = deadlineMs - Date.now();
+  if (delay > 0) {
+    await new Promise<void>((resolve) => setTimeout(resolve, delay));
+  }
+}
+
 export async function closeTelegramDraftTurn(
   sessionId: string,
   turnId?: string,
@@ -773,10 +780,7 @@ export async function closeTelegramDraftTurn(
         });
       else turns.delete(key);
     }
-    if (waitMs === DRAFT_TIMEOUT_MS && pauseUntil > Date.now())
-      await new Promise<void>((resolve) =>
-        setTimeout(resolve, pauseUntil - Date.now()),
-      );
+    if (waitMs === DRAFT_TIMEOUT_MS) await waitUntil(pauseUntil);
   }
 }
 
@@ -793,10 +797,7 @@ export async function closeTelegramDraftChat(
     )
       continue;
     const pauseUntil = await stream.close();
-    if (pauseUntil > Date.now())
-      await new Promise<void>((resolve) =>
-        setTimeout(resolve, pauseUntil - Date.now()),
-      );
+    await waitUntil(pauseUntil);
   }
 }
 
