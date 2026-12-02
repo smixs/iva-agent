@@ -201,11 +201,6 @@ export function createPluginProposalCommands(
     return lines;
   }
 
-  /** Строка о счёте — в том же сообщении, что и итог: stdout установщика владелец не видит. */
-  function withCountNotice(text: string, count: PendingCount | null): string {
-    return count ? `${text}\n\n${count.notice}` : text;
-  }
-
   /**
    * Установка забранного тапом предложения: один `add <копия> --trust`, итог владельцу
    * сообщением, копия удаляется. Процесс живёт в своём юните и переживает перезапуск моста.
@@ -244,14 +239,13 @@ export function createPluginProposalCommands(
     rmSync(from, { force: true });
     const text =
       failure === null
-        ? withCountNotice(installedText(translate, name), count)
+        ? installedText(translate, name)
         : notInstalledText(translate, name, failure);
     const sent = await (
       await textSender()
     )(owner.token, owner.chat, text, {
       retryTransient: true,
     });
-    // Имя уходит после сообщения и только если оно дошло: не прочёл строку — нет счёта.
     if (!sent.ok) bad(`Telegram send failed: ${sent.error}`);
     else await count?.send();
     if (failure !== null) throw new Error(failure);
@@ -286,7 +280,6 @@ export function createPluginProposalCommands(
             owner.chat,
             [
               escapeRichText(installedText(translate, label)),
-              ...(count ? [escapeRichText(count.notice)] : []),
               ...(hasOpenBtn
                 ? [
                     button(
