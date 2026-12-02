@@ -1425,6 +1425,79 @@ function formatAcpActivityProgress(
     : `[tool] ${title.slice(0, 120)}\n`;
 }
 
+const THOUGHT_LEVEL_ORDER: readonly AcpThinkingEffort[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
+
+function extractOfferedThoughtLevels(
+  modelConfigResult: unknown,
+): string[] | undefined {
+  if (!isRecord(modelConfigResult)) return undefined;
+  if (!Array.isArray(modelConfigResult.configOptions)) return undefined;
+  const thoughtOption = modelConfigResult.configOptions.find(
+    (entry): entry is JsonRecord =>
+      isRecord(entry) &&
+      (entry.id === "thought_level" || entry.category === "thought_level"),
+  );
+  if (thoughtOption) {
+    if (!Array.isArray(thoughtOption.options)) return undefined;
+    const offered: string[] = [];
+    for (const opt of thoughtOption.options) {
+      if (!isRecord(opt)) continue;
+      const value = asString(opt.value) ?? asString(opt.id);
+      if (value && !offered.includes(value)) offered.push(value);
+    }
+    return offered;
+  }
+  const hasFullSchemas = modelConfigResult.configOptions.some(
+    (entry) => isRecord(entry) && Array.isArray(entry.options),
+  );
+  return hasFullSchemas ? [] : undefined;
+}
+
+/**
+ * Reconciles the requested thinking effort against the `configOptions` returned by
+ * `session/set_config_option("model", ...)`.
+ * - If the model omits `thought_level` (e.g. Antigravity Orchestrator models), returns
+ *   `undefined` so we never send an unsupported `thought_level` RPC.
+ * - If the model offers a narrower set (e.g. `gemini-4-carbon` caps at `high`), clamps
+ *   down to the closest lower offered level.
+ * - If the response omitted `configOptions`, passes the requested level through.
+ */
+export function resolveAcpThoughtLevel(
+  desired: AcpThinkingEffort | undefined,
+  modelConfigResult: unknown,
+): string | undefined {
+  if (desired === undefined) return undefined;
+  const offered = extractOfferedThoughtLevels(modelConfigResult);
+  if (offered === undefined) return desired;
+  if (offered.length === 0) return undefined;
+  if (offered.includes(desired)) return desired;
+  const desiredIndex = THOUGHT_LEVEL_ORDER.indexOf(desired);
+  if (desiredIndex >= 0) {
+    for (let i = desiredIndex - 1; i >= 0; i -= 1) {
+      const candidate = THOUGHT_LEVEL_ORDER[i];
+      if (offered.includes(candidate)) return candidate;
+    }
+    for (let i = desiredIndex + 1; i < THOUGHT_LEVEL_ORDER.length; i += 1) {
+      const candidate = THOUGHT_LEVEL_ORDER[i];
+      if (offered.includes(candidate)) return candidate;
+    }
+  }
+  return offered[0];
+}
+
+function isUnsupportedThoughtLevelError(error: unknown): boolean {
+  if (!(error instanceof AntigravityAcpError)) return false;
+  return (
+    error.code === -32602 &&
+    /thinking level|thought_level|not offered/iu.test(error.message)
+  );
+}
+
 class AcpStreamEmitter {
   private readonly controller: ReadableStreamDefaultController<LanguageModelV4StreamPart>;
   private activeKind: "text" | "reasoning" | null = null;
@@ -1728,8 +1801,9 @@ async function runAcpTurn(params: {
     if (signal.aborted) throw abortReasonOf(signal);
 
     const trimmedModel = model.trim();
+    let modelConfigResult: unknown;
     if (trimmedModel.length > 0) {
-      await proc.request(
+      modelConfigResult = await proc.request(
         "session/set_config_option",
         {
           sessionId: acpSessionId,
@@ -1739,16 +1813,24 @@ async function runAcpTurn(params: {
         controlTimeoutMs,
       );
     }
-    if (thinkingEffort !== undefined) {
-      await proc.request(
-        "session/set_config_option",
-        {
-          sessionId: acpSessionId,
-          configId: "thought_level",
-          value: thinkingEffort,
-        },
-        controlTimeoutMs,
-      );
+    const resolvedThoughtLevel = resolveAcpThoughtLevel(
+      thinkingEffort,
+      modelConfigResult,
+    );
+    if (resolvedThoughtLevel !== undefined) {
+      try {
+        await proc.request(
+          "session/set_config_option",
+          {
+            sessionId: acpSessionId,
+            configId: "thought_level",
+            value: resolvedThoughtLevel,
+          },
+          controlTimeoutMs,
+        );
+      } catch (error) {
+        if (!isUnsupportedThoughtLevelError(error)) throw error;
+      }
     }
 
     if (signal.aborted) throw abortReasonOf(signal);
@@ -1757,8 +1839,8 @@ async function runAcpTurn(params: {
       store.set(normalizedSessionId, {
         acpSessionId,
         model: trimmedModel || "default",
-        ...(thinkingEffort !== undefined
-          ? { thoughtLevel: thinkingEffort }
+        ...(resolvedThoughtLevel !== undefined
+          ? { thoughtLevel: resolvedThoughtLevel }
           : {}),
       });
     }

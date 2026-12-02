@@ -299,7 +299,7 @@ async function probeAntigravitySelection(
 ): Promise<{ id: string; reasoningLevels: string[]; answered?: boolean }> {
   const run =
     probe ?? ((candidate: string) => probeAntigravityModel(candidate));
-  let res: { ok: boolean; error?: string };
+  let res: { ok: boolean; error?: string; reasoningLevels?: string[] };
   try {
     res = await run(model);
   } catch (error) {
@@ -315,7 +315,7 @@ async function probeAntigravitySelection(
   }
   return {
     id: model,
-    reasoningLevels: antigravityReasoningLevels(model),
+    reasoningLevels: res.reasoningLevels ?? antigravityReasoningLevels(model),
     answered: true,
   };
 }

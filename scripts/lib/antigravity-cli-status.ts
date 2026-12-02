@@ -73,9 +73,16 @@ export function antigravityModelLabel(id: string): string {
   return MODEL_LABELS[id] ?? id;
 }
 
+const ORCHESTRATOR_MODEL_RE = /^gemini-.*orchestrator/iu;
+const CARBON_MODEL_RE = /^gemini-4-carbon\b/iu;
+
 /** Supported reasoning levels for Antigravity Gemini models. */
 export function antigravityReasoningLevels(id?: string): string[] {
-  void id;
+  const trimmed = id?.trim() ?? "";
+  if (trimmed && ORCHESTRATOR_MODEL_RE.test(trimmed)) return [];
+  if (trimmed && CARBON_MODEL_RE.test(trimmed)) {
+    return ["low", "medium", "high"];
+  }
   return [...ANTIGRAVITY_REASONING_LEVELS];
 }
 
@@ -194,7 +201,7 @@ export async function probeAntigravityModel(
   model: string,
   env: AntigravityEnv = process.env,
   options: { timeoutMs?: number } = {},
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; reasoningLevels?: string[] }> {
   const candidate = model.trim();
   if (!candidate) {
     return { ok: false, error: "model id is empty" };
@@ -230,12 +237,18 @@ export async function probeAntigravityModel(
           };
         }
         try {
-          await client.request("session/set_config_option", {
+          const setResult = await client.request("session/set_config_option", {
             sessionId,
             configId: "model",
             value: candidate,
           });
-          return { ok: true };
+          const liveLevels = extractThoughtLevelsFromConfigOptions(setResult);
+          return {
+            ok: true,
+            ...(liveLevels !== undefined
+              ? { reasoningLevels: liveLevels }
+              : {}),
+          };
         } catch (error) {
           return {
             ok: false,
@@ -747,6 +760,31 @@ export function startAntigravityLogin(
       }
     });
   });
+}
+
+function extractThoughtLevelsFromConfigOptions(
+  result: Record<string, unknown>,
+): string[] | undefined {
+  if (!Array.isArray(result.configOptions)) return undefined;
+  const thoughtConfig = result.configOptions.find(
+    (item): item is Record<string, unknown> =>
+      isRecord(item) &&
+      (item.id === "thought_level" || item.category === "thought_level"),
+  );
+  if (thoughtConfig) {
+    if (!Array.isArray(thoughtConfig.options)) return undefined;
+    const levels: string[] = [];
+    for (const option of thoughtConfig.options) {
+      if (!isRecord(option)) continue;
+      const id = firstString(option.value, option.id);
+      if (id && !levels.includes(id)) levels.push(id);
+    }
+    return levels;
+  }
+  const hasFullSchemas = result.configOptions.some(
+    (item) => isRecord(item) && Array.isArray(item.options),
+  );
+  return hasFullSchemas ? [] : undefined;
 }
 
 function firstString(...values: unknown[]): string {

@@ -26,6 +26,7 @@ import {
   extractPromptParts,
   makeAntigravityAcpModel,
   resetAcpRuntimeForTests,
+  resolveAcpThoughtLevel,
   shutdownAllAcpProcesses,
   type AcpMcpServer,
 } from "./antigravity-acp.ts";
@@ -1717,6 +1718,159 @@ rl.on("line", (line) => {
       (err: unknown) =>
         err instanceof Error && /session\/prompt timed out/u.test(err.message),
     );
+  } finally {
+    await shutdownAllAcpProcesses();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveAcpThoughtLevel skips Orchestrator models without thought_level and clamps Carbon xhigh to high", () => {
+  const orchestratorRes = {
+    configOptions: [
+      {
+        id: "model",
+        currentValue: "gemini-pro-orchestrator-neon",
+        options: [{ value: "gemini-pro-orchestrator-neon" }],
+      },
+    ],
+  };
+  assert.equal(resolveAcpThoughtLevel("medium", orchestratorRes), undefined);
+  assert.equal(resolveAcpThoughtLevel("high", orchestratorRes), undefined);
+
+  const carbonRes = {
+    configOptions: [
+      { id: "model", options: [{ value: "gemini-4-carbon" }] },
+      {
+        id: "thought_level",
+        currentValue: "high",
+        options: [{ value: "low" }, { value: "medium" }, { value: "high" }],
+      },
+    ],
+  };
+  assert.equal(resolveAcpThoughtLevel("xhigh", carbonRes), "high");
+  assert.equal(resolveAcpThoughtLevel("medium", carbonRes), "medium");
+  assert.equal(resolveAcpThoughtLevel(undefined, carbonRes), undefined);
+
+  assert.equal(
+    resolveAcpThoughtLevel("high", {
+      configOptions: [{ id: "model", currentValue: "gemini-4-neon" }],
+    }),
+    "high",
+  );
+});
+
+test("Orchestrator model without thought_level and Carbon xhigh clamp succeed without -32602 failure", async () => {
+  resetAcpRuntimeForTests();
+  const dir = mkdtempSync(join(tmpdir(), "iva-acp-thought-"));
+  const fakeScript = join(dir, "fake-acp-thought.mjs");
+  const seenConfigsPath = join(dir, "seen.json");
+  writeFileSync(
+    fakeScript,
+    `#!${process.execPath}
+import fs from "node:fs";
+import readline from "node:readline";
+const seen = [];
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let activeModel = "gemini-4-neon";
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-thought-1" } });
+  } else if (msg.method === "session/set_config_option") {
+    fs.appendFileSync(${JSON.stringify(seenConfigsPath)}, JSON.stringify([msg.params.configId, msg.params.value]) + "\\n");
+    if (msg.params.configId === "model") {
+      activeModel = msg.params.value;
+      if (activeModel === "gemini-pro-orchestrator-neon") {
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { configOptions: [{ id: "model", options: [{ value: activeModel }] }] },
+        });
+      } else {
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: {
+            configOptions: [
+              { id: "model", options: [{ value: activeModel }] },
+              { id: "thought_level", options: [{ value: "low" }, { value: "medium" }, { value: "high" }] },
+            ],
+          },
+        });
+      }
+      return;
+    }
+    if (msg.params.configId === "thought_level") {
+      if (activeModel === "gemini-pro-orchestrator-neon" || msg.params.value === "xhigh") {
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32602, message: 'Thinking level "' + msg.params.value + '" is not offered for model "' + activeModel + '"' },
+        });
+        return;
+      }
+      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    }
+  } else if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok:" + activeModel } } },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    "utf8",
+  );
+  chmodSync(fakeScript, 0o755);
+
+  try {
+    const orch = makeAntigravityAcpModel("gemini-pro-orchestrator-neon", {
+      command: fakeScript,
+      dataDir: dir,
+      cwd: dir,
+      thinkingEffort: "medium",
+    });
+    const orchRes = await orch.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+    });
+    const orchParts = await collectStream(orchRes.stream);
+    const orchText = orchParts
+      .filter((p) => p.type === "text-delta")
+      .map((p) => p.delta)
+      .join("");
+    assert.equal(orchText, "ok:gemini-pro-orchestrator-neon");
+
+    const carbon = makeAntigravityAcpModel("gemini-4-carbon", {
+      command: fakeScript,
+      dataDir: dir,
+      cwd: dir,
+      thinkingEffort: "xhigh",
+    });
+    const carbonRes = await carbon.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+    });
+    const carbonParts = await collectStream(carbonRes.stream);
+    const carbonText = carbonParts
+      .filter((p) => p.type === "text-delta")
+      .map((p) => p.delta)
+      .join("");
+    assert.equal(carbonText, "ok:gemini-4-carbon");
+
+    const seen = readFileSync(seenConfigsPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as [string, string]);
+    assert.deepEqual(seen, [
+      ["model", "gemini-pro-orchestrator-neon"],
+      ["model", "gemini-4-carbon"],
+      ["thought_level", "high"],
+    ]);
   } finally {
     await shutdownAllAcpProcesses();
     rmSync(dir, { recursive: true, force: true });
