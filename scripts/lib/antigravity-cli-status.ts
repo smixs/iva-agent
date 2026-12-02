@@ -539,6 +539,216 @@ function extractModelsFromAvailableModels(
   });
 }
 
+export interface AntigravityAuthHandle {
+  readonly url: string;
+  submit(
+    code: string,
+  ): Promise<{ readonly ok: boolean; readonly output: string }>;
+  cancel(): void;
+}
+
+const LOGIN_URL_WAIT_MS = 15_000;
+const LOGIN_TOTAL_TIMEOUT_MS = 180_000;
+const LOGIN_SUBMIT_TIMEOUT_MS = 30_000;
+const LOGIN_URL_RE = /https:\/\/[^\s"'<>)\]]+/u;
+
+/**
+ * Starts interactive `agy acp --login` and waits for the Google OAuth URL so Telegram
+ * `/model → Antigravity` can complete sign-in without SSH. Always cleans up the detached
+ * process group on cancel, error, or timeout.
+ */
+export function startAntigravityLogin(
+  env: AntigravityEnv = process.env,
+  options: {
+    readonly urlTimeoutMs?: number;
+    readonly totalTimeoutMs?: number;
+    readonly submitTimeoutMs?: number;
+  } = {},
+): Promise<AntigravityAuthHandle | { readonly error: string }> {
+  const binary = resolveAntigravity(env);
+  if (!binary) {
+    return Promise.resolve({ error: antigravityNotFound(env) });
+  }
+  const childEnv = buildAntigravityChildEnv(env);
+  const urlTimeoutMs = options.urlTimeoutMs ?? LOGIN_URL_WAIT_MS;
+  const totalTimeoutMs = options.totalTimeoutMs ?? LOGIN_TOTAL_TIMEOUT_MS;
+  const submitTimeoutMs = options.submitTimeoutMs ?? LOGIN_SUBMIT_TIMEOUT_MS;
+
+  return new Promise((resolveStart) => {
+    const child = spawn(binary, ["acp", "--login"], {
+      cwd: tmpdir(),
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+
+    let combined = "";
+    let afterSubmit = "";
+    let submitted = false;
+    let urlFound = false;
+    let exited = false;
+    let exitCode: number | null = null;
+    let finishSubmit:
+      | ((res: { readonly ok: boolean; readonly output: string }) => void)
+      | null = null;
+
+    const killGroup = (signal: NodeJS.Signals) => {
+      if (process.platform !== "win32" && typeof child.pid === "number") {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {
+          /* fall back to direct child kill */
+        }
+      }
+      try {
+        child.kill(signal);
+      } catch {
+        /* already exited */
+      }
+    };
+
+    const cleanup = () => {
+      clearTimeout(urlTimer);
+      clearTimeout(totalTimer);
+      if (!exited) {
+        killGroup("SIGTERM");
+        setTimeout(() => {
+          if (!exited) killGroup("SIGKILL");
+        }, CLOSE_TIMEOUT_MS).unref();
+      }
+    };
+
+    const totalTimer = setTimeout(() => {
+      cleanup();
+      if (!urlFound) {
+        urlFound = true;
+        resolveStart({ error: "Antigravity sign-in timed out." });
+      } else if (finishSubmit) {
+        const done = finishSubmit;
+        finishSubmit = null;
+        done({
+          ok: false,
+          output: "Sign-in timed out waiting for confirmation.",
+        });
+      }
+    }, totalTimeoutMs);
+
+    const urlTimer = setTimeout(() => {
+      if (urlFound) return;
+      urlFound = true;
+      cleanup();
+      const snippet = combined.trim().slice(-300);
+      resolveStart({
+        error: snippet
+          ? `No sign-in URL printed within ${Math.round(urlTimeoutMs / 1000)}s: ${snippet}`
+          : `No sign-in URL printed within ${Math.round(urlTimeoutMs / 1000)}s.`,
+      });
+    }, urlTimeoutMs);
+
+    const onChunk = (chunk: string) => {
+      if (submitted) {
+        if (afterSubmit.length < STDERR_LIMIT)
+          afterSubmit = (afterSubmit + chunk).slice(0, STDERR_LIMIT);
+        return;
+      }
+      if (combined.length < STDERR_LIMIT)
+        combined = (combined + chunk).slice(0, STDERR_LIMIT);
+      if (!urlFound) {
+        const match = LOGIN_URL_RE.exec(combined);
+        if (match) {
+          urlFound = true;
+          clearTimeout(urlTimer);
+          const url = match[0].replace(/[.,;:!?]+$/u, "");
+          resolveStart({
+            url,
+            submit: (code: string) =>
+              new Promise((resolveSubmit) => {
+                if (exited) {
+                  resolveSubmit({
+                    ok: exitCode === 0,
+                    output: (afterSubmit || combined).trim().slice(-500),
+                  });
+                  return;
+                }
+                submitted = true;
+                const submitTimer = setTimeout(() => {
+                  if (!finishSubmit) return;
+                  const done = finishSubmit;
+                  finishSubmit = null;
+                  cleanup();
+                  done({
+                    ok: false,
+                    output: "Timed out waiting for sign-in confirmation.",
+                  });
+                }, submitTimeoutMs);
+                finishSubmit = (res) => {
+                  clearTimeout(submitTimer);
+                  resolveSubmit(res);
+                };
+                try {
+                  child.stdin.write(`${code.trim()}\n`);
+                  child.stdin.end();
+                } catch (error) {
+                  const done = finishSubmit;
+                  finishSubmit = null;
+                  cleanup();
+                  done?.({
+                    ok: false,
+                    output:
+                      error instanceof Error ? error.message : String(error),
+                  });
+                }
+              }),
+            cancel: cleanup,
+          });
+        }
+      }
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", onChunk);
+    child.stderr.on("data", onChunk);
+
+    child.on("error", (error: Error) => {
+      exited = true;
+      clearTimeout(urlTimer);
+      clearTimeout(totalTimer);
+      if (!urlFound) {
+        urlFound = true;
+        resolveStart({ error: error.message });
+      } else if (finishSubmit) {
+        const done = finishSubmit;
+        finishSubmit = null;
+        done({ ok: false, output: error.message });
+      }
+    });
+
+    child.on("close", (code) => {
+      exited = true;
+      exitCode = code;
+      clearTimeout(urlTimer);
+      clearTimeout(totalTimer);
+      if (!urlFound) {
+        urlFound = true;
+        resolveStart({
+          error:
+            combined.trim().slice(-400) ||
+            `agy acp --login exited with code ${code ?? "?"} before printing a sign-in URL.`,
+        });
+      } else if (finishSubmit) {
+        const done = finishSubmit;
+        finishSubmit = null;
+        done({
+          ok: code === 0,
+          output: (afterSubmit || combined).trim().slice(-500),
+        });
+      }
+    });
+  });
+}
+
 function firstString(...values: unknown[]): string {
   for (const value of values) {
     if (typeof value === "string" && value.trim()) return value.trim();

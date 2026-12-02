@@ -17,7 +17,7 @@ export const ANTIGRAVITY_REASONING_LEVELS = [
 export const ANTIGRAVITY_INSTALL_HINT =
   "Install official Antigravity CLI (agy) from https://antigravity.google/download";
 export const ANTIGRAVITY_LOGIN_HINT =
-  "agy acp --login (or /menu -> Plugins -> Antigravity)";
+  "agy acp --login (or /model -> Antigravity)";
 
 const SERVICE_PATH_TAIL = ["/usr/local/bin", "/usr/bin", "/bin"] as const;
 const FALLBACK_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"] as const;

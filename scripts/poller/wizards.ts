@@ -29,6 +29,8 @@ import {
   antigravityModelLabel,
   antigravityReasoningLevels,
   antigravityStatus,
+  startAntigravityLogin,
+  type AntigravityAuthHandle,
 } from "../lib/antigravity-cli-status.ts";
 import {
   ANTIGRAVITY_DEFAULT_HELPER_MODEL,
@@ -68,7 +70,8 @@ type FlowId = number | string;
 type WizardInput =
   | { step: "awaiting_base"; kind: "baseurl" }
   | { step: "awaiting_model"; kind: "modelid" }
-  | { step: "awaiting_key"; kind: "apikey" };
+  | { step: "awaiting_key"; kind: "apikey" }
+  | { step: "awaiting_key"; kind: "antigravity_auth" };
 type WizardAwait = AwaitText & {
   kind: WizardInput["kind"];
   data: Record<string, unknown>;
@@ -95,6 +98,8 @@ type WizardState = TelegramFlowState & {
   plan?: string | null;
   reenterKey?: string | null;
   helperModel?: boolean;
+  /** Активная сессия `agy acp --login`, запущенная кнопкой «Войти в Google». */
+  authHandle?: AntigravityAuthHandle | null;
 };
 type WizardRequestResult<T> =
   | { stale: true; ok?: false; value?: never; error?: never }
@@ -168,6 +173,8 @@ const newWizard = (
 const wizScreen = (st: WizardState, text: string) =>
   flows.screenWithResult(st, text);
 const endWizard = (st: WizardState, text: string) => {
+  st.authHandle?.cancel();
+  delete st.authHandle;
   delete st.helperModel;
   return flows.endWithResult(st, text);
 };
@@ -215,8 +222,9 @@ const PLAIN_STEPS = new Map<string, readonly WizardStep[]>([
   ["helper-same", ["models", "model_error"]],
   // «Без ключа» — только там, где ключ на самом деле необязателен.
   ["nokey", ["awaiting_key"]],
+  ["login", ["cli_status"]],
   ["retry", ["model_error", "cli_status"]],
-  ["back", ["model_error", "models"]],
+  ["back", ["model_error", "models", "cli_status"]],
 ]);
 
 export function wizardActionAllowed(
@@ -802,22 +810,161 @@ async function pickCliProvider(st: WizardState, cat: ProviderCatalogEntry) {
   return showModelScreen(st);
 }
 
-/** Экран «CLI ещё не готов»: причина с командой для сервера и кнопка перечитать статус. */
+/** Экран «CLI ещё не готов»: причина с командой для сервера и кнопка входа/повтора. */
 async function showCliStatusScreen(st: WizardState, status: ClaudeStatus) {
   st.step = "cli_status";
-  const cliName = st.provider === "antigravity" ? "agy" : "claude";
+  const isAntigravity = st.provider === "antigravity";
+  const cliName = isAntigravity ? "agy" : "claude";
+  const canSignInHere = isAntigravity && status.installed && !status.loggedIn;
   return wizScreen(
     st,
     [
       `# ${tr("🧠 Model", "🧠 Модель")} · ${escapeRichText(CATALOG[st.provider].label)}`,
-      tr(
-        `Iva calls the ${cliName} CLI on this server, and it isn't ready: ${escapeRichText(status.hint)}`,
-        `Ива зовёт CLI ${cliName} на этом же сервере, а он ещё не готов: ${escapeRichText(status.hint)}`,
-      ),
+      canSignInHere
+        ? tr(
+            "Antigravity CLI (agy) is installed on this server, just sign in to Google to pick a Gemini model.",
+            "Antigravity CLI (agy) уже стоит на сервере — войди в Google, чтобы выбрать модель Gemini.",
+          )
+        : tr(
+            `Iva calls the ${cliName} CLI on this server, and it isn't ready: ${escapeRichText(status.hint)}`,
+            `Ива зовёт CLI ${cliName} на этом же сервере, а он ещё не готов: ${escapeRichText(status.hint)}`,
+          ),
+      ...(canSignInHere
+        ? [
+            button(
+              tr("🔑 Sign in to Google", "🔑 Войти в Google"),
+              "iva_model:login",
+              "success",
+            ),
+          ]
+        : []),
       button(tr("Check again", "Проверить снова"), "iva_model:retry"),
+      button(tr("‹ Back", "‹ Назад"), "iva_model:back"),
       cancelLine(),
     ].join("\n\n"),
   );
+}
+
+/** Запуск интерактивного входа `agy acp --login` прямо из /model → Antigravity. */
+async function onWizardLogin(st: WizardState): Promise<boolean> {
+  if (st.provider !== "antigravity") return false;
+  if (!isPrivateChat(st)) return refuseSecretInGroup(st);
+  st.authHandle?.cancel();
+  st.authHandle = null;
+  const env = await readEnvValues(ENV_PATH);
+  if (!wizardIsCurrent(st)) return false;
+  await wizScreen(
+    st,
+    [
+      `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
+      tr(
+        "Starting Google sign-in via agy acp --login…",
+        "Запускаю вход в Google через agy acp --login…",
+      ),
+      cancelLine(),
+    ].join("\n\n"),
+  );
+  if (!wizardIsCurrent(st)) return false;
+  const started = await runWizardRequest(st, () =>
+    startAntigravityLogin({ ...process.env, ...env }),
+  );
+  if (started.stale) return true;
+  if (!started.ok || "error" in started.value) {
+    const reason =
+      started.ok && "error" in started.value
+        ? started.value.error
+        : errorReason(started.error) || "Sign-in failed";
+    st.step = "cli_status";
+    return wizScreen(
+      st,
+      [
+        `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
+        `❌ ${escapeRichText(reason)}`,
+        button(tr("🔑 Try again", "🔑 Попробовать снова"), "iva_model:login"),
+        button(tr("‹ Back", "‹ Назад"), "iva_model:back"),
+        cancelLine(),
+      ].join("\n\n"),
+    );
+  }
+  st.authHandle = started.value;
+  st.step = "awaiting_key";
+  st.awaitText = { kind: "antigravity_auth", secret: true, data: {} };
+  return wizScreen(
+    st,
+    [
+      `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
+      started.value.url,
+      tr(
+        "Open the link above in your browser, approve sign-in, then paste the code (or final URL) here. Your message will be deleted immediately.",
+        "Открой ссылку выше в браузере, подтверди вход и пришли сюда код (или итоговый URL). Сообщение сразу удалю.",
+      ),
+      cancelLine(),
+    ].join("\n\n"),
+  );
+}
+
+/** Обработка кода/URL, присланного пользователем после открытия ссылки Google OAuth. */
+async function handleAntigravityAuthText(
+  msg: { chat: { id: number }; message_id: number; text: string },
+  st: WizardState,
+): Promise<boolean> {
+  const chatId = msg.chat.id;
+  await wizardTg("deleteMessage", {
+    chat_id: chatId,
+    message_id: msg.message_id,
+  });
+  if (!wizardIsCurrent(st)) return true;
+  const handle = st.authHandle;
+  st.authHandle = null;
+  st.awaitText = null;
+  if (!handle) {
+    st.step = "cli_status";
+    return wizScreen(
+      st,
+      [
+        `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
+        tr(
+          "Sign-in session expired — tap the button to start again.",
+          "Сессия входа устарела — нажми кнопку, чтобы начать заново.",
+        ),
+        button(
+          tr("🔑 Sign in to Google", "🔑 Войти в Google"),
+          "iva_model:login",
+        ),
+        cancelLine(),
+      ].join("\n\n"),
+    );
+  }
+  await wizScreen(
+    st,
+    [
+      `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
+      tr("Completing Google sign-in…", "Завершаю вход в Google…"),
+      cancelLine(),
+    ].join("\n\n"),
+  );
+  const done = await runWizardRequest(st, () => handle.submit(msg.text));
+  if (done.stale) {
+    handle.cancel();
+    return true;
+  }
+  if (!done.ok || !done.value.ok) {
+    const detail = done.ok
+      ? done.value.output
+      : errorReason(done.error) || "Sign-in failed";
+    st.step = "cli_status";
+    return wizScreen(
+      st,
+      [
+        `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
+        `❌ ${escapeRichText(detail || tr("Sign-in failed.", "Вход не удался."))}`,
+        button(tr("🔑 Try again", "🔑 Попробовать снова"), "iva_model:login"),
+        button(tr("‹ Back", "‹ Назад"), "iva_model:back"),
+        cancelLine(),
+      ].join("\n\n"),
+    );
+  }
+  return pickProvider(st, "antigravity");
 }
 
 /** Отказ проверки статуса: сказать владельцу то же, что сказал бы доктор. */
@@ -1062,6 +1209,7 @@ async function handleWizardText(
   st: WizardState,
 ) {
   const kind = st.awaitText?.kind;
+  if (kind === "antigravity_auth") return handleAntigravityAuthText(msg, st);
   if (kind === "baseurl") return handleBaseUrlText(msg, st);
   if (kind === "modelid") return handleModelIdText(msg, st);
   const chatId = msg.chat.id;
@@ -1572,6 +1720,7 @@ const WIZARD_VERB_HANDLERS: Record<string, WizardVerbHandler> = {
   cancel: onWizardCancel,
   chg: onWizardChg,
   nokey: onWizardNokey,
+  login: onWizardLogin,
   retry: onWizardRetry,
   back: onWizardBack,
   "rs:later": onWizardRestartLater,
