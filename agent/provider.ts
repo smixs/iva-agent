@@ -4,7 +4,7 @@ import {
 } from "@iva/opencode-protocol";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   APICallError,
   wrapLanguageModel,
@@ -916,8 +916,9 @@ async function resolveAntigravityMcpServers(
 ): Promise<AcpMcpServer[]> {
   const specs: AcpMcpServer[] = [];
   const root = process.cwd();
-  const data = dataDir();
-  const vault = (env.ASSISTANT_VAULT_DIR ?? "").trim();
+  const data = resolve(root, dataDir());
+  const rawVault = (env.ASSISTANT_VAULT_DIR ?? "").trim();
+  const vault = resolve(root, rawVault || "vault");
   const bridgeScript = join(
     root,
     "scripts",
@@ -927,7 +928,7 @@ async function resolveAntigravityMcpServers(
     const bridgeEnv: Array<{ name: string; value: string }> = [
       { name: "IVA_ROOT", value: root },
       { name: "ASSISTANT_DATA_DIR", value: data },
-      ...(vault ? [{ name: "ASSISTANT_VAULT_DIR", value: vault }] : []),
+      { name: "ASSISTANT_VAULT_DIR", value: vault },
     ];
     specs.push({
       name: "iva-tools",
@@ -991,10 +992,13 @@ export function makeAntigravityModel(
   } = {},
 ) {
   const env = options.env ?? process.env;
+  const root = process.cwd();
+  const rawVault = (env.ASSISTANT_VAULT_DIR ?? "").trim();
+  const vault = resolve(root, rawVault || "vault");
   return makeAntigravityAcpModel(model, {
     sessionId: options.sessionId,
-    dataDir: dataDir(),
-    cwd: (env.ASSISTANT_VAULT_DIR ?? "").trim() || process.cwd(),
+    dataDir: resolve(root, dataDir()),
+    cwd: existsSync(vault) ? vault : root,
     thinkingEffort: antigravityThinkingEffort(env),
     permissions: antigravityPermissions(env),
     env,

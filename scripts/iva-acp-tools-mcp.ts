@@ -2,7 +2,7 @@
 // plus a helper to assemble ACP `mcpServers` entries for `iva-tools` and trusted plugins.
 import "./lib/ts-esm-hooks.ts";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
@@ -586,11 +586,11 @@ export async function buildAcpMcpServerSpecs(
   const ivaRoot = resolve(options.ivaRoot ?? DEFAULT_IVA_ROOT);
   const dataDir =
     options.dataDir !== undefined
-      ? resolve(options.dataDir)
+      ? resolve(ivaRoot, options.dataDir)
       : resolveDataDir(ivaRoot);
   const vaultDir =
     options.vaultDir !== undefined
-      ? resolve(options.vaultDir)
+      ? resolve(ivaRoot, options.vaultDir)
       : resolveVaultDir(ivaRoot);
   const nodePath = options.nodePath ?? process.execPath;
   const scriptPath =
@@ -702,8 +702,17 @@ export async function runStdioServer(): Promise<void> {
   console.info = (...args: unknown[]) => console.error(...args);
   console.debug = (...args: unknown[]) => console.error(...args);
 
-  const ivaRoot = process.env.IVA_ROOT?.trim() || DEFAULT_IVA_ROOT;
+  const ivaRoot = resolve(process.env.IVA_ROOT?.trim() || DEFAULT_IVA_ROOT);
   loadIvaDotEnv(ivaRoot, process.env);
+  // agy acp launches MCP servers with cwd set to the session workspace (usually the Vault),
+  // so relative ASSISTANT_VAULT_DIR / ASSISTANT_DATA_DIR values from .env must resolve
+  // against IVA_ROOT rather than process.cwd() (otherwise "vault" becomes "vault/vault").
+  for (const key of ["ASSISTANT_VAULT_DIR", "ASSISTANT_DATA_DIR"] as const) {
+    const val = process.env[key]?.trim();
+    if (val && !isAbsolute(val)) {
+      process.env[key] = resolve(ivaRoot, val);
+    }
+  }
 
   const dispatcher = createIvaToolsDispatcher();
   const rl = createInterface({
