@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const {
+  IDLE_POLL_SECONDS,
   conflictBackoff,
   handleControlSafely,
+  networkErrorBackoffMs,
+  pollHttpTimeoutMs,
   processTelegramBatch,
   processTelegramUpdate,
   scheduleResetIntentReconciliation,
@@ -244,4 +247,14 @@ void test("a skipped update without update_id never moves the offset back or sta
   });
   assert.deepEqual(result, { offset: 10, ingressBlocked: false });
   assert.deepEqual(saved, []);
+});
+
+void test("pollHttpTimeoutMs stays strictly above the long-poll window and networkErrorBackoffMs escalates after a single blip", () => {
+  assert.equal(IDLE_POLL_SECONDS, 20);
+  assert.equal(pollHttpTimeoutMs(IDLE_POLL_SECONDS), 25_000);
+  assert.equal(pollHttpTimeoutMs(1), 10_000);
+  assert.ok(pollHttpTimeoutMs(IDLE_POLL_SECONDS) > IDLE_POLL_SECONDS * 1_000);
+  assert.equal(networkErrorBackoffMs(1), 500);
+  assert.equal(networkErrorBackoffMs(2), 3_000);
+  assert.equal(networkErrorBackoffMs(5), 3_000);
 });

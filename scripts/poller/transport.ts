@@ -33,9 +33,17 @@ async function tg(
   body: unknown,
   { timeoutMs = 30_000 }: { timeoutMs?: number } = {},
 ): Promise<unknown> {
+  // Long-polling getUpdates must not reuse a keep-alive TCP socket across polls:
+  // upstream/NAT idle drops (~5 min) leave reused sockets half-open and stall the Bridge
+  // until AbortSignal.timeout fires. Closing after each getUpdates keeps every socket
+  // younger than a single poll window while interactive replies keep HTTP keep-alive.
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(method === "getUpdates" ? { Connection: "close" } : {}),
+  };
   const res = await fetch(`${API}/${method}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(await redactTelegramBody(body ?? {})),
     signal: AbortSignal.timeout(timeoutMs),
   });

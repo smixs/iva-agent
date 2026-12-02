@@ -304,10 +304,29 @@ const configuredCollectQuietMs =
     ? rawCollectQuietMs
     : COLLECT_QUIET_MS;
 
+export const IDLE_POLL_SECONDS = 20;
+
+/**
+ * HTTP deadline for Telegram getUpdates long-poll. Stays strictly above the server
+ * long-poll window (so idle returns arrive normally) while bounding recovery if a
+ * network path stalls mid-poll.
+ */
+export function pollHttpTimeoutMs(pollSeconds: number): number {
+  return pollSeconds > 1 ? (pollSeconds + 5) * 1_000 : 10_000;
+}
+
+/**
+ * Pause after a getUpdates network failure: quick 500ms reconnect on a single blip,
+ * standard 3000ms backoff on consecutive failures.
+ */
+export function networkErrorBackoffMs(consecutiveErrors: number): number {
+  return consecutiveErrors <= 1 ? 500 : 3_000;
+}
+
 const turnsRunning = () =>
   listChatStatuses().some(({ status }) => chatHeld(chatState(status)));
 const pollTimeout = (queued: number, collected: number) =>
-  queued > 0 || collected > 0 || turnsRunning() ? 1 : 30;
+  queued > 0 || collected > 0 || turnsRunning() ? 1 : IDLE_POLL_SECONDS;
 
 export async function main({
   acquireProcessLockImpl = acquireTelegramProcessLock,
@@ -364,6 +383,7 @@ export async function main({
 
   const scanHelperOutcomes = createHelperOutcomeScan();
   let consecutiveConflicts = 0;
+  let consecutiveNetworkErrors = 0;
   for (;;) {
     assertTelegramProcessLease(processLease);
     // One batch per idle chat/topic per pass. While any queue remains, use a short
@@ -414,12 +434,14 @@ export async function main({
             "stopped_message_generation",
           ],
         },
-        { timeoutMs: pollSeconds > 1 ? 40_000 : 10_000 },
+        { timeoutMs: pollHttpTimeoutMs(pollSeconds) },
       )) as TelegramResponse;
+      consecutiveNetworkErrors = 0;
     } catch (error) {
       log("getUpdates network:", errorMessage(error));
       consecutiveConflicts = 0;
-      await sleep(3000);
+      consecutiveNetworkErrors += 1;
+      await sleep(networkErrorBackoffMs(consecutiveNetworkErrors));
       continue;
     }
     if (!data.ok) {

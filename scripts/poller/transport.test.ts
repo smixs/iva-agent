@@ -175,3 +175,28 @@ test("a call with nothing for the chat goes out untouched", async (t) => {
     { callback_query_id: "q" },
   ]);
 });
+
+test("Bridge closes the socket after getUpdates long-polls while keeping keep-alive on interactive calls", async (t) => {
+  const seenHeaders: Array<{ url: string; headers: Record<string, string> }> =
+    [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (
+    url: string,
+    init: { headers: Record<string, string> },
+  ) => {
+    seenHeaders.push({ url, headers: init.headers });
+    return { json: async () => ({ ok: true, result: [] }) };
+  }) as unknown as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  await tg("getUpdates", { offset: 1, timeout: 20 });
+  await tg("sendMessage", { chat_id: 1, text: "hi" });
+  await tg("deleteMessage", { chat_id: 1, message_id: 2 });
+
+  assert.equal(seenHeaders.length, 3);
+  assert.equal(seenHeaders[0].headers.Connection, "close");
+  assert.equal(seenHeaders[1].headers.Connection, undefined);
+  assert.equal(seenHeaders[2].headers.Connection, undefined);
+});
