@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -25,6 +26,7 @@ import {
   extractPromptParts,
   makeAntigravityAcpModel,
   resetAcpRuntimeForTests,
+  shutdownAllAcpProcesses,
   type AcpMcpServer,
 } from "./antigravity-acp.ts";
 
@@ -1562,10 +1564,9 @@ test("property: buildAcpChildEnv strictly enforces allowlist and always augments
   const envArb = fc.record({
     secrets: fc.dictionary(secretKeyArb, safeValueArb, { maxKeys: 8 }),
     allowed: fc.dictionary(allowKeyArb, safeValueArb, { maxKeys: 10 }),
-    home: fc.option(
-      fc.constantFrom("/tmp/alice", "/tmp/bob", "/var/lib/iva"),
-      { nil: undefined },
-    ),
+    home: fc.option(fc.constantFrom("/tmp/alice", "/tmp/bob", "/var/lib/iva"), {
+      nil: undefined,
+    }),
   });
 
   fc.assert(
@@ -1602,4 +1603,122 @@ test("property: buildAcpChildEnv strictly enforces allowlist and always augments
     }),
     { seed, numRuns: 100 },
   );
+});
+
+test("tool_call, tool_call_update, and plan emit reasoning progress and keep long turns alive past promptTimeoutMs", async () => {
+  resetAcpRuntimeForTests();
+  const dir = mkdtempSync(join(tmpdir(), "iva-acp-activity-"));
+  const fakeScript = join(dir, "fake-acp-activity.mjs");
+  writeFileSync(
+    fakeScript,
+    `#!${process.execPath}
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-act-1" } });
+  } else if (msg.method === "session/set_config_option") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    // Emit 4 activity updates spaced 120ms apart (total 480ms > 300ms promptTimeoutMs)
+    setTimeout(() => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "plan", entries: [{ content: "Check inbox", status: "in_progress" }] } } }), 100);
+    setTimeout(() => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc1", title: "memory_search", status: "in_progress" } } }), 220);
+    setTimeout(() => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc1", title: "memory_search", status: "completed" } } }), 340);
+    setTimeout(() => {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "<!-- iva:none -->\\nall quiet" } } } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
+    }, 440);
+  }
+});
+`,
+    "utf8",
+  );
+  chmodSync(fakeScript, 0o755);
+
+  try {
+    const model = makeAntigravityAcpModel("gemini-4-neon", {
+      command: fakeScript,
+      dataDir: dir,
+      cwd: dir,
+      promptTimeoutMs: 300,
+    });
+    const { stream } = await model.doStream({
+      prompt: [
+        { role: "user", content: [{ type: "text", text: "Run check" }] },
+      ],
+    });
+    const parts = await collectStream(stream);
+    const reasoning = parts
+      .filter((p) => p.type === "reasoning-delta")
+      .map((p) => p.delta)
+      .join("");
+    const text = parts
+      .filter((p) => p.type === "text-delta")
+      .map((p) => p.delta)
+      .join("");
+    assert.match(reasoning, /\[plan\] Check inbox/u);
+    assert.match(reasoning, /\[tool\] memory_search \(in_progress\)/u);
+    assert.match(reasoning, /\[tool\] memory_search \(completed\)/u);
+    // Tool progress must never pollute the final reply text (preserves <!-- iva:none -->)
+    assert.equal(text, "<!-- iva:none -->\nall quiet");
+  } finally {
+    await shutdownAllAcpProcesses();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("genuine silence past promptTimeoutMs still times out cleanly", async () => {
+  resetAcpRuntimeForTests();
+  const dir = mkdtempSync(join(tmpdir(), "iva-acp-silence-"));
+  const fakeScript = join(dir, "fake-acp-silent.mjs");
+  writeFileSync(
+    fakeScript,
+    `#!${process.execPath}
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-silent-1" } });
+  } else if (msg.method === "session/set_config_option") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+  // session/prompt intentionally never answers
+});
+`,
+    "utf8",
+  );
+  chmodSync(fakeScript, 0o755);
+
+  try {
+    const model = makeAntigravityAcpModel("gemini-4-neon", {
+      command: fakeScript,
+      dataDir: dir,
+      cwd: dir,
+      promptTimeoutMs: 250,
+    });
+    const { stream } = await model.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Hang" }] }],
+    });
+    await assert.rejects(
+      async () => {
+        await collectStream(stream);
+      },
+      (err: unknown) =>
+        err instanceof Error && /session\/prompt timed out/u.test(err.message),
+    );
+  } finally {
+    await shutdownAllAcpProcesses();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

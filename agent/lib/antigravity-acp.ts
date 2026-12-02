@@ -894,9 +894,13 @@ async function acquireSessionTurnLock(
 // ─── ACP JSON-RPC 2.0 Subprocess ─────────────────────────────────────────────
 
 type PendingRpc = {
+  readonly id: number;
+  readonly method: string;
+  readonly timeoutMs: number;
+  readonly resetOnActivity: boolean;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: Error) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout>;
 };
 
 function isAuthRequiredError(code: unknown, message: string): boolean {
@@ -1043,12 +1047,14 @@ class AcpProcess {
       if (hasId && !hasMethod) {
         this.handleResponse(parsed);
       } else if (hasId && hasMethod) {
+        this.touchActivity();
         this.handleServerRequest(
           parsed.id as number | string,
           parsed.method as string,
           parsed.params,
         );
       } else if (!hasId && hasMethod) {
+        this.touchActivity();
         this.onNotification?.(parsed.method as string, parsed.params);
       }
     }
@@ -1145,25 +1151,54 @@ class AcpProcess {
     return { outcome: "cancelled" };
   }
 
+  private armTimer(
+    id: number,
+    method: string,
+    timeoutMs: number,
+    rejectPromise: (error: Error) => void,
+  ): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      this.pending.delete(id);
+      rejectPromise(
+        new AntigravityAcpError(
+          `Antigravity ACP ${method} timed out after ${String(Math.round(timeoutMs / 1000))}s`,
+          { retryable: true },
+        ),
+      );
+    }, timeoutMs);
+    timer.unref();
+    return timer;
+  }
+
+  private touchActivity(): void {
+    for (const entry of this.pending.values()) {
+      if (!entry.resetOnActivity) continue;
+      clearTimeout(entry.timer);
+      entry.timer = this.armTimer(
+        entry.id,
+        entry.method,
+        entry.timeoutMs,
+        entry.reject,
+      );
+    }
+  }
+
   request(
     method: string,
     params: JsonRecord,
     timeoutMs: number,
+    options?: { readonly resetOnActivity?: boolean },
   ): Promise<unknown> {
     if (this.exitError !== null) return Promise.reject(this.exitError);
     const id = this.nextId++;
+    const resetOnActivity = options?.resetOnActivity === true;
     return new Promise<unknown>((resolvePromise, rejectPromise) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        rejectPromise(
-          new AntigravityAcpError(
-            `Antigravity ACP ${method} timed out after ${String(Math.round(timeoutMs / 1000))}s`,
-            { retryable: true },
-          ),
-        );
-      }, timeoutMs);
-      timer.unref();
+      const timer = this.armTimer(id, method, timeoutMs, rejectPromise);
       this.pending.set(id, {
+        id,
+        method,
+        timeoutMs,
+        resetOnActivity,
         resolve: resolvePromise,
         reject: rejectPromise,
         timer,
@@ -1171,7 +1206,8 @@ class AcpProcess {
       try {
         this.writeMessage({ jsonrpc: "2.0", id, method, params });
       } catch (error) {
-        clearTimeout(timer);
+        const entry = this.pending.get(id);
+        if (entry !== undefined) clearTimeout(entry.timer);
         this.pending.delete(id);
         rejectPromise(
           error instanceof Error
@@ -1359,6 +1395,34 @@ function extractChunkText(update: JsonRecord): string {
     return update.text;
   }
   return "";
+}
+
+function formatAcpActivityProgress(
+  kind: "tool_call" | "tool_call_update" | "plan",
+  update: JsonRecord,
+): string {
+  if (kind === "plan") {
+    const entries = Array.isArray(update.entries) ? update.entries : [];
+    const active = entries.find(
+      (item): item is JsonRecord =>
+        isRecord(item) && asString(item.status) === "in_progress",
+    );
+    const label =
+      asString(active?.content) ??
+      asString(update.title) ??
+      `${String(entries.length || 1)} step(s)`;
+    return `[plan] ${label.slice(0, 120)}\n`;
+  }
+  const title =
+    asString(update.title) ??
+    asString(update.toolName) ??
+    asString(update.kind) ??
+    asString(update.toolCallId) ??
+    "tool";
+  const status = asString(update.status);
+  return status
+    ? `[tool] ${title.slice(0, 120)} (${status})\n`
+    : `[tool] ${title.slice(0, 120)}\n`;
 }
 
 class AcpStreamEmitter {
@@ -1562,6 +1626,13 @@ async function runAcpTurn(params: {
         emitter.pushText(extractChunkText(update));
       } else if (kind === "agent_thought_chunk") {
         emitter.pushReasoning(extractChunkText(update));
+      } else if (
+        kind === "tool_call" ||
+        kind === "tool_call_update" ||
+        kind === "plan"
+      ) {
+        const progress = formatAcpActivityProgress(kind, update);
+        if (progress.length > 0) emitter.pushReasoning(progress);
       } else if (kind === "usage_update") {
         const parsed = parseAcpUsage(update.usage ?? update);
         if (parsed !== undefined) streamedUsage = parsed;
@@ -1707,6 +1778,7 @@ async function runAcpTurn(params: {
           prompt: promptBlocks,
         },
         promptTimeoutMs,
+        { resetOnActivity: true },
       );
     } catch (error) {
       if (signal.aborted) throw abortReasonOf(signal);
