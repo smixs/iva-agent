@@ -591,3 +591,146 @@ test("buildAcpMcpServerSpecs includes iva-tools with zero tokens, includes trust
     ["weather-forecast"],
   );
 });
+
+test("stdio server resolves relative ASSISTANT_VAULT_DIR and ASSISTANT_DATA_DIR against IVA_ROOT when cwd is inside the Vault", async (t) => {
+  const root = makeTempWorkspace("iva-acp-mcp-rel-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const vaultDir = join(root, "vault");
+  const dataDir = join(root, "data");
+  mkdirSync(join(vaultDir, "cards", "projects"), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+
+  // Mimic production c1 .env: relative ASSISTANT_VAULT_DIR=vault and ASSISTANT_DATA_DIR=data.
+  writeFileSync(
+    join(root, ".env"),
+    [
+      "ASSISTANT_VAULT_DIR=vault",
+      "ASSISTANT_DATA_DIR=data",
+      "ASSISTANT_TIMEZONE=UTC",
+    ].join("\n") + "\n",
+    "utf8",
+  );
+
+  writeFileSync(
+    join(vaultDir, "cards", "projects", "nebula.md"),
+    [
+      "---",
+      "type: project",
+      "status: active",
+      "description: Project Nebula verifies relative vault resolution",
+      "---",
+      "",
+      "# Nebula",
+      "",
+      "Nebula lives inside root/vault, never root/vault/vault.",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  // agy acp launches MCP servers with cwd set to the session workspace (the Vault itself).
+  const child = spawn(process.execPath, [MCP_SCRIPT], {
+    cwd: vaultDir,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: process.env.HOME ?? "",
+      IVA_ROOT: root,
+      ASSISTANT_VAULT_DIR: "vault",
+      ASSISTANT_DATA_DIR: "data",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const stderrChunks: string[] = [];
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => stderrChunks.push(chunk));
+
+  const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const pending = new Map<
+    number,
+    {
+      resolve: (msg: JsonRpcResponse) => void;
+      reject: (err: Error) => void;
+    }
+  >();
+
+  rl.on("line", (line) => {
+    const msg = JSON.parse(line) as JsonRpcResponse;
+    if (typeof msg.id === "number") {
+      const waiter = pending.get(msg.id);
+      if (waiter) {
+        pending.delete(msg.id);
+        waiter.resolve(msg);
+      }
+    }
+  });
+
+  const request = (
+    id: number,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<JsonRpcResponse> => {
+    return new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        rejectPromise(
+          new Error(
+            `Timed out waiting for id=${id} (${method}). stderr:\n${stderrChunks.join("")}`,
+          ),
+        );
+      }, 10_000);
+      pending.set(id, {
+        resolve: (msg) => {
+          clearTimeout(timer);
+          resolvePromise(msg);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          rejectPromise(err);
+        },
+      });
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) })}\n`,
+      );
+    });
+  };
+
+  try {
+    await request(1, "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "agy", version: "1.5.21" },
+    });
+
+    const searchRes = await request(2, "tools/call", {
+      name: "memory_search",
+      arguments: { query: "Nebula relative vault" },
+    });
+    assert.ok("result" in searchRes);
+    const searchResult = searchRes.result as {
+      content: Array<{ type: string; text: string }>;
+      isError?: boolean;
+    };
+    assert.equal(searchResult.isError, undefined);
+    const searchData = JSON.parse(searchResult.content[0].text) as {
+      count: number;
+      hits: Array<{ file: string }>;
+    };
+    assert.ok(
+      searchData.count >= 1,
+      `expected memory_search hit with relative ASSISTANT_VAULT_DIR, got ${searchResult.content[0].text}`,
+    );
+    assert.equal(searchData.hits[0].file, "cards/projects/nebula.md");
+  } finally {
+    child.stdin.end();
+    rl.close();
+    await new Promise<void>((resolveExit) => {
+      if (child.exitCode !== null) {
+        resolveExit();
+        return;
+      }
+      child.once("exit", () => resolveExit());
+    });
+  }
+});
