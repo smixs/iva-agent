@@ -4,6 +4,7 @@ export const MODEL_AUTH_REPEAT_MS = 24 * 60 * 60 * 1000;
 export type AuthLanguage = "ru" | "en";
 const PROVIDERS: Readonly<Record<string, string>> = {
   claude: "Claude",
+  antigravity: "Antigravity",
   codex: "ChatGPT",
   openrouter: "OpenRouter",
   opencode: "OpenCode",
@@ -150,6 +151,7 @@ function authSince(facts: AuthTextFacts, lang: AuthLanguage): string {
 }
 function authRepair(provider: string): string | null {
   if (provider === "claude") return "claude auth login";
+  if (provider === "antigravity") return "agy acp --login";
   return provider === "codex" ? "iva login" : null;
 }
 function authImpact(facts: AuthTextFacts, lang: AuthLanguage): string {

@@ -488,3 +488,9 @@ _Avoid_: отчёт проверки, report
 **Verdict (вердикт)**:
 Итог проверки для goal: quiet, news, done или blocked, с планом и сроком следующей проверки.
 _Avoid_: report, отчёт проверки
+
+**ACP (Antigravity ACP)**:
+Официальный JSON-RPC 2.0 протокол CLI `agy acp` (v1), через который провайдер `antigravity`
+ведёт диалоги, передаёт системные инструкции (`_meta.antigravity.systemPrompt.append`) и
+подключает инструменты Ивы по MCP (`scripts/iva-acp-tools-mcp.ts`, ADR-0034).
+_Avoid_: antigravity proxy, токен-прокси, эмулятор CLI

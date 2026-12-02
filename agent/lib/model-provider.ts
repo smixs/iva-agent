@@ -31,6 +31,7 @@ export const MODEL_PROVIDER_NAMES = [
   "opencode",
   "codex",
   "claude",
+  "antigravity",
   "openrouter",
   "custom",
 ] as const;
@@ -121,6 +122,18 @@ export const MODEL_PROVIDERS = {
     toolNameMax: CLAUDE_TOOL_NAME_MAX,
     // Подписка мультимодальна — как у codex, отдельной vision-модели нет: картинку смотрит
     // та же модель, что ведёт ход (agent/vision.ts гонит её через тот же CLI).
+    visionModelVar: null,
+    defaultVisionModel: null,
+  },
+  antigravity: {
+    // Официальный немодифицированный `agy acp` (ACP v1, ADR-0034): ключа нет, вход живёт
+    // в `agy acp --login` на той же машине. Подписка Google AI Pro/Ultra мультимодальна.
+    modelVar: "ANTIGRAVITY_MODEL",
+    defaultHelperModel: "gemini-4-carbon",
+    defaultModel: "gemini-4-neon",
+    compatibleReasoning: false,
+    replaysReasoning: false,
+    toolNameMax: TOOL_NAME_MAX,
     visionModelVar: null,
     defaultVisionModel: null,
   },

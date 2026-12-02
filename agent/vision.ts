@@ -3,6 +3,7 @@ import {
   providerConfig,
   providerName,
   providerRequestHeaders,
+  makeAntigravityModel,
   makeCodexModel,
   makeOpenCodeModel,
   makeTextModel,
@@ -33,9 +34,13 @@ export async function describeImage(
   const prompt = question?.trim()
     ? `${PROMPT}\n\nВопрос к изображению: ${question.trim()}`
     : PROMPT;
-  // Подписки (codex, claude) мультимодальны — гоним картинку через ту же модель, что ведёт
-  // ход: у codex это Responses API подписки, у claude — тот же Claude Code CLI.
-  if (providerName === "codex" || providerName === "claude")
+  // Подписки (codex, claude, antigravity) мультимодальны — гоним картинку через ту же модель,
+  // что ведёт ход: codex — Responses API, claude — Claude Code CLI, antigravity — agy acp.
+  if (
+    providerName === "codex" ||
+    providerName === "claude" ||
+    providerName === "antigravity"
+  )
     return await describeWithSubscription(bytes, mimeType, prompt);
 
   const { baseURL, apiKey, visionModel } = providerConfig;
@@ -142,7 +147,9 @@ async function describeWithSubscription(
   const model =
     providerName === "codex"
       ? makeCodexModel(providerConfig.visionModel)
-      : makeClaudeCliModel(providerConfig.visionModel);
+      : providerName === "antigravity"
+        ? makeAntigravityModel(providerConfig.visionModel, { withTools: false })
+        : makeClaudeCliModel(providerConfig.visionModel);
   const result = streamText({
     model,
     messages: [
@@ -306,11 +313,15 @@ function modelProbe(model: string) {
   return probe;
 }
 
-/** Принимает ли текстовая модель картинки. codex и claude — да без сети: подписки мультимодальны. */
+/** Принимает ли текстовая модель картинки. codex, claude и antigravity — да без сети: подписки мультимодальны. */
 export function chatModelSeesImages(
   model = providerConfig.textModel,
 ): Promise<boolean> {
-  if (providerName === "codex" || providerName === "claude")
+  if (
+    providerName === "codex" ||
+    providerName === "claude" ||
+    providerName === "antigravity"
+  )
     return Promise.resolve(true);
   return modelProbe(model)();
 }

@@ -25,6 +25,16 @@ import {
   type ClaudeStatus,
 } from "../lib/claude-cli-status.ts";
 import { claudeInstallHint } from "../../packages/claude-command/index.ts";
+import {
+  antigravityModelLabel,
+  antigravityReasoningLevels,
+  antigravityStatus,
+} from "../lib/antigravity-cli-status.ts";
+import {
+  ANTIGRAVITY_DEFAULT_HELPER_MODEL,
+  ANTIGRAVITY_INSTALL_HINT,
+  ANTIGRAVITY_LOGIN_HINT,
+} from "../../packages/antigravity-command/index.ts";
 import { runDeviceCodeLogin } from "../lib/codex-oauth.ts";
 import { compactNumber, modelSummary } from "../lib/model-summary.ts";
 import { getLang, tr } from "#lib/i18n.ts";
@@ -252,7 +262,7 @@ function wizardModelOptions(
   options: ModelOption[],
   current: string | undefined,
 ): ModelOption[] {
-  if (provider === "claude") return options;
+  if (provider === "claude" || provider === "antigravity") return options;
   return selectableWizardOptions(options, current ?? "");
 }
 
@@ -289,7 +299,9 @@ function helperModelLabel(provider: string, env: Record<string, string>) {
   return model === undefined
     ? provider === "claude"
       ? "claude-sonnet-5-5"
-      : tr("same as Iva", "как у Ивы")
+      : provider === "antigravity"
+        ? ANTIGRAVITY_DEFAULT_HELPER_MODEL
+        : tr("same as Iva", "как у Ивы")
     : model || tr("same as Iva", "как у Ивы");
 }
 export async function currentConfig({
@@ -569,7 +581,14 @@ function thinkOption(
   model: string,
 ): ModelOption | undefined {
   const listed = options.find((candidate) => candidate.id === model);
-  if (listed || provider !== "claude") return listed;
+  if (listed) return listed;
+  if (provider === "antigravity") {
+    const reasoningLevels = antigravityReasoningLevels(model);
+    return reasoningLevels.length > 0
+      ? { id: model, label: antigravityModelLabel(model), reasoningLevels }
+      : undefined;
+  }
+  if (provider !== "claude") return undefined;
   const reasoningLevels = claudeReasoningLevels(model);
   return reasoningLevels.length > 0
     ? { id: model, label: claudeModelLabel(model), reasoningLevels }
@@ -695,15 +714,42 @@ async function pickCliProvider(st: WizardState, cat: ProviderCatalogEntry) {
   st.step = "loading";
   const env = await readEnvValues(ENV_PATH);
   if (!wizardIsCurrent(st)) return false;
+  const isAntigravity = st.provider === "antigravity";
   const loadingShown = await wizScreen(
     st,
     [
       `# ${tr("🧠 Model", "🧠 Модель")} · ${escapeRichText(cat.label)}`,
-      tr("Checking the claude CLI…", "Проверяю CLI claude…"),
+      isAntigravity
+        ? tr(
+            "Checking Antigravity CLI (agy acp)…",
+            "Проверяю Antigravity CLI (agy acp)…",
+          )
+        : tr("Checking the claude CLI…", "Проверяю CLI claude…"),
       cancelLine(),
     ].join("\n\n"),
   );
   if (!wizardIsCurrent(st)) return loadingShown;
+  if (isAntigravity) {
+    const checked = await runWizardRequest(st, () =>
+      antigravityStatus({ ...process.env, ...env }),
+    );
+    if (checked.stale) return loadingShown;
+    if (!checked.ok || !checked.value.ready) {
+      const hint = checked.ok
+        ? checked.value.hint
+        : `${ANTIGRAVITY_INSTALL_HINT}; ${ANTIGRAVITY_LOGIN_HINT}`;
+      return showCliStatusScreen(st, {
+        installed: checked.ok ? checked.value.installed : false,
+        loggedIn: checked.ok ? checked.value.loggedIn : false,
+        plan: "",
+        conflict: null,
+        ready: false,
+        hint,
+      });
+    }
+    st.plan = checked.value.tier || null;
+    return showModelScreen(st);
+  }
   // PATH берём у процесса, остальное — из свежего .env: CLAUDE_COMMAND могли вписать
   // только что, а сервис читает файл при старте.
   const checked = await runWizardRequest(st, () =>
@@ -719,13 +765,14 @@ async function pickCliProvider(st: WizardState, cat: ProviderCatalogEntry) {
 /** Экран «CLI ещё не готов»: причина с командой для сервера и кнопка перечитать статус. */
 async function showCliStatusScreen(st: WizardState, status: ClaudeStatus) {
   st.step = "cli_status";
+  const cliName = st.provider === "antigravity" ? "agy" : "claude";
   return wizScreen(
     st,
     [
       `# ${tr("🧠 Model", "🧠 Модель")} · ${escapeRichText(CATALOG[st.provider].label)}`,
       tr(
-        `Iva calls the claude CLI on this server, and it isn't ready: ${escapeRichText(status.hint)}`,
-        `Ива зовёт CLI claude на этом же сервере, а он ещё не готов: ${escapeRichText(status.hint)}`,
+        `Iva calls the ${cliName} CLI on this server, and it isn't ready: ${escapeRichText(status.hint)}`,
+        `Ива зовёт CLI ${cliName} на этом же сервере, а он ещё не готов: ${escapeRichText(status.hint)}`,
       ),
       button(tr("Check again", "Проверить снова"), "iva_model:retry"),
       cancelLine(),

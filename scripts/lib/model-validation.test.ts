@@ -358,6 +358,53 @@ test("a CLI refusal becomes the matching selection error", async () => {
   }
 });
 
+test("the antigravity selection is probed through agy acp, never the network", async () => {
+  const seen: string[] = [];
+  const selected = await validateModelSelection(
+    { provider: "antigravity", model: "  gemini-4-neon  " },
+    {
+      fetchFn: () => {
+        throw new Error("antigravity uses agy acp stdio, never fetch");
+      },
+      probeAntigravity: async (model) => {
+        seen.push(model);
+        return { ok: true };
+      },
+    },
+  );
+  assert.deepEqual(seen, ["gemini-4-neon"]);
+  assert.equal(selected.id, "gemini-4-neon");
+  assert.deepEqual(selected.reasoningLevels, [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+  ]);
+  assert.equal(selected.answered, true);
+});
+
+test("an antigravity CLI refusal maps to the matching ModelValidationError", async () => {
+  const cases = [
+    ["not logged in — run agy acp --login", "auth_rejected"],
+    ["model gemini-nope not available", "model_unavailable"],
+  ] as const;
+  for (const [errorMessage, expected] of cases) {
+    await assert.rejects(
+      validateModelSelection(
+        { provider: "antigravity", model: "gemini-4-neon" },
+        {
+          probeAntigravity: async () => ({ ok: false, error: errorMessage }),
+        },
+      ),
+      (error) =>
+        error instanceof ModelValidationError &&
+        error.code === expected &&
+        error.message === errorMessage,
+      expected,
+    );
+  }
+});
+
 test("OpenCode Responses validation probes selected wire with session and tool contract", async () => {
   const requests: { url: string; init?: RequestInit }[] = [];
   const result = await validateModelSelection(

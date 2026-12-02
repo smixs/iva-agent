@@ -32,6 +32,7 @@ import {
   providerEnvKeys,
 } from "../lib/model-catalog.ts";
 import { claudeStatus } from "../lib/claude-cli-status.ts";
+import { antigravityStatus } from "../lib/antigravity-cli-status.ts";
 import { classifyRoot } from "../lib/version-layout.ts";
 import {
   acquireUpdateLock,
@@ -583,8 +584,10 @@ async function checkEnvFile(ctx: DoctorContext): Promise<boolean> {
   // Вендора без ключа в .env доктор проверяет там же, где живёт его вход: в чужом CLI
   // на этой же машине. Молчать об этом значило бы объявить .env здоровым перед
   // отказом агента на старте.
-  if (!(await checkModelAuth(ctx, rawProvider)) && provider.auth === "cli")
-    await checkClaudeCli(ctx);
+  if (!(await checkModelAuth(ctx, rawProvider)) && provider.auth === "cli") {
+    if (rawProvider === "antigravity") await checkAntigravityCli(ctx);
+    else await checkClaudeCli(ctx);
+  }
   return true;
 }
 
@@ -612,6 +615,18 @@ async function checkModelAuth(
       ctx.warn(`Model login status unreadable: ${String(error)}`);
     return false;
   }
+}
+
+/** Статус официального Antigravity CLI (`agy acp`): тариф при входе или подсказка при отказе. */
+async function checkAntigravityCli(ctx: DoctorContext): Promise<void> {
+  const status = await antigravityStatus({ ...process.env, ...ctx.env });
+  if (status.ready) {
+    ctx.ok(
+      `Antigravity CLI (agy acp ${status.version || "?"}): signed in (${status.tier || "Google account"}, ${status.models.length} Gemini model(s))`,
+    );
+    return;
+  }
+  ctx.fail(status.hint);
 }
 
 /** Статус Claude Code CLI: имя плана при входе и подсказка вместо него при отказе. */
