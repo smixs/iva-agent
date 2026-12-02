@@ -290,6 +290,20 @@ test("shared package constants and model helpers match the Antigravity contract"
     "high",
     "xhigh",
   ]);
+  assert.deepEqual(antigravityReasoningLevels("gemini-4-carbon"), [
+    "low",
+    "medium",
+    "high",
+  ]);
+  assert.deepEqual(
+    antigravityReasoningLevels("gemini-pro-orchestrator-neon"),
+    [],
+  );
+  assert.deepEqual(antigravityReasoningLevels("gemini-pro-orchestrator"), []);
+  assert.deepEqual(
+    antigravityReasoningLevels("gemini-pro-orchestrator-argon"),
+    [],
+  );
   assert.deepEqual(antigravityReasoningLevels(), [
     "low",
     "medium",
