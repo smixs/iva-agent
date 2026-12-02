@@ -210,6 +210,39 @@ Cause: Telegram's Bot API download cap ([providers.md](providers.md)) — the br
 ffmpeg -i note.m4a -f segment -segment_time 600 -c copy part%02d.m4a
 ```
 
+### `iva` cannot find Node after a Homebrew upgrade
+
+Older installs can have a Cellar path in `~/.local/bin/iva` that Homebrew no
+longer provides. Check that `node --version` in your terminal reports Node 24 or
+newer. On a versioned installation, the command below requires a valid
+`current` link to an installed release. On a checkout, it uses the checkout root.
+The selected release or checkout must contain `bin/iva.mjs` and
+`scripts/update-finish.ts` with its dependencies. Replace `$HOME/iva` if you
+installed Iva elsewhere.
+
+```bash
+node --input-type=module - "$HOME/iva" <<'JS'
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const home = resolve(process.argv[2]);
+const current = join(home, "current");
+const root = existsSync(join(current, "bin/iva.mjs")) ? current : home;
+const { writeShim } = await import(
+  pathToFileURL(join(root, "scripts/update-finish.ts"))
+);
+writeShim(home, console.log, console.error);
+JS
+"$HOME/.local/bin/iva" version
+```
+
+This uses Iva's own shim writer. It keeps a foreign command at that path in
+place and leaves services running. On an older release it repairs the shim for
+the Node installed now. An installer or update with the stable-path fix will
+use the active Homebrew `opt` path when it is usable. A normal updater run that
+reports Iva is already up to date can finish without rewriting the shim.
+
 ### iva update fails after force-push
 
 Cause: old versions used a destructive recovery path when upstream history changed. Run the repair command; it puts the checkout back onto its release — edits to Iva's own code are removed, `.env`, `data/` and the vault are not touched — and hands the rest to the one updater:

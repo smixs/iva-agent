@@ -1,4 +1,3 @@
-import { stableNodeExecutable } from "./node-executable.ts";
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registration promises */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -25,6 +24,7 @@ import {
   classifyRoot,
   DEV_MARKER,
   isManagedInstall,
+  nodeExecutableForShim,
   refreshOwnedShim,
   shimScript,
 } from "./version-layout.ts";
@@ -54,14 +54,7 @@ function installation(t: { after(fn: () => void): void }): string {
 test("a shim without `current` runs the version the installation settled on", (t) => {
   const home = installation(t);
   const shim = join(home, "iva");
-  writeFileSync(
-    shim,
-    shimScript(
-      home,
-      stableNodeExecutable(process.execPath),
-      join(home, "data"),
-    ),
-  );
+  writeFileSync(shim, shimScript(home, process.execPath, join(home, "data")));
   chmodSync(shim, 0o755);
   const run = (): string => execFileSync(shim, { encoding: "utf8" });
 
@@ -92,20 +85,12 @@ test("a shim reads active state from the canonical custom data directory", (t) =
     `${JSON.stringify({ schema: "iva-active/v2", version: "0.3.9-bbbbbbbbbbbb", settledAt: "2026-08-16T00:00:00.000Z" })}\n`,
   );
   const shim = join(home, "iva");
-  writeFileSync(
-    shim,
-    shimScript(home, stableNodeExecutable(process.execPath), dataDir),
-  );
+  writeFileSync(shim, shimScript(home, process.execPath, dataDir));
   chmodSync(shim, 0o755);
 
   assert.equal(execFileSync(shim, { encoding: "utf8" }), "0.3.9-bbbbbbbbbbbb");
   assert.throws(
-    () =>
-      shimScript(
-        home,
-        stableNodeExecutable(process.execPath),
-        `${dataDir}\nbroken`,
-      ),
+    () => shimScript(home, process.execPath, `${dataDir}\nbroken`),
     /NUL or a newline/u,
   );
 });
@@ -235,53 +220,39 @@ test("a foreign link moved into a claim by an interrupted run goes back on the p
 
 test("an owned shim refreshes its data snapshot without replacing a foreign command", (t) => {
   const home = installation(t);
+  const node = "/fixture/bin/node";
   const shim = join(home, ".local/bin/iva");
   const firstData = join(home, "first data");
   const nextData = join(home, "next data");
 
-  assert.equal(refreshOwnedShim(shim, home, process.execPath, firstData), true);
-  assert.equal(refreshOwnedShim(shim, home, process.execPath, nextData), true);
-  assert.equal(
-    readFileSync(shim, "utf8"),
-    shimScript(home, stableNodeExecutable(process.execPath), nextData),
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, firstData), true);
+  assert.equal(refreshOwnedShim(shim, home, node, nextData), true);
+  assert.equal(readFileSync(shim, "utf8"), shimScript(home, node, nextData));
 
-  const previousDirect = `#!/usr/bin/env bash\nexec "${process.execPath}" "${home}/bin/iva.mjs" "$@"\n`;
+  const previousDirect = `#!/usr/bin/env bash\nexec "${node}" "${home}/bin/iva.mjs" "$@"\n`;
   writeFileSync(shim, previousDirect);
-  assert.equal(refreshOwnedShim(shim, home, process.execPath, nextData), true);
-  assert.equal(
-    readFileSync(shim, "utf8"),
-    shimScript(home, stableNodeExecutable(process.execPath), nextData),
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, nextData), true);
+  assert.equal(readFileSync(shim, "utf8"), shimScript(home, node, nextData));
 
   // Наш же шим, написанный под другой node: он ведёт в эту установку, и переписать его
   // обязаны - иначе после перевода чекаута на версии команда `iva` мертва, потому что
   // `bin/iva.mjs` чекаута удалён (HIGH-4, 13.09.2026).
   const otherNodeDirect = `#!/usr/bin/env bash\nexec "/opt/node/bin/node" "${home}/bin/iva.mjs" "$@"\n`;
   writeFileSync(shim, otherNodeDirect);
-  assert.equal(refreshOwnedShim(shim, home, process.execPath, firstData), true);
-  assert.equal(
-    readFileSync(shim, "utf8"),
-    shimScript(home, stableNodeExecutable(process.execPath), firstData),
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, firstData), true);
+  assert.equal(readFileSync(shim, "utf8"), shimScript(home, node, firstData));
 
   const otherNodeCurrent = shimScript(home, "/opt/node/bin/node", firstData);
   writeFileSync(shim, otherNodeCurrent);
-  assert.equal(refreshOwnedShim(shim, home, process.execPath, nextData), true);
-  assert.equal(
-    readFileSync(shim, "utf8"),
-    shimScript(home, stableNodeExecutable(process.execPath), nextData),
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, nextData), true);
+  assert.equal(readFileSync(shim, "utf8"), shimScript(home, node, nextData));
 
   // Чужая установка - чужой файл: шим, ведущий не в этот home, не наш ни при каком node.
   const otherInstall = Buffer.from(
-    shimScript(join(home, "elsewhere"), process.execPath, firstData),
+    shimScript(join(home, "elsewhere"), node, firstData),
   );
   writeFileSync(shim, otherInstall);
-  assert.equal(
-    refreshOwnedShim(shim, home, process.execPath, firstData),
-    false,
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, firstData), false);
   assert.deepEqual(readFileSync(shim), otherInstall);
 
   // Симлинк наружу установки - чужая программа: её не переписывают, как и файл.
@@ -290,62 +261,39 @@ test("an owned shim refreshes its data snapshot without replacing a foreign comm
   writeFileSync(victim, previousDirect);
   rmSync(shim);
   symlinkSync(victim, shim);
-  assert.equal(
-    refreshOwnedShim(shim, home, process.execPath, firstData),
-    false,
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, firstData), false);
   assert.equal(readFileSync(victim, "utf8"), previousDirect);
   rmSync(shim);
 
   linkSync(victim, shim);
-  assert.equal(
-    refreshOwnedShim(shim, home, process.execPath, firstData),
-    false,
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, firstData), false);
   assert.equal(readFileSync(victim, "utf8"), previousDirect);
   rmSync(shim);
 
-  const previousOwned = shimScript(
-    home,
-    stableNodeExecutable(process.execPath),
-    join(home, "data"),
-  )
+  const previousOwned = shimScript(home, node, join(home, "data"))
     .replace(`IVA_DATA="${join(home, "data")}"\n`, "")
     .replace("$IVA_DATA/active.json", "$IVA_ROOT/data/active.json");
   writeFileSync(shim, previousOwned);
-  assert.equal(refreshOwnedShim(shim, home, process.execPath, nextData), true);
-  assert.equal(
-    readFileSync(shim, "utf8"),
-    shimScript(home, stableNodeExecutable(process.execPath), nextData),
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, nextData), true);
+  assert.equal(readFileSync(shim, "utf8"), shimScript(home, node, nextData));
 
   writeFileSync(shim, "#!/bin/sh\necho foreign\n");
-  assert.equal(
-    refreshOwnedShim(shim, home, process.execPath, firstData),
-    false,
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, firstData), false);
   assert.equal(readFileSync(shim, "utf8"), "#!/bin/sh\necho foreign\n");
 
   const substitution = Buffer.from(
-    shimScript(
-      home,
-      stableNodeExecutable(process.execPath),
-      join(home, "state/$(foreign)"),
-    ).replace("\\$(foreign)", "$(foreign)"),
+    shimScript(home, node, join(home, "state/$(foreign)")).replace(
+      "\\$(foreign)",
+      "$(foreign)",
+    ),
   );
   writeFileSync(shim, substitution);
-  assert.equal(
-    refreshOwnedShim(shim, home, process.execPath, firstData),
-    false,
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, firstData), false);
   assert.deepEqual(readFileSync(shim), substitution);
 
   const hostile = Buffer.from(`#!/bin/sh\necho "${home}/reports"\n`);
   writeFileSync(shim, hostile);
-  assert.equal(
-    refreshOwnedShim(shim, home, process.execPath, firstData),
-    false,
-  );
+  assert.equal(refreshOwnedShim(shim, home, node, firstData), false);
   assert.deepEqual(readFileSync(shim), hostile);
 });
 
@@ -452,11 +400,12 @@ import {tmpdir} from "node:os"; import {join} from "node:path";
 const dir=fs.mkdtempSync(join(tmpdir(),"iva-shim-close-"));
 try {const home=join(dir,"home"),shim=join(dir,"iva"),data=join(home,"next"); fs.mkdirSync(join(home,"bin"),{recursive:true});
 const old=\`#!/usr/bin/env bash\\nexec "\${process.execPath}" "\${home}/bin/iva.mjs" "$@"\\n\`; fs.writeFileSync(shim,old);
-const {refreshOwnedShim,shimScript}=await import("./scripts/lib/version-layout.ts?close-test");
+const {refreshOwnedShim,shimScript,nodeExecutableForShim}=await import("./scripts/lib/version-layout.ts?close-test");
+const expectedNode=nodeExecutableForShim(process.execPath);
 const close=fs.closeSync; let injected=false; fs.closeSync=(fd)=>{if(!injected){injected=true;throw new Error("close boom");}return close(fd);}; syncBuiltinESMExports();
 let error="",result=false; try {result=refreshOwnedShim(shim,home,process.execPath,data);} catch(cause){error=String(cause);}
 fs.closeSync=close; syncBuiltinESMExports();
-console.log(JSON.stringify({error,result,complete:fs.readFileSync(shim,"utf8")===shimScript(home,${JSON.stringify(stableNodeExecutable(process.execPath))},data),entries:fs.readdirSync(dir)}));
+console.log(JSON.stringify({error,result,complete:fs.readFileSync(shim,"utf8")===shimScript(home,expectedNode,data),entries:fs.readdirSync(dir)}));
 } finally {fs.rmSync(dir,{recursive:true,force:true});}`,
     ],
     { cwd: ROOT, encoding: "utf8" },
@@ -551,11 +500,7 @@ test("property: the layout and `.iva-dev` decide the route, git and the shim nev
   git(home, "commit", "-m", "release");
   const version = join(home, "versions", "0.4.2-abcdefabcdef");
   mkdirSync(version, { recursive: true });
-  const ours = shimScript(
-    home,
-    stableNodeExecutable(process.execPath),
-    join(home, "data"),
-  );
+  const ours = shimScript(home, process.execPath, join(home, "data"));
   const shim = join(dir, "iva-shim");
   const marker = join(home, DEV_MARKER);
 
@@ -613,6 +558,7 @@ test("property: the layout and `.iva-dev` decide the route, git and the shim nev
 
 test("install.sh creates and refreshes only its own shim", (t) => {
   const home = installation(t);
+  const node = nodeExecutableForShim(process.execPath);
   const dataDir = join(home, "state with spaces");
   const nextDataDir = join(home, "next state");
   writeFileSync(join(home, ".env"), "ASSISTANT_DATA_DIR=state with spaces\n");
@@ -633,10 +579,7 @@ test("install.sh creates and refreshes only its own shim", (t) => {
     ["--input-type=module", "-e", block[1], home, target],
     { cwd: ROOT },
   );
-  assert.equal(
-    readFileSync(target, "utf8"),
-    shimScript(home, stableNodeExecutable(process.execPath), dataDir),
-  );
+  assert.equal(readFileSync(target, "utf8"), shimScript(home, node, dataDir));
 
   writeFileSync(join(home, ".env"), "ASSISTANT_DATA_DIR=next state\n");
   execFileSync(
@@ -646,7 +589,7 @@ test("install.sh creates and refreshes only its own shim", (t) => {
   );
   assert.equal(
     readFileSync(target, "utf8"),
-    shimScript(home, stableNodeExecutable(process.execPath), nextDataDir),
+    shimScript(home, node, nextDataDir),
   );
 
   const foreign = Buffer.from("#!/bin/sh\necho foreign\n");
