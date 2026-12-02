@@ -185,6 +185,8 @@ async function run({
             'Для due ещё нужен expectedDue из list: {action:"update",id:117,due:"2026-09-24",expectedDue:"завтра"}. ' +
             "due:null очищает срок; expectedDue:null означает, что срока не было.",
         };
+      if (text !== undefined && text === "")
+        return { ok: false, error: "Для update text не может быть пустым" };
       if (due !== undefined && expectedDue === undefined)
         return {
           ok: false,
