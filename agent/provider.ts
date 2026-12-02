@@ -3,7 +3,7 @@ import {
   type OpenCodeProtocol,
 } from "@iva/opencode-protocol";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   APICallError,
@@ -21,6 +21,21 @@ import {
 } from "./lib/attachment-ref.ts";
 import { resolveAttachmentPath } from "./lib/telegram-media-cache.ts";
 import { makeClaudeCliModel } from "./lib/claude-cli.ts";
+import {
+  makeAntigravityAcpModel,
+  type AcpMcpServer,
+  type AcpPermissionProfile,
+  type AcpThinkingEffort,
+} from "./lib/antigravity-acp.ts";
+import { dataDir } from "./lib/data-dir.ts";
+import { readPluginEnv } from "./lib/plugin-config.ts";
+import { expandPluginPlaceholders, readPlugin } from "./lib/plugin-reader.ts";
+import {
+  pluginDataDir,
+  pluginMode,
+  pluginRoot,
+  readPluginsState,
+} from "./lib/plugin-store.ts";
 import {
   CODEX_BASE_URL,
   codexAuthHeaders,
@@ -89,6 +104,12 @@ const PROVIDERS = {
     // владельца), и ключ в .env увёл бы ход мимо подписки — agent/lib/claude-cli.ts такой
     // .env отвергает, а не молча берёт его.
     baseURL: "process://claude",
+    apiKey: undefined,
+  },
+  antigravity: {
+    // Официальный немодифицированный `agy acp` (ACP v1, ADR-0034): вход держит сам CLI
+    // (`agy acp --login`), без OAuth-прокси и без ключа в .env.
+    baseURL: "acp://antigravity",
     apiKey: undefined,
   },
   custom: {
@@ -229,6 +250,8 @@ function providerEndpoint(
       return { baseURL: CODEX_BASE_URL, apiKey: undefined };
     case "claude":
       return { baseURL: "process://claude", apiKey: undefined };
+    case "antigravity":
+      return { baseURL: "process://antigravity", apiKey: undefined };
     case "custom":
       return {
         baseURL: (env.CUSTOM_BASE_URL ?? "").trim().replace(/\/+$/, ""),
@@ -882,7 +905,7 @@ export function makeTextModel(options: {
       repeatGuardMiddleware,
       attachImagesMiddleware(options.chatModelSeesImages),
       toolSchemaRetryMiddleware,
-      ...(targetProvider === "claude"
+      ...(targetProvider === "claude" || targetProvider === "antigravity"
         ? []
         : [modelFirstChunkDeadlineMiddleware]),
       adjacentUserMessagesMiddleware,
@@ -925,6 +948,126 @@ export function makeOpenCodeModel(
       })(model);
 }
 
+const ANTIGRAVITY_EFFORTS = new Set<AcpThinkingEffort>([
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+]);
+
+function antigravityThinkingEffort(
+  env: NodeJS.ProcessEnv,
+): AcpThinkingEffort | undefined {
+  const raw = (env.THINKING_EFFORT ?? "").trim().toLowerCase();
+  if (raw === "max") return "xhigh";
+  if (raw === "minimal") return "low";
+  return ANTIGRAVITY_EFFORTS.has(raw as AcpThinkingEffort)
+    ? (raw as AcpThinkingEffort)
+    : undefined;
+}
+
+function antigravityPermissions(env: NodeJS.ProcessEnv): AcpPermissionProfile {
+  const raw = (env.ANTIGRAVITY_PERMISSIONS ?? "autonomous")
+    .trim()
+    .toLowerCase();
+  if (raw === "sandbox" || raw === "default") return raw;
+  return "autonomous";
+}
+
+async function resolveAntigravityMcpServers(
+  env: NodeJS.ProcessEnv,
+): Promise<AcpMcpServer[]> {
+  const specs: AcpMcpServer[] = [];
+  const root = process.cwd();
+  const data = dataDir();
+  const vault = (env.ASSISTANT_VAULT_DIR ?? "").trim();
+  const bridgeScript = join(
+    root,
+    "scripts",
+    ["iva-acp-tools-mcp", "ts"].join("."),
+  );
+  if (existsSync(bridgeScript)) {
+    const bridgeEnv: Array<{ name: string; value: string }> = [
+      { name: "IVA_ROOT", value: root },
+      { name: "ASSISTANT_DATA_DIR", value: data },
+      ...(vault ? [{ name: "ASSISTANT_VAULT_DIR", value: vault }] : []),
+    ];
+    specs.push({
+      name: "iva-tools",
+      command: process.execPath,
+      args: [bridgeScript],
+      env: bridgeEnv,
+    });
+  }
+  try {
+    const state = await readPluginsState(data);
+    for (const entry of state.plugins) {
+      if (entry.name === "antigravity" || pluginMode(entry) !== "full")
+        continue;
+      const pRoot = pluginRoot(data, entry.name);
+      if (!existsSync(pRoot)) continue;
+      const report = await readPlugin(pRoot);
+      const pData = pluginDataDir(data, entry.name);
+      const fileEnv = readPluginEnv(entry.name, data);
+      for (const [serverName, declared] of Object.entries(report.mcp)) {
+        if (declared.type !== "stdio") continue;
+        const command = declared.command.startsWith("./")
+          ? join(pRoot, declared.command)
+          : declared.command;
+        const args = (declared.args ?? []).map((a) =>
+          expandPluginPlaceholders(a, { root: pRoot, data: pData }),
+        );
+        const mergedEnv: Record<string, string> = {
+          ...fileEnv,
+          PLUGIN_ROOT: pRoot,
+          PLUGIN_DATA: pData,
+        };
+        for (const [k, v] of Object.entries(declared.env ?? {})) {
+          mergedEnv[k] = expandPluginPlaceholders(v, {
+            root: pRoot,
+            data: pData,
+          });
+        }
+        specs.push({
+          name: `plugin-${entry.name}-${serverName}`,
+          command,
+          args,
+          env: Object.entries(mergedEnv).map(([name, value]) => ({
+            name,
+            value,
+          })),
+        });
+      }
+    }
+  } catch {
+    // Ошибка чтения стороннего плагина не мешает основному ходу ACP.
+  }
+  return specs;
+}
+
+export function makeAntigravityModel(
+  model: string,
+  options: {
+    sessionId?: string;
+    env?: NodeJS.ProcessEnv;
+    withTools?: boolean;
+  } = {},
+) {
+  const env = options.env ?? process.env;
+  return makeAntigravityAcpModel(model, {
+    sessionId: options.sessionId,
+    dataDir: dataDir(),
+    cwd: (env.ASSISTANT_VAULT_DIR ?? "").trim() || process.cwd(),
+    thinkingEffort: antigravityThinkingEffort(env),
+    permissions: antigravityPermissions(env),
+    env,
+    mcpServers:
+      options.withTools === false
+        ? []
+        : () => resolveAntigravityMcpServers(env),
+  });
+}
+
 function makeBareTextModel(
   model: string,
   sessionId?: string,
@@ -935,6 +1078,7 @@ function makeBareTextModel(
   // Codex-подписка говорит на Responses API — отдельная модель-фабрика (@ai-sdk/openai).
   // Claude-подписка — тоже своя модель: рукописная LanguageModelV4 поверх Claude Code CLI
   // (stream-json), потому что API-адреса у неё нет вовсе.
+  // Antigravity — официальный немодифицированный `agy acp` (ACP v1, ADR-0034).
   // Go выбирает провод явно; остальные API-ключи говорят chat/completions.
   if (targetProvider === "codex") return makeCodexModel(model, sessionId);
   if (targetProvider === "claude")
@@ -943,6 +1087,8 @@ function makeBareTextModel(
       turn: usage,
       attemptMiddleware: modelFirstChunkDeadlineMiddleware,
     });
+  if (targetProvider === "antigravity")
+    return makeAntigravityModel(model, { sessionId, env });
   if (targetProvider === "opencode")
     return makeOpenCodeModel(
       model,

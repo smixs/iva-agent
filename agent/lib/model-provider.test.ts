@@ -134,6 +134,27 @@ test("model provider selection preserves each supported provider identity", () =
     }).visionModel,
     "claude-haiku-4-5-20251001",
   );
+  assert.deepEqual(
+    resolveModelProvider({
+      MODEL_PROVIDER: "antigravity",
+      ANTIGRAVITY_MODEL: "gemini-4-carbon",
+    }),
+    {
+      name: "antigravity",
+      model: "gemini-4-carbon",
+      // Antigravity ACP мультимодален: картинку смотрит та же Gemini-модель.
+      visionModel: "gemini-4-carbon",
+      compatibleReasoning: false,
+    },
+  );
+  assert.equal(
+    resolveModelProvider({
+      MODEL_PROVIDER: "antigravity",
+      ANTIGRAVITY_MODEL: "gemini-4-neon",
+      OLLAMA_VISION_MODEL: "nope",
+    }).visionModel,
+    "gemini-4-neon",
+  );
 });
 
 test("every supported provider keeps its own default model", () => {
@@ -146,6 +167,7 @@ test("every supported provider keeps its own default model", () => {
       "deepseek-v4-pro",
       "gpt-5.5",
       "claude-fable-5-2",
+      "gemini-4-neon",
       "openai/gpt-5.1",
     ],
   );
@@ -223,12 +245,13 @@ test("every supported provider keeps its own default vision model", () => {
     NAMES_WITH_DEFAULT.map(
       (name) => resolveModelProvider({ MODEL_PROVIDER: name }).visionModel,
     ),
-    // codex и claude — без своей переменной: у подписок это их же текстовая модель.
+    // codex, claude и antigravity — без своей переменной: у подписок это их же текстовая модель.
     [
       "gemma4:31b",
       "qwen3.7-plus",
       "gpt-5.5",
       "claude-fable-5-2",
+      "gemini-4-neon",
       "google/gemini-2.5-flash",
     ],
   );
@@ -349,7 +372,15 @@ test("only OpenCode loses the wizard prefix from a configured model", () => {
 test("model provider selection rejects values that would split runtime identity", () => {
   assert.deepEqual(
     [...MODEL_PROVIDER_NAMES],
-    ["ollama", "opencode", "codex", "claude", "openrouter", "custom"],
+    [
+      "ollama",
+      "opencode",
+      "codex",
+      "claude",
+      "antigravity",
+      "openrouter",
+      "custom",
+    ],
   );
   const garbage = [
     "ollmaa", // опечатка из issue #161
@@ -386,7 +417,7 @@ test("the refusal names the bad value, every accepted name and the fix", () => {
   const message = invalidModelProviderMessage("ollmaa");
   assert.equal(
     message,
-    'Invalid MODEL_PROVIDER "ollmaa"; expected one of: ollama, opencode, codex, claude, openrouter, custom — run: iva config',
+    'Invalid MODEL_PROVIDER "ollmaa"; expected one of: ollama, opencode, codex, claude, antigravity, openrouter, custom — run: iva config',
   );
   for (const name of MODEL_PROVIDER_NAMES)
     assert.match(message, new RegExp(name));
@@ -495,7 +526,7 @@ test("runtime startup rejects an invalid provider before choosing a config", () 
     assert.notEqual(result.status, 0, module);
     assert.match(
       result.stderr,
-      /Invalid MODEL_PROVIDER "ollmaa"; expected one of: ollama, opencode, codex, claude, openrouter, custom — run: iva config/,
+      /Invalid MODEL_PROVIDER "ollmaa"; expected one of: ollama, opencode, codex, claude, antigravity, openrouter, custom — run: iva config/,
       module,
     );
   }
@@ -508,6 +539,7 @@ test("runtime startup rejects an invalid context window", () => {
     ["openrouter", "OPENROUTER_CONTEXT_WINDOW"],
     ["codex", "CODEX_CONTEXT_WINDOW"],
     ["claude", "CLAUDE_CONTEXT_WINDOW"],
+    ["antigravity", "ANTIGRAVITY_CONTEXT_WINDOW"],
   ] as const;
   for (const [provider, variable] of cases) {
     for (const value of ["NaN", "0", "-7", "1.5"]) {
@@ -724,7 +756,7 @@ test("property: every value outside the list is refused, with the list in the re
       // Перечень в отказе — канонический порядок целиком, а не «одно из».
       assert.ok(
         invalidModelProviderMessage(value).includes(
-          "ollama, opencode, codex, claude, openrouter, custom",
+          "ollama, opencode, codex, claude, antigravity, openrouter, custom",
         ),
       );
     }),

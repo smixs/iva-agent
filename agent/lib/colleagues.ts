@@ -64,6 +64,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
     preferredProviders: [
       "claude",
       "codex",
+      "antigravity",
       "openrouter",
       "ollama",
       "opencode",
@@ -72,6 +73,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
     recommendedModels: {
       claude: "claude-fable-5-2",
       codex: "gpt-5.5",
+      antigravity: "gemini-4-neon",
       openrouter: "anthropic/claude-opus-4.5",
       ollama: "deepseek-v4-pro",
       opencode: "deepseek-v4-pro",
@@ -89,6 +91,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
     preferredProviders: [
       "codex",
       "claude",
+      "antigravity",
       "opencode",
       "ollama",
       "openrouter",
@@ -97,6 +100,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
     recommendedModels: {
       codex: "gpt-5.5",
       claude: "claude-sonnet-5-5",
+      antigravity: "gemini-4-neon",
       opencode: "deepseek-v4-pro",
       ollama: "deepseek-v4-pro",
       openrouter: "openai/gpt-5.1",
@@ -115,6 +119,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       "You are the Researcher colleague. Investigate questions from primary sources, verify dates and claims, compare trade-offs objectively, and distinguish confirmed facts from assumptions.",
     preferredProviders: [
       "claude",
+      "antigravity",
       "openrouter",
       "ollama",
       "opencode",
@@ -123,6 +128,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
     ],
     recommendedModels: {
       claude: "claude-sonnet-5-5",
+      antigravity: "gemini-4-neon",
       openrouter: "anthropic/claude-sonnet-4.5",
       ollama: "deepseek-v4-pro",
       opencode: "deepseek-v4-pro",
@@ -141,6 +147,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       "You are the Secretary colleague. Keep track of schedules, reminders, follow-ups, drafts and concise status updates. Prepare clear drafts and never send external messages or perform irreversible actions without explicit owner approval.",
     preferredProviders: [
       "claude",
+      "antigravity",
       "ollama",
       "opencode",
       "codex",
@@ -149,6 +156,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
     ],
     recommendedModels: {
       claude: "claude-sonnet-5-5",
+      antigravity: "gemini-4-carbon",
       ollama: "deepseek-v4-pro",
       opencode: "deepseek-v4-pro",
       codex: "gpt-5.5",
@@ -471,6 +479,8 @@ function providerConfiguredInEnv(
       return Boolean(env.CODEX_MODEL?.trim());
     case "claude":
       return Boolean(env.CLAUDE_MODEL?.trim());
+    case "antigravity":
+      return Boolean(env.ANTIGRAVITY_MODEL?.trim());
   }
 }
 

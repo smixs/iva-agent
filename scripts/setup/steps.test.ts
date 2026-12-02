@@ -550,6 +550,63 @@ test("the setup summary and the final check know the claude vendor", async () =>
   assert.equal(out.CLAUDE_MODEL, "claude-fable-5-1");
 });
 
+test("the antigravity step checks agy CLI status and writes canonical Gemini id and 1M window", async () => {
+  const printed: string[] = [];
+  let checks = 0;
+  let asked = 0;
+  const ctx = makeContext({
+    print: (...args) => printed.push(args.map(String).join(" ")),
+    askYesNo: async () => {
+      asked += 1;
+      return true;
+    },
+    antigravityCli: async () => {
+      checks += 1;
+      return checks === 1
+        ? {
+            installed: true,
+            loggedIn: false,
+            ready: false,
+            version: "1.5.21",
+            tier: "",
+            models: [],
+            hint: "Sign in to Antigravity: agy acp --login",
+          }
+        : {
+            installed: true,
+            loggedIn: true,
+            ready: true,
+            version: "1.5.21",
+            tier: "Google AI Ultra",
+            models: [
+              {
+                id: "gemini-4-neon",
+                label: "Gemini 4 Neon",
+                reasoningLevels: ["low", "medium", "high", "xhigh"],
+              },
+              {
+                id: "gemini-4-carbon",
+                label: "Gemini 4 Carbon",
+                reasoningLevels: ["low", "medium", "high", "xhigh"],
+              },
+            ],
+            hint: "",
+          };
+    },
+    fetchModels: async () => ["gemini-4-neon", "gemini-4-carbon"],
+  });
+
+  const out = await askProviderSettings(
+    { existing: {}, out: {}, provider: "antigravity" },
+    ctx,
+  );
+  assert.equal(asked, 1);
+  assert.equal(checks, 2);
+  assert.equal(out.ANTIGRAVITY_MODEL, "gemini-4-neon");
+  assert.equal(out.ANTIGRAVITY_CONTEXT_WINDOW, "1000000");
+  assert.match(printed.join("\n"), /Google AI Ultra/u);
+});
+
 test("OpenCode setup keeps explicit text and independent vision protocols", async () => {
   const s = state("opencode");
   const prompts: string[] = [];

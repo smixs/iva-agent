@@ -19,6 +19,12 @@ import {
   type ClaudeStatus,
 } from "../lib/claude-cli-status.ts";
 import { claudeModelLabel } from "../lib/claude-cli-status.ts";
+import {
+  antigravityModelLabel,
+  antigravityStatus,
+  type AntigravityStatus,
+} from "../lib/antigravity-cli-status.ts";
+import { ANTIGRAVITY_CONTEXT_WINDOW } from "../../packages/antigravity-command/index.ts";
 import type { fetchModels } from "../lib/model-catalog.ts";
 import type {
   listCodexModels,
@@ -92,6 +98,8 @@ export type SetupBackend = {
   openrouterModelCheck: (key: string, model: string) => Promise<string | null>;
   /** Статус Claude Code CLI: у вендора claude нет ключа, вход живёт на этом же сервере. */
   claudeCli: () => Promise<ClaudeStatus>;
+  /** Статус Antigravity CLI (agy): у вендора antigravity нет ключа, вход через официальный ACP CLI. */
+  antigravityCli?: () => Promise<AntigravityStatus>;
   deepgramCheck: (key: string) => Promise<string | null>;
   telegramGetMe: (token: string) => Promise<TelegramBot | undefined>;
   fetchTelegramUserIds: (token: string) => Promise<TelegramUser[]>;
@@ -477,6 +485,48 @@ async function askClaudeSettings(
   );
 }
 
+/**
+ * Вендор antigravity: ключа нет — Ива запускает официальный CLI `agy acp` на том же
+ * сервере (ADR-0034).
+ */
+async function askAntigravitySettings(
+  state: SetupState,
+  ctx: SetupContext,
+): Promise<void> {
+  const { out } = state;
+  ctx.print(
+    `\n  ${ctx.t("Antigravity (Gemini ACP): Iva runs the official agy CLI on this server. No API key — sign agy in once and Iva uses that session.", "Antigravity (Gemini ACP): Ива запускает официальный CLI agy на этом же сервере. API-ключа нет — войдите в agy один раз, и Ива работает через этот вход.")}`,
+  );
+  const checkCli = ctx.antigravityCli ?? (() => antigravityStatus());
+  let status = await checkCli();
+  if (ctx.nonInteractive && !status.ready) throw new Error(status.hint);
+  while (!status.ready) {
+    ctx.print(`  ${C.y}${status.hint}${C.x}`);
+    if (
+      !(await ctx.askYesNo(
+        `  ${ctx.t("Done that? Check again?", "Сделали? Проверить снова?")}`,
+        true,
+      ))
+    )
+      break;
+    status = await checkCli();
+  }
+  if (status.ready)
+    ctx.print(
+      `  ${C.g}${ctx.t("signed in", "вход выполнен")}${status.tier ? ` — ${ctx.t("plan", "план")}: ${status.tier}` : ""}${C.x}`,
+    );
+  const models = await ctx.fetchModels("antigravity");
+  out.ANTIGRAVITY_MODEL = await ctx.pickFromList(
+    models.map((id) => ({ id, label: antigravityModelLabel(id) })),
+    out.ANTIGRAVITY_MODEL,
+    CATALOG.antigravity.def ?? "",
+  );
+  out.ANTIGRAVITY_CONTEXT_WINDOW = String(ANTIGRAVITY_CONTEXT_WINDOW);
+  ctx.print(
+    `  → ${ctx.t("model", "модель")}: ${C.g}${out.ANTIGRAVITY_MODEL}${C.x} · ${ctx.t("context window", "окно контекста")}: ${out.ANTIGRAVITY_CONTEXT_WINDOW}`,
+  );
+}
+
 /** Вход по подписке OpenAI (OAuth): токен уезжает в data/codex-auth.json. */
 async function askCodexLogin(
   state: SetupState,
@@ -589,6 +639,7 @@ export async function askProviderSettings(
   else if (provider === "openrouter") await askOpenrouterSettings(state, ctx);
   else if (provider === "custom") await askCustomSettings(state, ctx);
   else if (provider === "claude") await askClaudeSettings(state, ctx);
+  else if (provider === "antigravity") await askAntigravitySettings(state, ctx);
   else await askCodexSettings(state, ctx);
   ctx.print(
     `  ${C.y}${ctx.t("Don't inflate the context window:", "Окно контекста не завышайте:")}${C.x} ${ctx.t("compaction computes its threshold from it; an inflated window risks overflow.", "компактация считает порог от него; завышенное окно = риск переполнения.")}`,

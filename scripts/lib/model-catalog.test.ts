@@ -84,10 +84,10 @@ test("both trees name the same vision variable and the same vision default", () 
       .visionModel,
     "chat",
   );
-  // null стоит ровно у двух подписок — иначе «нет переменной» тихо расползлось бы по таблице.
+  // null стоит ровно у трёх подписок — иначе «нет переменной» тихо расползлось бы по таблице.
   assert.deepEqual(
     MODEL_PROVIDER_NAMES.filter((name) => CATALOG[name].visionVar === null),
-    ["codex", "claude"],
+    ["codex", "claude", "antigravity"],
   );
 });
 

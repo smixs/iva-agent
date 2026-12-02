@@ -50,7 +50,9 @@ export function stepModelChoice(
             ? () => chatModelSeesImages(model)
             : () =>
                 Promise.resolve(
-                  targetProvider === "codex" || targetProvider === "claude",
+                  targetProvider === "codex" ||
+                    targetProvider === "claude" ||
+                    targetProvider === "antigravity",
                 ),
         sessionId: ctx.session.id,
       });

@@ -172,6 +172,7 @@ const PROVIDER_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
   opencode: 131_072,
   openrouter: 131_072,
   codex: 272_000,
+  antigravity: 1_000_000,
   custom: 131_072,
 };
 

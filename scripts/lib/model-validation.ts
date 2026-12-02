@@ -6,6 +6,10 @@ import {
   fetchModelOptions,
 } from "./model-catalog.ts";
 import { ClaudeCliError, probeClaudeModel } from "./claude-cli-status.ts";
+import {
+  antigravityReasoningLevels,
+  probeAntigravityModel,
+} from "./antigravity-cli-status.ts";
 
 type OpenRouterErrorReason = (body: unknown, status: number) => unknown;
 type ModelSelection = {
@@ -26,6 +30,10 @@ type ValidationOptions = {
   probeClaude?: (
     model: string,
   ) => Promise<{ id: string; reasoningLevels: string[]; answered?: boolean }>;
+  /** Живая проба вендора antigravity через официальный agy acp. */
+  probeAntigravity?: (
+    model: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -169,7 +177,12 @@ export async function probeOpenRouterModel(
 
 export async function validateModelSelection(
   { provider, model, key, dataDir, base, opencodeProtocol }: ModelSelection,
-  { fetchFn = fetch, listCodexCatalog, probeClaude }: ValidationOptions = {},
+  {
+    fetchFn = fetch,
+    listCodexCatalog,
+    probeClaude,
+    probeAntigravity,
+  }: ValidationOptions = {},
 ): Promise<{ id: string; reasoningLevels: string[]; answered?: boolean }> {
   const selected = selectionOf(provider, model);
   if (provider === "openrouter")
@@ -177,6 +190,8 @@ export async function validateModelSelection(
   // У вендора без ключа проверка одна: живой запрос через CLI на этой же машине.
   if (provider === "claude")
     return await probeClaudeSelection(selected, probeClaude);
+  if (provider === "antigravity")
+    return await probeAntigravitySelection(selected, probeAntigravity);
   assertBase(provider, base);
   const protocol =
     provider === "opencode"
@@ -275,6 +290,34 @@ async function probeClaudeSelection(
   } catch (error) {
     throw claudeFailure(error);
   }
+}
+
+/** Проба вендора antigravity через официальный agy acp (`session/set_config_option`). */
+async function probeAntigravitySelection(
+  model: string,
+  probe?: ValidationOptions["probeAntigravity"],
+): Promise<{ id: string; reasoningLevels: string[]; answered?: boolean }> {
+  const run =
+    probe ?? ((candidate: string) => probeAntigravityModel(candidate));
+  let res: { ok: boolean; error?: string };
+  try {
+    res = await run(model);
+  } catch (error) {
+    throw validationError(error);
+  }
+  if (!res.ok) {
+    const msg = res.error ?? `Antigravity rejected model ${model}`;
+    const isAuth = /auth|login|sign in|credential/iu.test(msg);
+    throw new ModelValidationError(
+      isAuth ? "auth_rejected" : "model_unavailable",
+      msg,
+    );
+  }
+  return {
+    id: model,
+    reasoningLevels: antigravityReasoningLevels(model),
+    answered: true,
+  };
 }
 
 /** Отказы CLI становятся отказами выбора: «не вошёл» — тот же отказ по доступу, что 401. */

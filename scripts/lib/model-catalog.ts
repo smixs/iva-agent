@@ -10,6 +10,14 @@ import {
   type ClaudeEnv,
 } from "./claude-cli-status.ts";
 import {
+  antigravityModelLabel,
+  antigravityReasoningLevels,
+  antigravityStatus,
+  listAntigravityModels,
+  type AntigravityEnv,
+} from "./antigravity-cli-status.ts";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "../../packages/antigravity-command/index.ts";
+import {
   CANONICAL_REASONING_EFFORTS,
   FALLBACK_REASONING_EFFORTS,
 } from "../../packages/reasoning-levels/index.ts";
@@ -54,6 +62,8 @@ export interface FetchModelOptions {
   listClaudeCatalog?: (env?: ClaudeEnv) => Promise<ModelOption[]>;
   // Окружение для чужого CLI: у сервиса оно своё, в тестах — своё.
   claudeEnv?: ClaudeEnv;
+  listAntigravityCatalog?: (env?: AntigravityEnv) => Promise<ModelOption[]>;
+  antigravityEnv?: AntigravityEnv;
   fetchFn?: typeof fetch;
 }
 
@@ -170,6 +180,20 @@ export const CATALOG: Record<string, ProviderCatalogEntry> = {
       "claude-sonnet-5-5",
       "claude-haiku-5-5",
     ],
+  },
+  antigravity: {
+    label: "Antigravity (Gemini ACP)",
+    // Ключа в .env нет: вход живёт в официальном Antigravity CLI (`agy acp --login`)
+    // на этой же машине; Ива общается с немодифицированным `agy acp` по ACP v1 (ADR-0034).
+    auth: "cli",
+    baseVar: null,
+    keyVar: null,
+    modelVar: "ANTIGRAVITY_MODEL",
+    def: ANTIGRAVITY_DEFAULT_MODEL,
+    // Подписка мультимодальна (`promptCapabilities.image: true`), своей vision-переменной нет.
+    visionVar: null,
+    visionDef: null,
+    models: ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"],
   },
   openrouter: {
     label: "OpenRouter",
@@ -291,7 +315,13 @@ export function providerEnvKeys(provider: ProviderCatalogEntry): string[] {
 // reasoning_effort, and sending it blind risks an HTTP 400 on every turn.
 // claude carries levels per model (claudeReasoningLevels): the CLI sends them as
 // output_config.effort, and only to models with adaptive thinking.
-const REASONING_PROVIDERS = new Set(["ollama", "opencode", "codex", "claude"]);
+const REASONING_PROVIDERS = new Set([
+  "ollama",
+  "opencode",
+  "codex",
+  "claude",
+  "antigravity",
+]);
 
 export const providerSupportsReasoning = (provider: string): boolean =>
   REASONING_PROVIDERS.has(provider);
@@ -304,13 +334,20 @@ const optionsFor = (
 ): ModelOption[] =>
   models.map((id) => {
     const claude = provider === "claude";
-    const label = claude ? claudeModelLabel(id) : "";
+    const antigravity = provider === "antigravity";
+    const label = claude
+      ? claudeModelLabel(id)
+      : antigravity
+        ? antigravityModelLabel(id)
+        : "";
     return {
       id,
       ...(label && label !== id ? { label } : {}),
       reasoningLevels: claude
         ? claudeReasoningLevels(id)
-        : providerFallbackReasoningLevels(provider),
+        : antigravity
+          ? antigravityReasoningLevels(id)
+          : providerFallbackReasoningLevels(provider),
     };
   });
 
@@ -410,6 +447,8 @@ async function liveSource(
     listCodexCatalog = listCodexModelCatalog,
     listClaudeCatalog = listClaudeModels,
     claudeEnv = process.env,
+    listAntigravityCatalog = listAntigravityModels,
+    antigravityEnv = process.env,
     fetchFn = fetch,
   } = options;
   if (provider === "codex")
@@ -422,9 +461,27 @@ async function liveSource(
   // ошибка, а запасной путь: модель всё равно надо выбрать во время настройки.
   if (provider === "claude")
     return await claudeCatalog(listClaudeCatalog, claudeEnv);
+  if (provider === "antigravity")
+    return await antigravityCatalog(listAntigravityCatalog, antigravityEnv);
   if (endpoint && provider !== "openrouter")
     return await httpCatalog(provider, key, endpoint, fetchFn);
   return null;
+}
+
+/** Список моделей подписки antigravity (Gemini через agy acp); сбой — запасной список. */
+async function antigravityCatalog(
+  list: NonNullable<FetchModelOptions["listAntigravityCatalog"]>,
+  env: AntigravityEnv,
+): Promise<ModelOption[] | null> {
+  try {
+    return (await list(env)).map((option) => ({
+      id: option.id,
+      ...(option.label ? { label: option.label } : {}),
+      reasoningLevels: [...option.reasoningLevels],
+    }));
+  } catch {
+    return null;
+  }
 }
 
 /** Список моделей подписки claude; сбой рукопожатия — не ошибка, а вшитый список. */
@@ -516,9 +573,12 @@ export async function checkKey(
 ): Promise<string | null> {
   const cat = CATALOG[provider];
   const endpoint = base ?? cat?.base;
-  // У вендора без ключа (claude) в .env проверять нечего: его вход живёт в CLI на этой же
-  // машине, и статус говорит то же, что скажет доктор. Ключ тут не читается вовсе.
-  if (cat?.auth === "cli") return await claudeKeyState();
+  // У вендора без ключа (claude, antigravity) в .env проверять нечего: его вход живёт в CLI
+  // на этой же машине, и статус говорит то же, что скажет доктор. Ключ тут не читается вовсе.
+  if (cat?.auth === "cli")
+    return provider === "antigravity"
+      ? await antigravityKeyState()
+      : await claudeKeyState();
   if (!cat || !endpoint) return null;
   // OpenRouter has a dedicated auth-only endpoint; the others validate via /models.
   const url =
@@ -528,6 +588,11 @@ export async function checkKey(
 
 async function claudeKeyState(): Promise<string | null> {
   const status = await claudeStatus(process.env);
+  return status.ready ? null : status.hint;
+}
+
+async function antigravityKeyState(): Promise<string | null> {
+  const status = await antigravityStatus(process.env);
   return status.ready ? null : status.hint;
 }
 
