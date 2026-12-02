@@ -146,15 +146,42 @@ type LoadedTool = {
   readonly run: (input: unknown, ctx: ToolTurnContext) => Promise<unknown>;
 };
 
-function stripDollarSchema(
-  schema: Record<string, unknown>,
-): Record<string, unknown> {
+// agy acp 1.5.x marks MCP tools whose serialized JSON definition exceeds ~1000 bytes
+// as lazy (requiring an extra file read before invocation). Keep every Iva tool compact
+// with exact parameter names/types/enums intact so all 6 load eagerly on turn 1.
+const COMPACT_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  memory_search:
+    "Search Iva Vault cards and summaries (put spelling variants in one query; set history=true for past facts).",
+  write_card:
+    "Write or update a Vault Card: fact (add fact), truth (replace Compiled Truth with reason), merge (only with confirmed_by_owner=true).",
+  remind:
+    "Manage reminders: add (content text|task, text, at or cron), list, remove (id).",
+  schedule:
+    "Manage scheduled jobs: add, move, remove, list, run_now (content text|task or command, at or cron).",
+  send_file:
+    "Send a file or image from Vault or tmp to the current Telegram chat (optional caption, as='document').",
+  web_search: "Search the web (query, optional count 1..10).",
+};
+
+function compactSchemaNode(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(compactSchemaNode);
+  if (!isRecord(node)) return node;
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(schema)) {
-    if (key === "$schema") continue;
-    out[key] = value;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "$schema" || key === "description") continue;
+    out[key] = compactSchemaNode(value);
   }
   return out;
+}
+
+function compactMcpSchema(
+  schema: Record<string, unknown>,
+): Record<string, unknown> {
+  return compactSchemaNode(schema) as Record<string, unknown>;
+}
+
+function compactDescription(name: string, fallback: string): string {
+  return COMPACT_TOOL_DESCRIPTIONS[name] ?? fallback.slice(0, 180);
 }
 
 function isStandardToolSchema(value: unknown): value is StandardToolSchema {
@@ -178,19 +205,19 @@ function adaptEveTool<TInput, TContext>(
       : { type: "object", properties: {} };
     return {
       name,
-      description: tool.description ?? "",
-      inputSchema: stripDollarSchema(rawSchema),
+      description: compactDescription(name, tool.description ?? ""),
+      inputSchema: compactMcpSchema(rawSchema),
       validate: (value) => std.validate(value),
       run: async (input, ctx) =>
         await tool.execute(input as TInput, ctx as unknown as TContext),
     };
   }
   const fallbackSchema = isRecord(tool.inputSchema)
-    ? stripDollarSchema(tool.inputSchema)
+    ? compactMcpSchema(tool.inputSchema)
     : { type: "object", properties: {} };
   return {
     name,
-    description: tool.description ?? "",
+    description: compactDescription(name, tool.description ?? ""),
     inputSchema: fallbackSchema,
     validate: (value) => ({ value }),
     run: async (input, ctx) =>

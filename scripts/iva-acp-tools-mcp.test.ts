@@ -225,6 +225,11 @@ test("stdio server replays full agy acp handshake and runs memory_search, write_
       assert.equal(tool.inputSchema.type, "object");
       assert.equal(typeof tool.inputSchema.properties, "object");
       assert.equal("$schema" in tool.inputSchema, false);
+      const serializedBytes = Buffer.byteLength(JSON.stringify(tool), "utf8");
+      assert.ok(
+        serializedBytes <= 950,
+        `${tool.name} MCP schema is ${serializedBytes}B (>950B triggers lazy loading in agy acp)`,
+      );
     }
 
     // 5. notifications/roots/list_changed (must produce NO response)
