@@ -701,7 +701,7 @@ async function buildCandidate(
   const prepared = store.list().includes(name);
   const tree: CandidateTree = {
     custom: builtWith(dir, name, customDir, plugins),
-    mounted: plugins.filter((plugin) => existsSync(join(dir, plugin.mount))),
+    mounted: plugins.filter((plugin) => pluginArtifactsPresent(dir, plugin)),
     refusals: new Map(),
   };
   if (active === name) {

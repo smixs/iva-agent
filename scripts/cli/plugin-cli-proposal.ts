@@ -277,19 +277,33 @@ export function createPluginProposalCommands(
     } catch (error) {
       failure = errorText(error);
     }
-    const openBtn =
-      failure === null && /^[a-z0-9][a-z0-9.-]{0,40}$/u.test(label)
-        ? `\n\n<tg-button type="callback_data" style="success" data="iva_menu:plg:p:${label}">${translate(`Open ${label}`, `Открыть ${label}`)}</tg-button>`
-        : "";
-    const text =
+    const hasOpenBtn =
+      failure === null && /^[a-z0-9][a-z0-9.-]{0,40}$/u.test(label);
+    const sent =
       failure === null
-        ? `${withCountNotice(installedText(translate, label), count)}${openBtn}`
-        : notInstalledText(translate, label, failure);
-    const sent = await (
-      await textSender()
-    )(owner.token, owner.chat, text, {
-      retryTransient: true,
-    });
+        ? await (await screenSender())(
+            owner.token,
+            owner.chat,
+            [
+              escapeRichText(installedText(translate, label)),
+              ...(count ? [escapeRichText(count.notice)] : []),
+              ...(hasOpenBtn
+                ? [
+                    button(
+                      translate(`Open ${label}`, `Открыть ${label}`),
+                      `iva_menu:plg:p:${label}`,
+                      "success",
+                    ),
+                  ]
+                : []),
+            ].join("\n\n"),
+          )
+        : await (await textSender())(
+            owner.token,
+            owner.chat,
+            notInstalledText(translate, label, failure),
+            { retryTransient: true },
+          );
     if (!sent.ok) bad(`Telegram send failed: ${sent.error}`);
     else await count?.send();
     if (failure !== null) throw new Error(failure);
