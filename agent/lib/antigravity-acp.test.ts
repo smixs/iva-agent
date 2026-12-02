@@ -1223,7 +1223,7 @@ test("TELEGRAM_BOT_TOKEN and other secrets never reach the child agy acp process
   try {
     const fakeEnv: Record<string, string | undefined> = {
       PATH: "/usr/bin:/bin",
-      HOME: "/Users/test-user",
+      HOME: "/tmp/test-user",
       USER: "test-user",
       LOGNAME: "test-user",
       LANG: "en_US.UTF-8",
@@ -1231,8 +1231,8 @@ test("TELEGRAM_BOT_TOKEN and other secrets never reach the child agy acp process
       LC_CTYPE: "UTF-8",
       TERM: "xterm-256color",
       TMPDIR: "/tmp",
-      XDG_CONFIG_HOME: "/Users/test-user/.config",
-      XDG_DATA_HOME: "/Users/test-user/.local/share",
+      XDG_CONFIG_HOME: "/tmp/test-user/.config",
+      XDG_DATA_HOME: "/tmp/test-user/.local/share",
       HTTPS_PROXY: "http://proxy.local:8080",
       NODE_EXTRA_CA_CERTS: "/etc/ssl/extra.pem",
       SSL_CERT_FILE: "/etc/ssl/cert.pem",
@@ -1289,15 +1289,15 @@ test("TELEGRAM_BOT_TOKEN and other secrets never reach the child agy acp process
       );
     }
 
-    assert.equal(childEnv.HOME, "/Users/test-user");
+    assert.equal(childEnv.HOME, "/tmp/test-user");
     assert.equal(childEnv.LC_CTYPE, "UTF-8");
-    assert.equal(childEnv.XDG_CONFIG_HOME, "/Users/test-user/.config");
+    assert.equal(childEnv.XDG_CONFIG_HOME, "/tmp/test-user/.config");
     assert.equal(childEnv.HTTPS_PROXY, "http://proxy.local:8080");
     assert.equal(childEnv.GEMINI_API_KEY, "gemini-allowed-key");
     assert.equal(childEnv.GOOGLE_CLOUD_PROJECT, "my-gcp-project");
 
     const pathSegments = (childEnv.PATH ?? "").split(delimiter);
-    assert.ok(pathSegments.includes("/Users/test-user/.local/bin"));
+    assert.ok(pathSegments.includes("/tmp/test-user/.local/bin"));
     assert.ok(pathSegments.includes(dirname(process.execPath)));
   } finally {
     harness.cleanup();
@@ -1563,7 +1563,7 @@ test("property: buildAcpChildEnv strictly enforces allowlist and always augments
     secrets: fc.dictionary(secretKeyArb, safeValueArb, { maxKeys: 8 }),
     allowed: fc.dictionary(allowKeyArb, safeValueArb, { maxKeys: 10 }),
     home: fc.option(
-      fc.constantFrom("/Users/alice", "/home/bob", "/var/lib/iva"),
+      fc.constantFrom("/tmp/alice", "/tmp/bob", "/var/lib/iva"),
       { nil: undefined },
     ),
   });
