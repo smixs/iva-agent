@@ -132,7 +132,11 @@ export const MODEL_PROVIDERS = {
     defaultHelperModel: "gemini-4-carbon",
     defaultModel: "gemini-4-neon",
     compatibleReasoning: false,
-    replaysReasoning: false,
+    // Antigravity крутит инструменты внутри `agy acp` и отдаёт мысли + прогресс инструментов
+    // через reasoning-delta. replaysReasoning=true пропускает reasoning.appended в eve (это
+    // сбрасывает сторож тишины на долгих прогонах Brief/напоминаний), а extractPromptParts
+    // старые reasoning-блоки в agy acp всё равно не пересылает — реплей безопасен.
+    replaysReasoning: true,
     toolNameMax: TOOL_NAME_MAX,
     visionModelVar: null,
     defaultVisionModel: null,

@@ -1189,12 +1189,12 @@ void test("codex treats an id the SDK does not know as a reasoning model", async
 // --- Рассуждение в истории: возвращается там, где вендор его принимает ---------------------
 // Решение по вендору — в MODEL_PROVIDERS, по протоколу Go — в withReplayableReasoning.
 // 15.10.2026: chat/completions Go и Ollama Cloud принимают возврат; custom ждёт пробы.
-void test("proven chat vendors and codex replay reasoning", () => {
+void test("proven chat vendors, codex and antigravity replay reasoning", () => {
   assert.deepEqual(
     MODEL_PROVIDER_NAMES.filter(
       (name) => MODEL_PROVIDERS[name].replaysReasoning,
     ),
-    ["ollama", "opencode", "codex"],
+    ["ollama", "opencode", "codex", "antigravity"],
   );
 });
 
