@@ -1127,6 +1127,7 @@ function printSetupSummary(
     openrouter: out.OPENROUTER_MODEL,
     codex: out.CODEX_MODEL,
     claude: out.CLAUDE_MODEL,
+    antigravity: out.ANTIGRAVITY_MODEL,
     custom: out.CUSTOM_MODEL,
   }[provider];
   ctx.print();
@@ -1169,6 +1170,7 @@ export async function writeSetupEnv(
     openrouter: { model: "OPENROUTER_MODEL", key: "OPENROUTER_API_KEY" },
     codex: { model: "CODEX_MODEL", key: null },
     claude: { model: "CLAUDE_MODEL", key: null },
+    antigravity: { model: "ANTIGRAVITY_MODEL", key: null },
     custom: { model: "CUSTOM_MODEL", key: "CUSTOM_API_KEY" },
   }[provider];
   if (!selected) throw new Error(`unknown provider: ${provider}`);

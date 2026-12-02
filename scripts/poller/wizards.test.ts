@@ -140,8 +140,9 @@ const BUTTON_STEPS: Readonly<Record<string, readonly WizardStep[]>> = {
   helper: ["intro"],
   "helper-same": ["models", "model_error"],
   nokey: ["awaiting_key"],
+  login: ["cli_status"],
   retry: ["model_error", "cli_status"],
-  back: ["model_error", "models"],
+  back: ["model_error", "models", "cli_status"],
   cancel: [...WIZARD_STEPS],
 };
 const buttonAction = fc.oneof(
@@ -151,6 +152,7 @@ const buttonAction = fc.oneof(
     "helper",
     "helper-same",
     "nokey",
+    "login",
     "retry",
     "back",
     "cancel",
