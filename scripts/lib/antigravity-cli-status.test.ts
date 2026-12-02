@@ -33,6 +33,7 @@ import {
   antigravityStatus,
   listAntigravityModels,
   probeAntigravityModel,
+  startAntigravityLogin,
 } from "./antigravity-cli-status.ts";
 
 const SEED = 20261202;
@@ -786,4 +787,56 @@ test(`property: isGeminiModelId accepts Gemini IDs and rejects non-Gemini famili
     }),
     { seed: SEED, numRuns: 100 },
   );
+});
+
+test("startAntigravityLogin extracts Google sign-in URL, forwards pasted code, and cancels cleanly", async (t) => {
+  const dir = scratch(t, "login-flow");
+  const fakeBin = join(dir, "fake-agy-login");
+  writeFileSync(
+    fakeBin,
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] !== "acp" || args[1] !== "--login") process.exit(2);
+console.log("Open this URL to sign in: https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=abc123.");
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  if (buf.includes("\\n")) {
+    const code = buf.trim();
+    if (code === "GOOD-CODE-42") {
+      console.log("Signed in successfully.");
+      process.exit(0);
+    } else {
+      console.error("Invalid authorization code.");
+      process.exit(1);
+    }
+  }
+});
+`,
+    "utf8",
+  );
+  chmodSync(fakeBin, 0o755);
+
+  const started = await startAntigravityLogin({
+    ANTIGRAVITY_COMMAND: fakeBin,
+    PATH: process.env.PATH,
+  });
+  assert.equal("error" in started, false);
+  if ("error" in started) return;
+  assert.equal(
+    started.url,
+    "https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=abc123",
+  );
+  const okRes = await started.submit("  GOOD-CODE-42  ");
+  assert.equal(okRes.ok, true);
+  assert.match(okRes.output, /Signed in successfully/u);
+
+  const started2 = await startAntigravityLogin({
+    ANTIGRAVITY_COMMAND: fakeBin,
+    PATH: process.env.PATH,
+  });
+  assert.equal("error" in started2, false);
+  if ("error" in started2) return;
+  started2.cancel();
 });
