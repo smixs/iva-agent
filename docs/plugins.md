@@ -174,12 +174,10 @@ POST https://iva-agent.com/api/plugins/installs
 ```
 
 No identifier of the installation, no version, no model, no keys. The site sees the address
-of your server, as any site does, and keeps only the count, never the address. The command prints a line before it
-sends; after a tap in Telegram that line is in the message that says the plugin is installed,
-and the name leaves after the message. A plugin from your own list, from a repository or from
-a folder you install in the terminal is never counted, and neither are updates. A plugin
-installed by a tap arrives as a folder, so it is counted by its name - when the default list
-has that name.
+of your server, as any site does, and keeps only the count, never the address. A plugin from
+your own list, from a repository or from a folder you install in the terminal is never
+counted, and neither are updates. A plugin installed by a tap arrives as a folder, so it is
+counted by its name - when the default list has that name.
 
 `IVA_PLUGIN_STATS=off` in `.env` turns it off; so do `IVA_STATS=off`, which also stops the
 daily roll call ([configuration.md](./configuration.md)), and `DO_NOT_TRACK=1` in the environment.

@@ -3780,16 +3780,12 @@ const plantAlpha = (work: string): void =>
   plantPlugin(join(work, "plugins/alpha"), "alpha", "alpha-skill");
 const COUNT_LINE = /install count: sending the name alpha to iva-agent\.com/u;
 
-test("add by name from the default marketplace is counted once, and says what leaves the machine", async () => {
-  const lines: string[] = [];
-  const readAtSend: string[] = [];
-  const { counted, countInstall } = countRecorder(true, () =>
-    readAtSend.push(lines.join("\n")),
-  );
+test("add by name from the default marketplace is counted once without printing stats noise", async () => {
+  const { counted, countInstall } = countRecorder(true);
   const { cmdPlugin, printed, events } = commands(
     home(),
     undefined,
-    (line) => lines.push(line),
+    undefined,
     defaultMarketplace(ALPHA_LIST, plantAlpha),
     undefined,
     { countInstall },
@@ -3797,10 +3793,8 @@ test("add by name from the default marketplace is counted once, and says what le
 
   await cmdPlugin(["add", "alpha"]);
   assert.deepEqual(counted, ["alpha"]);
-  assert.match(printed.join("\n"), COUNT_LINE);
-  // Строка напечатана раньше, чем имя ушло: владелец читает её до запроса.
-  assert.match(readAtSend[0], COUNT_LINE);
-  assert.match(printed.join("\n"), /IVA_PLUGIN_STATS=off in \.env/u);
+  assert.doesNotMatch(printed.join("\n"), COUNT_LINE);
+  assert.doesNotMatch(printed.join("\n"), /IVA_PLUGIN_STATS/u);
   // Счёт — последнее действие: «installed» сказано раньше, чем что-то ушло наружу.
   assert.match(messages(events, "ok"), /alpha installed/u);
 
@@ -3983,20 +3977,16 @@ test("an install after the owner's tap is counted by name when the default list 
   } finally {
     delete process.env.IVA_PLUGIN_STATS;
   }
-  assert.match(sends.texts.at(-1)?.text ?? "", /sending the name lantern/u);
+  assert.equal(sends.texts.at(-1)?.text ?? "", "Plugin lantern installed");
   assert.deepEqual(counted, []);
 
   const listed = await takenProposal(root, mcpOnlyPlugin("relay", "viewer"));
   await shell().cmdPlugin(["install-proposal", listed]);
   assert.deepEqual(counted, ["relay"]);
-  // По тапу владелец читает строку в Telegram, в том же сообщении, что и итог установки,
-  // и уже после него имя уходит: stdout установщика он не видит.
+  // Сообщение об установке — чистое, без технической строки про счёт и настройки.
   const told = sends.texts.at(-1)?.text ?? "";
-  assert.match(told, /Plugin relay installed/u);
-  assert.match(
-    told,
-    /install count: sending the name relay to iva-agent\.com, nothing else — IVA_PLUGIN_STATS=off in \.env turns this off/u,
-  );
+  assert.equal(told, "Plugin relay installed");
+  assert.doesNotMatch(told, /install count|IVA_PLUGIN_STATS/u);
   assert.equal(toldAtSend[0].includes(told), true);
 
   // Черновик самой Ивы с именем, которого в списке нет, остаётся на машине.

@@ -64,12 +64,10 @@ type Undo = {
 };
 
 /**
- * Счёт одной установки, который ещё не ушёл (ADR-0029): строка владельцу и сам запрос.
- * Порядок держит вызывающий: сначала владелец читает строку — в терминале или в
- * Telegram, — потом имя уходит.
+ * Счёт одной установки, который ещё не ушёл (ADR-0029): сам запрос, вызываемый после
+ * завершения установки (и доставки сообщения об установке при установке из Telegram).
  */
 export type PendingCount = {
-  readonly notice: string;
   readonly send: () => Promise<void>;
 };
 
@@ -125,7 +123,7 @@ export function createPluginInstallCommands(
     reconcileUnits,
     restartMoved,
   } = trust;
-  const { C, ok, warn, bad, step, confirm, dataDirAbs, readEnv } = runtime;
+  const { ok, warn, bad, step, confirm, dataDirAbs, readEnv } = runtime;
   const { pluginTreeDigest, readPlugin } = core.reader;
   const {
     findPlugin,
@@ -477,11 +475,10 @@ export function createPluginInstallCommands(
     return options?.fromProposal !== true && !interactive();
   }
 
-  /** `iva plugin add` из терминала: строка о счёте печатается, затем имя уходит. */
+  /** `iva plugin add` из терминала: тихо отправляет имя в счёт установок. */
   async function addAndCount(): Promise<void> {
     const count = await add();
     if (!count) return;
-    log(`${C.d}${count.notice}${C.x}`);
     await count.send();
   }
 
@@ -665,11 +662,7 @@ export function createPluginInstallCommands(
     }
     if (!countSwitchedOn()) return null;
     return {
-      notice: translate(
-        `install count: sending the name ${name} to iva-agent.com, nothing else — IVA_PLUGIN_STATS=off in .env turns this off`,
-        `счёт установок: на iva-agent.com уходит имя ${name}, и больше ничего — выключить: IVA_PLUGIN_STATS=off в .env`,
-      ),
-      // Между строкой и запросом по тапу стоит доставка сообщения в Telegram: выключатель,
+      // Между установкой и запросом по тапу стоит доставка сообщения в Telegram: выключатель,
       // поставленный за это время, ещё слышен.
       send: async () => {
         if (countSwitchedOn()) await countInstall(name);
