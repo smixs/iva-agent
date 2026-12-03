@@ -265,6 +265,7 @@ test("stdio server replays full agy acp handshake and runs memory_search, write_
         type: "project",
         title: "Helios",
         text: "Helios routes ACP turns through local stdio MCP",
+        tags: ["acp", "mcp-bridge"],
       },
     });
     assert.ok("result" in writeRes);

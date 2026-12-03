@@ -927,6 +927,7 @@ test("п.5: Vault is shared — a Card written by a colleague is visible to Iva 
       title: "Colleague Shared Note Alpha",
       text: "Критик зафиксировал архитектурный риск X-909",
       description: "Общий проект для проверки памяти Vault",
+      tags: ["architecture", "risk"],
     },
     { session: { id: "sess-critic", auth: makeOwnerAuth(CRITIC_BOT_ID) } },
   );
