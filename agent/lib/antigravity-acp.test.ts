@@ -1501,7 +1501,7 @@ test("property: extractPromptParts preserves system, trailing user text/images, 
   );
 });
 
-test("property: buildAcpChildEnv strictly enforces allowlist and always augments PATH", () => {
+test("property: buildAcpChildEnv strictly enforces allowlist, always augments PATH and marks a model turn", () => {
   const seed = Date.now() ^ 0x13572468;
   console.log(`[property:buildAcpChildEnv] fast-check seed=${String(seed)}`);
 
@@ -1568,22 +1568,25 @@ test("property: buildAcpChildEnv strictly enforces allowlist and always augments
     home: fc.option(fc.constantFrom("/tmp/alice", "/tmp/bob", "/var/lib/iva"), {
       nil: undefined,
     }),
+    turn: fc.option(fc.constantFrom("", "0", "1", "no"), { nil: undefined }),
   });
 
   fc.assert(
-    fc.property(envArb, ({ secrets, allowed, home }) => {
+    fc.property(envArb, ({ secrets, allowed, home, turn }) => {
       const inherited: Record<string, string | undefined> = {
         ...secrets,
         ...allowed,
       };
       if (home !== undefined) inherited.HOME = home;
+      if (turn !== undefined) inherited.IVA_AGENT_TURN = turn;
 
       const out = buildAcpChildEnv(inherited);
 
-      // Every single emitted key MUST be allowlisted
+      // Every single emitted key MUST be allowlisted; IVA_AGENT_TURN is set here, never inherited
       for (const key of Object.keys(out)) {
         const ok =
           exactAllowlisted.has(key) ||
+          key === "IVA_AGENT_TURN" ||
           key.startsWith("LC_") ||
           key.startsWith("XDG_");
         assert.equal(ok, true, `Unexpected key leaked into child env: ${key}`);
@@ -1601,9 +1604,25 @@ test("property: buildAcpChildEnv strictly enforces allowlist and always augments
       if (effectiveHome.length > 0) {
         assert.ok(pathEntries.includes(join(effectiveHome, ".local", "bin")));
       }
+
+      // agy runs the model's shell commands itself, so its child is always a model turn
+      assert.equal(out.IVA_AGENT_TURN, "1");
     }),
     { seed, numRuns: 100 },
   );
+});
+
+test("an agy child is a model turn: IVA_AGENT_TURN=1 whatever the parent had", () => {
+  // run_command in agy bypasses agent/tools/bash.ts, which sets the marker for
+  // other providers; without it `iva plugin trust|enable` is not refused (ADR-0009).
+  for (const parent of [undefined, "", "0"]) {
+    const inherited: Record<string, string | undefined> = {
+      PATH: "/usr/bin",
+      HOME: "/home/user",
+    };
+    if (parent !== undefined) inherited.IVA_AGENT_TURN = parent;
+    assert.equal(buildAcpChildEnv(inherited).IVA_AGENT_TURN, "1");
+  }
 });
 
 test("tool_call, tool_call_update, and plan emit reasoning progress and keep long turns alive past promptTimeoutMs", async () => {
