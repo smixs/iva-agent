@@ -7,6 +7,7 @@ import { defineHook } from "eve/hooks";
 // Двусторонний транскрипт: финальный ответ Iva дозаписывается в ТОТ ЖЕ дневной файл
 // vault, что и реплики юзера (agent/lib/telegram-inbound.ts).
 import { appendDaily } from "../lib/vault-daily.js";
+import { isQuietReply } from "../lib/helper-snapshot.ts";
 import { withoutWidgetCode } from "../lib/telegram-widget.ts";
 
 export default defineHook({
@@ -37,8 +38,9 @@ export default defineHook({
       if (event.data.finishReason === "tool-calls") return;
       const text = (event.data.message ?? "").trim();
       // QUIET — ответ планового хода Watch или Brief «писать не о чем»: в чат он не уходит
-      // и в дневной файл не пишется (ADR-0020).
-      if (!text || text === "QUIET") return;
+      // и в дневной файл не пишется (ADR-0020). Узнаём его тем же правилом, что доставка:
+      // в любом регистре, в кавычках, звёздочках, с точкой.
+      if (!text || isQuietReply(text)) return;
       // Код виджета памяти не нужен: в дневной файл идёт его подпись.
       appendDaily("[iva]", withoutWidgetCode(text));
     },
