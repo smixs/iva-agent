@@ -47,7 +47,11 @@ import {
   resolveModelProvider,
   type ModelProviderName,
 } from "./lib/model-provider.ts";
-import { CANONICAL_REASONING_EFFORTS as EFFORTS } from "../packages/reasoning-levels/index.ts";
+import {
+  CANONICAL_REASONING_EFFORTS as EFFORTS,
+  COMPATIBLE_REASONING_EFFORTS,
+  type CompatibleReasoningEffort,
+} from "../packages/reasoning-levels/index.ts";
 import { toolNameWireMiddleware } from "./lib/tool-wire-name.ts";
 import { repeatGuardMiddleware } from "./lib/repeat-guard.ts";
 import { generateViaStream } from "./lib/generate-via-stream.ts";
@@ -205,18 +209,6 @@ export function providerRequestHeaders(
   };
 }
 
-// AI SDK ставит свой User-Agent (`ai/… ai-sdk/… runtime/node.js`) поверх заголовков
-// провайдера — ровно то «имя SDK», которое Go отказывается принимать. Поэтому у Go свой
-// fetch: имя клиента ставится в самом запросе, после SDK. ID диалога SDK не трогает,
-// он едет обычными заголовками модели.
-export const opencodeFetch: typeof fetch = (input, init) => {
-  const headers = new Headers(
-    init?.headers ?? (input instanceof Request ? input.headers : undefined),
-  );
-  headers.set("user-agent", IVA_USER_AGENT);
-  return fetch(input, { ...init, headers });
-};
-
 // THINKING_EFFORT (.env, пишут /model и /think в Telegram): reasoning-усилие модели.
 // Codex получает его через providerOptions.openai.reasoningEffort ниже. Ollama Cloud
 // и OpenCode Go говорят на OpenAI-compatible chat/completions; eve передаёт им
@@ -226,17 +218,64 @@ const effortRaw = (process.env.THINKING_EFFORT ?? "").toLowerCase();
 export const thinkingEffort = EFFORTS.includes(effortRaw)
   ? effortRaw
   : undefined;
-const COMPATIBLE_EFFORTS = ["low", "medium", "high"] as const;
-type CompatibleEffort = (typeof COMPATIBLE_EFFORTS)[number];
+// eve нормализует поле reasoning по COMPATIBLE_REASONING_EFFORTS — канонического "max"
+// там нет, и с ним определение агента не проходит сборку. Для OpenCode Go
+// (chat/completions) проносим "max" через eve как "xhigh", а opencodeFetch возвращает
+// литерал "max" уже на проводе. На Go Responses (compatibleReasoning === false),
+// Ollama Cloud и custom эту подмену не включаем.
+const opencodeMaxEffort =
+  selected.name === "opencode" &&
+  selected.compatibleReasoning &&
+  effortRaw === "max";
+const compatibleEffort = opencodeMaxEffort ? "xhigh" : effortRaw;
 // CUSTOM_REASONING=1 (.env): владелец custom-эндпоинта подтверждает, что тот понимает
 // reasoning_effort (Meta Model API, vLLM с reasoning-моделью). По умолчанию — не шлём.
 const customReasoning =
   selected.name === "custom" && process.env.CUSTOM_REASONING === "1";
-export const compatibleThinkingEffort: CompatibleEffort | undefined =
+export const compatibleThinkingEffort: CompatibleReasoningEffort | undefined =
   (selected.compatibleReasoning || customReasoning) &&
-  (COMPATIBLE_EFFORTS as readonly string[]).includes(effortRaw)
-    ? (effortRaw as CompatibleEffort)
+  (COMPATIBLE_REASONING_EFFORTS as readonly string[]).includes(compatibleEffort)
+    ? (compatibleEffort as CompatibleReasoningEffort)
     : undefined;
+
+/**
+ * При THINKING_EFFORT=max на OpenCode Go (chat/completions) eve не знает литерала "max"
+ * и шлёт подставленный "xhigh". Возвращаем литерал "max" на проводе — только для
+ * выбранной текстовой модели и только когда в теле действительно стоит "xhigh" от eve
+ * (прямые вызовы без reasoning, хелперы, vision-фоллбэк, Go Responses и явный xhigh
+ * остаются нетронутыми).
+ */
+function withMaxEffort(body: unknown): string | undefined {
+  if (!opencodeMaxEffort || typeof body !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed)) return undefined;
+    if (parsed.model !== providerConfig.textModel) return undefined;
+    if (parsed.reasoning_effort !== "xhigh") return undefined;
+    parsed.reasoning_effort = "max";
+    return JSON.stringify(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+// AI SDK ставит свой User-Agent (`ai/… ai-sdk/… runtime/node.js`) поверх заголовков
+// провайдера — ровно то «имя SDK», которое Go отказывается принимать. Поэтому у Go свой
+// fetch: имя клиента ставится в самом запросе, после SDK. ID диалога SDK не трогает,
+// он едет обычными заголовками модели.
+export const opencodeFetch: typeof fetch = (input, init) => {
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined),
+  );
+  headers.set("user-agent", IVA_USER_AGENT);
+  const body = withMaxEffort(init?.body);
+  if (body !== undefined) {
+    // Длина тела изменилась: заголовок SDK пересчитывать нечем, пусть его считает fetch.
+    headers.delete("content-length");
+    return fetch(input, { ...init, headers, body });
+  }
+  return fetch(input, { ...init, headers });
+};
 
 // --- Codex (подписка ChatGPT): Responses API через @ai-sdk/openai ----------------------------
 // Кастомный fetch: перед КАЖДЫМ запросом подставляет свежий Bearer + ChatGPT-Account-ID

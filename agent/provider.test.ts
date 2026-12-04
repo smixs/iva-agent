@@ -812,17 +812,25 @@ const { makeTextModel: makeTextModelOllama } = await import("./provider.ts");
 
 type ProviderModule = typeof import("./provider.ts");
 
-async function loadOpencodeProvider(): Promise<ProviderModule> {
-  const previous = {
-    MODEL_PROVIDER: process.env.MODEL_PROVIDER,
-    OPENCODE_API_KEY: process.env.OPENCODE_API_KEY,
+async function loadOpencodeProvider(
+  extra: Record<string, string> = {},
+  cacheKey = "",
+): Promise<ProviderModule> {
+  const overrides: Record<string, string> = {
+    MODEL_PROVIDER: "opencode",
+    OPENCODE_API_KEY: "sk-test",
+    ...extra,
   };
-  process.env.MODEL_PROVIDER = "opencode";
-  process.env.OPENCODE_API_KEY = "sk-test";
+  const previous: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(overrides)) {
+    previous[key] = process.env[key];
+    process.env[key] = value;
+  }
   try {
     // Query в specifier даёт отдельный экземпляр модуля; TS такой путь не резолвит,
     // поэтому specifier — переменная, а форма модуля закреплена типом ниже.
-    const specifier = "./provider.ts?provider=opencode";
+    // Кэш импорта живёт по строке целиком, поэтому другой набор env — другой cacheKey.
+    const specifier = `./provider.ts?provider=opencode${cacheKey ? `&${cacheKey}` : ""}`;
     const loaded: unknown = await import(specifier);
     return loaded as ProviderModule;
   } finally {
@@ -831,6 +839,33 @@ async function loadOpencodeProvider(): Promise<ProviderModule> {
       else process.env[key] = value;
     }
   }
+}
+
+/** Гонит тело через fetch провайдера Go и возвращает JSON, ушедший на провод. */
+async function sentBodyOf(
+  provider: ProviderModule,
+  url: string,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const originalFetch = globalThis.fetch;
+  let captured: string | undefined;
+  try {
+    globalThis.fetch = (_input, init) => {
+      const raw = init?.body;
+      if (typeof raw === "string") captured = raw;
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    };
+    await provider.opencodeFetch(url, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  } finally {
+    // Возврат в finally, а не через t.after: два вызова подряд в одном тесте иначе
+    // сохраняют заглушку первого как «настоящий» fetch и оставляют её следующим тестам.
+    globalThis.fetch = originalFetch;
+  }
+  assert.ok(captured, "тело запроса не ушло");
+  return JSON.parse(captured) as Record<string, unknown>;
 }
 
 function chatCompletion(): Response {
@@ -945,6 +980,115 @@ await test(`ID сессии уходит как есть, пустой заме�
     { seed: SESSION_HEADER_SEED, numRuns: 50 },
   );
   assert.match(processId, /^iva-[0-9a-f-]{36}$/u);
+});
+
+// --- Go: max effort на Chat Completions -------------------------------------------------------
+// Каталог Go отдаёт max и xhigh отдельно (например, deepseek-v4.1-flash: low|high|max,
+// qwen3.8-max: low|medium|xhigh, minimax-m4: оба). eve литерал max не принимает, поэтому при
+// THINKING_EFFORT=max через eve едет заглушка xhigh, а opencodeFetch возвращает литерал max
+// на проводе — только для выбранной текстовой модели на chat/completions и только когда eve
+// действительно поставил reasoning_effort: "xhigh". Явный xhigh, Go Responses, прямые вызовы
+// без reasoning и чужие модели (хелпер, vision) остаются без правки.
+const GO_CHAT_URL = "https://opencode.ai/zen/go/v1/chat/completions";
+const GO_RESPONSES_URL = "https://opencode.ai/zen/go/v1/responses";
+
+await test("Go: max уходит в reasoning_effort на Chat Completions", async () => {
+  const go = await loadOpencodeProvider(
+    { THINKING_EFFORT: "max" },
+    "effort=max-chat",
+  );
+  assert.equal(go.compatibleThinkingEffort, "xhigh");
+  const body = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.textModel,
+    messages: [],
+    reasoning_effort: "xhigh",
+  });
+  assert.equal(body.reasoning_effort, "max");
+  assert.equal("reasoning" in body, false);
+});
+
+await test("Go: явный xhigh уходит как xhigh и не подменяется на max", async () => {
+  const go = await loadOpencodeProvider(
+    { THINKING_EFFORT: "xhigh" },
+    "effort=xhigh",
+  );
+  assert.equal(go.compatibleThinkingEffort, "xhigh");
+  const body = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.textModel,
+    messages: [],
+    reasoning_effort: "xhigh",
+  });
+  assert.equal(body.reasoning_effort, "xhigh");
+});
+
+await test("Go: на Responses при THINKING_EFFORT=max тело не правится и compatibleThinkingEffort пуст", async () => {
+  const go = await loadOpencodeProvider(
+    { OPENCODE_PROTOCOL: "responses", THINKING_EFFORT: "max" },
+    "protocol=responses&effort=max",
+  );
+  assert.equal(go.compatibleThinkingEffort, undefined);
+  const original = {
+    model: go.providerConfig.textModel,
+    input: [],
+  };
+  const body = await sentBodyOf(go, GO_RESPONSES_URL, original);
+  assert.deepEqual(body, original);
+});
+
+await test("Go: вызов без reasoning_effort и чужая модель (хелпер, vision) остаются без правки", async () => {
+  const go = await loadOpencodeProvider(
+    { THINKING_EFFORT: "max" },
+    "effort=max-guards",
+  );
+  const noReasoning = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.textModel,
+    messages: [],
+  });
+  assert.equal("reasoning_effort" in noReasoning, false);
+  const helper = await sentBodyOf(go, GO_CHAT_URL, {
+    model: `${go.providerConfig.textModel}-helper`,
+    messages: [],
+    reasoning_effort: "xhigh",
+  });
+  assert.equal(helper.reasoning_effort, "xhigh");
+  const vision = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.visionModel,
+    messages: [],
+    reasoning_effort: "xhigh",
+  });
+  assert.equal(vision.reasoning_effort, "xhigh");
+});
+
+await test("Go: при другом уровне тело запроса не меняется", async () => {
+  const go = await loadOpencodeProvider(
+    { THINKING_EFFORT: "high" },
+    "effort=high",
+  );
+  assert.equal(go.compatibleThinkingEffort, "high");
+  const original = {
+    model: go.providerConfig.textModel,
+    messages: [],
+    reasoning_effort: "high",
+  };
+  const chat = await sentBodyOf(go, GO_CHAT_URL, original);
+  assert.deepEqual(chat, original);
+});
+
+await test("Ollama: THINKING_EFFORT=max не подменяется на xhigh", async () => {
+  const previousProvider = process.env.MODEL_PROVIDER;
+  const previousEffort = process.env.THINKING_EFFORT;
+  process.env.MODEL_PROVIDER = "ollama";
+  process.env.THINKING_EFFORT = "max";
+  try {
+    const specifier = "./provider.ts?provider=ollama&effort=max";
+    const ollama = (await import(specifier)) as ProviderModule;
+    assert.equal(ollama.compatibleThinkingEffort, undefined);
+  } finally {
+    if (previousProvider === undefined) delete process.env.MODEL_PROVIDER;
+    else process.env.MODEL_PROVIDER = previousProvider;
+    if (previousEffort === undefined) delete process.env.THINKING_EFFORT;
+    else process.env.THINKING_EFFORT = previousEffort;
+  }
 });
 
 // --- Провайдер отверг схему инструмента: повтор без lookaround-паттернов -----------------------
