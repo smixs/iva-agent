@@ -8,8 +8,10 @@ import {
   resolveModelProvider,
 } from "#lib/model-provider.ts";
 import { ContextWindowConfigurationError } from "../../packages/context-window/index.ts";
+import { COMPATIBLE_REASONING_EFFORTS } from "../../packages/reasoning-levels/index.ts";
 import {
   CATALOG,
+  EFFORTS,
   catalogModel,
   catalogProvider,
   normalizeBaseUrl,
@@ -139,7 +141,7 @@ test("Ollama Cloud and OpenCode Go expose their OpenAI-compatible reasoning cont
   }
 });
 
-test("a live capabilities.reasoning.effort list wins, translated to sendable levels", async () => {
+test("live capabilities.reasoning sets exact Go levels, respects unsupported/toggle-only, and falls back when absent", async () => {
   const options = await fetchModelOptions("opencode", "test", {
     fetchFn: async () =>
       new Response(
@@ -151,27 +153,99 @@ test("a live capabilities.reasoning.effort list wins, translated to sendable lev
                 reasoning: { supported: true, effort: ["low", "high", "max"] },
               },
             },
+            {
+              id: "hy4",
+              capabilities: {
+                reasoning: { supported: true, effort: ["none", "high"] },
+              },
+            },
+            {
+              id: "jev-1.14",
+              capabilities: { reasoning: { supported: false } },
+            },
+            {
+              id: "mimo-v2.6-flash",
+              capabilities: { reasoning: { supported: true } },
+            },
+            {
+              id: "minimax-m4",
+              capabilities: {
+                reasoning: {
+                  supported: true,
+                  effort: ["low", "medium", "high", "xhigh", "max"],
+                },
+              },
+            },
             { id: "plain-model" },
+            {
+              id: "qwen3.8-max",
+              capabilities: {
+                reasoning: {
+                  supported: true,
+                  effort: ["low", "medium", "xhigh"],
+                },
+              },
+            },
           ],
         }),
         { status: 200 },
       ),
   });
-  // max у движка зовётся xhigh: кнопки зовут уровни, которые провод умеет отправить.
   assert.deepEqual(options, [
-    { id: "deepseek-v4.1-flash", reasoningLevels: ["low", "high", "xhigh"] },
+    { id: "deepseek-v4.1-flash", reasoningLevels: ["low", "high", "max"] },
+    { id: "hy4", reasoningLevels: ["high"] },
+    { id: "jev-1.14", reasoningLevels: [] },
+    { id: "mimo-v2.6-flash", reasoningLevels: [] },
+    {
+      id: "minimax-m4",
+      reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+    },
     { id: "plain-model", reasoningLevels: [...FALLBACK_EFFORTS] },
+    { id: "qwen3.8-max", reasoningLevels: ["low", "medium", "xhigh"] },
   ]);
 });
 
-test("native providers keep their canonical levels, max included", async () => {
+test("ollama filters live capabilities to eve-compatible levels and custom stays empty", async () => {
+  const payload = JSON.stringify({
+    data: [
+      {
+        id: "r-model",
+        capabilities: {
+          reasoning: {
+            supported: true,
+            effort: ["minimal", "low", "high", "xhigh", "max", "none"],
+          },
+        },
+      },
+    ],
+  });
+  const ollama = await fetchModelOptions("ollama", "test", {
+    fetchFn: async () => new Response(payload, { status: 200 }),
+  });
+  assert.deepEqual(ollama, [
+    { id: "r-model", reasoningLevels: ["minimal", "low", "high", "xhigh"] },
+  ]);
+  const custom = await fetchModelOptions("custom", "test", {
+    base: "https://api.example.com/v1",
+    fetchFn: async () => new Response(payload, { status: 200 }),
+  });
+  assert.deepEqual(custom, [{ id: "r-model", reasoningLevels: [] }]);
+});
+
+test("native providers keep their canonical levels, max and explicit empty lists included", async () => {
   const options = await fetchModelOptions("codex", "test", {
     listCodexCatalog: async () => [
-      { id: "gpt-5.5", label: "GPT 5.5", reasoningLevels: ["low", "medium", "high", "max"] },
+      {
+        id: "gpt-5.5",
+        label: "GPT 5.5",
+        reasoningLevels: ["low", "medium", "high", "max"],
+      },
+      { id: "non-reasoning", reasoningLevels: [] },
     ],
   });
   assert.deepEqual(options, [
     { id: "gpt-5.5", reasoningLevels: ["low", "medium", "high", "max"] },
+    { id: "non-reasoning", reasoningLevels: [] },
   ]);
 });
 
@@ -473,5 +547,53 @@ test("property: modelSummary returns a summary or the typed context-window error
       },
     ),
     { numRuns: 500 },
+  );
+});
+
+test("property: live capabilities.reasoning.effort only emits unique accepted levels per provider", async () => {
+  const effortToken = fc.oneof(
+    fc.constantFrom(...EFFORTS, "none", "ultra", "HIGH", " max ", ""),
+    fc.string(),
+    fc.integer(),
+    fc.constant(null),
+  );
+  await fc.assert(
+    fc.asyncProperty(
+      fc.constantFrom("opencode", "ollama", "custom"),
+      fc.array(effortToken, { maxLength: 12 }),
+      async (provider, rawEfforts) => {
+        const options = await fetchModelOptions(provider, "test", {
+          ...(provider === "custom"
+            ? { base: "https://api.example.com/v1" }
+            : {}),
+          fetchFn: async () =>
+            new Response(
+              JSON.stringify({
+                data: [
+                  {
+                    id: "model-x",
+                    capabilities: {
+                      reasoning: { supported: true, effort: rawEfforts },
+                    },
+                  },
+                ],
+              }),
+              { status: 200 },
+            ),
+        });
+        const levels = options[0].reasoningLevels;
+        assert.equal(new Set(levels).size, levels.length);
+        const allowed: readonly string[] =
+          provider === "opencode"
+            ? EFFORTS
+            : provider === "ollama"
+              ? COMPATIBLE_REASONING_EFFORTS
+              : [];
+        for (const level of levels) {
+          assert.ok(allowed.includes(level), `${provider}: ${level}`);
+        }
+      },
+    ),
+    { numRuns: 200 },
   );
 });

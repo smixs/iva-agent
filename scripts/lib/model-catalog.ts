@@ -11,6 +11,7 @@ import {
 } from "./claude-cli-status.ts";
 import {
   CANONICAL_REASONING_EFFORTS,
+  COMPATIBLE_REASONING_EFFORTS,
   FALLBACK_REASONING_EFFORTS,
 } from "../../packages/reasoning-levels/index.ts";
 
@@ -317,42 +318,50 @@ const optionsFor = (
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object";
 
-// Уровни усилия из живого каталога: Go отдаёт их в capabilities.reasoning.effort.
-// Без этого /think рисовал консервативный фолбэк, хотя /model уже показывал max.
-// Рантайм отдаёт движку только эти уровни (agent/provider.ts: COMPATIBLE_EFFORTS), а
-// канонический «max» на его стороне зовётся xhigh. Чужое в кнопки не пускаем: иначе
-// выбор сохранится в THINKING_EFFORT и молча не уедет на провод.
-const SENDABLE_LEVELS = ["minimal", "low", "medium", "high", "xhigh"] as const;
-const SENDABLE_ALIASES: Record<string, string> = { max: "xhigh" };
-// Через compatibleThinkingEffort (agent/provider.ts) идут только OpenAI-compatible
-// провайдеры. Нативный Codex получает свой level как есть (providerOptions.reasoningEffort),
-// поэтому его уровни не переводим и не фильтруем — иначе max уехал бы как xhigh.
-const COMPATIBLE_PROVIDERS = new Set(["ollama", "opencode", "custom"]);
+// Уровни усилия из живого каталога: Go отдаёт их в capabilities.reasoning (supported + effort).
+// Рантайм принимает только те уровни, которые действительно умеет отправить провайдеру:
+// Go проносит весь канонический словарь включая "max" (через opencodeFetch в agent/provider.ts),
+// Ollama Cloud ограничен словарём eve (COMPATIBLE_REASONING_EFFORTS), провайдеры вне
+// REASONING_PROVIDERS (custom, openrouter) кнопок не получают.
+const ACCEPTED_COMPATIBLE_EFFORTS: readonly string[] =
+  COMPATIBLE_REASONING_EFFORTS;
 
-const sendableLevels = (provider: string, levels: readonly unknown[]): string[] => {
-  const compatible = COMPATIBLE_PROVIDERS.has(provider);
+const acceptedReasoningLevels = (provider: string): readonly string[] => {
+  if (!providerSupportsReasoning(provider)) return [];
+  if (provider === "ollama") return ACCEPTED_COMPATIBLE_EFFORTS;
+  return EFFORTS;
+};
+
+const normalizeReasoningLevels = (
+  provider: string,
+  levels: readonly unknown[],
+): string[] => {
+  const accepted = acceptedReasoningLevels(provider);
   const out: string[] = [];
   for (const value of levels) {
     if (typeof value !== "string") continue;
-    const key = value.toLowerCase();
-    const level = compatible ? (SENDABLE_ALIASES[key] ?? key) : key;
-    if (compatible && !(SENDABLE_LEVELS as readonly string[]).includes(level)) continue;
+    const level = value.trim().toLowerCase();
+    if (!accepted.includes(level)) continue;
     if (!out.includes(level)) out.push(level);
   }
   return out;
 };
 
+// undefined значит «каталог не прислал structured capabilities» — тогда остаётся плоский
+// reasoningLevels или фолбэк провайдера. Явный capabilities.reasoning с supported:false
+// или без effort (toggle-only модель вроде mimo-v2.6-flash) даёт [], чтобы /model и /think
+// не предлагали уровни, которые модель отвергнет с 400.
 const capabilitiesReasoningLevels = (
   provider: string,
   entry: Record<string, unknown> | null,
-): string[] => {
+): string[] | undefined => {
   const capabilities = entry?.capabilities;
-  if (!isRecord(capabilities)) return [];
+  if (!isRecord(capabilities)) return undefined;
   const reasoning = capabilities.reasoning;
-  if (!isRecord(reasoning)) return [];
-  const effort = reasoning.effort;
-  if (!Array.isArray(effort)) return [];
-  return sendableLevels(provider, effort);
+  if (!isRecord(reasoning)) return undefined;
+  if (reasoning.supported === false) return [];
+  if (!Array.isArray(reasoning.effort)) return [];
+  return normalizeReasoningLevels(provider, reasoning.effort);
 };
 
 const validOptions = (provider: string, entries: unknown): ModelOption[] => {
@@ -378,13 +387,15 @@ const validOptions = (provider: string, entries: unknown): ModelOption[] => {
     options.push({
       id,
       reasoningLevels: (() => {
+        if (!providerSupportsReasoning(provider)) return [];
         const live = capabilitiesReasoningLevels(provider, entry);
-        if (live.length > 0) return live;
-        const flat =
-          entry && Array.isArray(entry.reasoningLevels)
-            ? sendableLevels(provider, entry.reasoningLevels as unknown[])
-            : [];
-        return flat.length > 0 ? flat : providerFallbackReasoningLevels(provider);
+        if (live !== undefined) return live;
+        if (entry && Array.isArray(entry.reasoningLevels))
+          return normalizeReasoningLevels(
+            provider,
+            entry.reasoningLevels as unknown[],
+          );
+        return providerFallbackReasoningLevels(provider);
       })(),
     });
   }

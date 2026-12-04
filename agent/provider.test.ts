@@ -982,10 +982,13 @@ await test(`ID сессии уходит как есть, пустой заме�
   assert.match(processId, /^iva-[0-9a-f-]{36}$/u);
 });
 
-// --- Go: max effort на нужном поле протокола --------------------------------------------------
-// Уровни Go: low|high|max. eve канонического max не знает и подменяет его xhigh, поэтому при
-// верхнем уровне правка возвращает литерал max уже на проводе. Поле зависит от маршрута:
-// Chat Completions читает верхний reasoning_effort, Responses — вложенный reasoning.effort.
+// --- Go: max effort на Chat Completions -------------------------------------------------------
+// Каталог Go отдаёт max и xhigh отдельно (например, deepseek-v4.1-flash: low|high|max,
+// qwen3.8-max: low|medium|xhigh, minimax-m4: оба). eve литерал max не принимает, поэтому при
+// THINKING_EFFORT=max через eve едет заглушка xhigh, а opencodeFetch возвращает литерал max
+// на проводе — только для выбранной текстовой модели на chat/completions и только когда eve
+// действительно поставил reasoning_effort: "xhigh". Явный xhigh, Go Responses, прямые вызовы
+// без reasoning и чужие модели (хелпер, vision) остаются без правки.
 const GO_CHAT_URL = "https://opencode.ai/zen/go/v1/chat/completions";
 const GO_RESPONSES_URL = "https://opencode.ai/zen/go/v1/responses";
 
@@ -994,6 +997,7 @@ await test("Go: max уходит в reasoning_effort на Chat Completions", asy
     { THINKING_EFFORT: "max" },
     "effort=max-chat",
   );
+  assert.equal(go.compatibleThinkingEffort, "xhigh");
   const body = await sentBodyOf(go, GO_CHAT_URL, {
     model: go.providerConfig.textModel,
     messages: [],
@@ -1003,49 +1007,56 @@ await test("Go: max уходит в reasoning_effort на Chat Completions", asy
   assert.equal("reasoning" in body, false);
 });
 
-await test("Go: верхняя кнопка /think (xhigh) шлёт тот же max, что и ручной max", async () => {
+await test("Go: явный xhigh уходит как xhigh и не подменяется на max", async () => {
   const go = await loadOpencodeProvider(
     { THINKING_EFFORT: "xhigh" },
     "effort=xhigh",
   );
+  assert.equal(go.compatibleThinkingEffort, "xhigh");
   const body = await sentBodyOf(go, GO_CHAT_URL, {
     model: go.providerConfig.textModel,
     messages: [],
     reasoning_effort: "xhigh",
   });
-  assert.equal(body.reasoning_effort, "max");
+  assert.equal(body.reasoning_effort, "xhigh");
 });
 
-await test("Go: max уходит в reasoning.effort на Responses, верхнее поле не добавляется", async () => {
+await test("Go: на Responses при THINKING_EFFORT=max тело не правится и compatibleThinkingEffort пуст", async () => {
   const go = await loadOpencodeProvider(
-    { THINKING_EFFORT: "max" },
-    "effort=max-responses",
+    { OPENCODE_PROTOCOL: "responses", THINKING_EFFORT: "max" },
+    "protocol=responses&effort=max",
   );
-  const body = await sentBodyOf(go, GO_RESPONSES_URL, {
+  assert.equal(go.compatibleThinkingEffort, undefined);
+  const original = {
     model: go.providerConfig.textModel,
     input: [],
-    reasoning: { effort: "xhigh", summary: "auto" },
-  });
-  assert.deepEqual(body.reasoning, { effort: "max", summary: "auto" });
-  assert.equal("reasoning_effort" in body, false);
+  };
+  const body = await sentBodyOf(go, GO_RESPONSES_URL, original);
+  assert.deepEqual(body, original);
 });
 
-await test("Go: чужая модель (хелпер, vision) остаётся без правки", async () => {
+await test("Go: вызов без reasoning_effort и чужая модель (хелпер, vision) остаются без правки", async () => {
   const go = await loadOpencodeProvider(
     { THINKING_EFFORT: "max" },
-    "effort=max-other-model",
+    "effort=max-guards",
   );
-  const chat = await sentBodyOf(go, GO_CHAT_URL, {
-    model: `${go.providerConfig.textModel}-helper`,
+  const noReasoning = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.textModel,
     messages: [],
   });
-  assert.equal("reasoning_effort" in chat, false);
-  const responses = await sentBodyOf(go, GO_RESPONSES_URL, {
-    model: go.providerConfig.visionModel,
-    input: [],
-    reasoning: { effort: "low" },
+  assert.equal("reasoning_effort" in noReasoning, false);
+  const helper = await sentBodyOf(go, GO_CHAT_URL, {
+    model: `${go.providerConfig.textModel}-helper`,
+    messages: [],
+    reasoning_effort: "xhigh",
   });
-  assert.deepEqual(responses.reasoning, { effort: "low" });
+  assert.equal(helper.reasoning_effort, "xhigh");
+  const vision = await sentBodyOf(go, GO_CHAT_URL, {
+    model: go.providerConfig.visionModel,
+    messages: [],
+    reasoning_effort: "xhigh",
+  });
+  assert.equal(vision.reasoning_effort, "xhigh");
 });
 
 await test("Go: при другом уровне тело запроса не меняется", async () => {
@@ -1053,19 +1064,31 @@ await test("Go: при другом уровне тело запроса не м
     { THINKING_EFFORT: "high" },
     "effort=high",
   );
+  assert.equal(go.compatibleThinkingEffort, "high");
   const original = {
     model: go.providerConfig.textModel,
-    input: [],
-    reasoning: { effort: "xhigh" },
-  };
-  const responses = await sentBodyOf(go, GO_RESPONSES_URL, original);
-  assert.deepEqual(responses, original);
-  const chat = await sentBodyOf(go, GO_CHAT_URL, {
-    model: go.providerConfig.textModel,
     messages: [],
-  });
-  assert.equal("reasoning_effort" in chat, false);
-  assert.equal("reasoning" in chat, false);
+    reasoning_effort: "high",
+  };
+  const chat = await sentBodyOf(go, GO_CHAT_URL, original);
+  assert.deepEqual(chat, original);
+});
+
+await test("Ollama: THINKING_EFFORT=max не подменяется на xhigh", async () => {
+  const previousProvider = process.env.MODEL_PROVIDER;
+  const previousEffort = process.env.THINKING_EFFORT;
+  process.env.MODEL_PROVIDER = "ollama";
+  process.env.THINKING_EFFORT = "max";
+  try {
+    const specifier = "./provider.ts?provider=ollama&effort=max";
+    const ollama = (await import(specifier)) as ProviderModule;
+    assert.equal(ollama.compatibleThinkingEffort, undefined);
+  } finally {
+    if (previousProvider === undefined) delete process.env.MODEL_PROVIDER;
+    else process.env.MODEL_PROVIDER = previousProvider;
+    if (previousEffort === undefined) delete process.env.THINKING_EFFORT;
+    else process.env.THINKING_EFFORT = previousEffort;
+  }
 });
 
 // --- Провайдер отверг схему инструмента: повтор без lookaround-паттернов -----------------------
