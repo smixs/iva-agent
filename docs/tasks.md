@@ -29,6 +29,18 @@ Use `due:null` to clear a deadline and `expectedDue:null` when it previously had
 none. The tool rejects the change if another turn changed that deadline after
 it was read; Iva must reread it before proceeding. Other task fields are preserved.
 
+To reword a task or change its priority, `update` also takes `text` and `priority`; the
+id and creation date stay the same, and `expectedDue` is only needed when `due` changes:
+
+```json
+{
+  "action": "update",
+  "id": 117,
+  "text": "call Ivan about the invoice",
+  "priority": "high"
+}
+```
+
 The JSON row shape is unchanged. Older versions can still read dates written by
 this version after a rollback; they can also write relative strings again, which
 remain readable when you upgrade. There is no background migration. The supplied
