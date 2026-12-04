@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,7 +14,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
-import { nodeExecutableForShim, refreshOwnedShim } from "./version-layout.ts";
+import {
+  nodeExecutableForShim,
+  refreshOwnedShim,
+  shimScript,
+} from "./version-layout.ts";
 
 void test("property: shim uses a runnable Node 24+ from the same Homebrew formula", () => {
   fc.assert(
@@ -125,6 +130,58 @@ void test(
       execFileSync(shim, ["version"], { encoding: "utf8" }).trim(),
       "Iva entry point version",
     );
+  },
+);
+
+void test(
+  "an existing owned Cellar shim survives a Homebrew opt switch",
+  { skip: process.platform !== "darwin" },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), "iva-shim-node-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const oldKeg = join(root, "Cellar/node@24/24.1.0");
+    const newKeg = join(root, "Cellar/node@24/24.2.0");
+    const old = join(oldKeg, "bin/node");
+    const newer = join(newKeg, "bin/node");
+    const opt = join(root, "opt/node@24");
+    const home = join(root, "iva");
+    const data = join(home, "data");
+    const entrypoint = join(home, "bin/iva.mjs");
+    const shim = join(root, "commands/iva");
+    for (const file of [old, newer, opt, entrypoint, shim])
+      mkdirSync(dirname(file), { recursive: true });
+
+    const node = process.execPath.replaceAll("'", "'\\''");
+    for (const [executable, version] of [
+      [old, "24.1.0"],
+      [newer, "24.2.0"],
+    ])
+      writeFileSync(
+        executable,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then printf '%s\\n' 'v${version}'; exit; fi\nIVA_TEST_KEG='${version}' exec '${node}' "$@"\n`,
+        { mode: 0o755 },
+      );
+    symlinkSync(oldKeg, opt);
+    writeFileSync(
+      entrypoint,
+      "console.log(process.env.IVA_TEST_KEG, process.argv[2]);\n",
+    );
+    writeFileSync(shim, shimScript(home, old, data), { mode: 0o755 });
+
+    assert.equal(refreshOwnedShim(shim, home, old, data), true);
+    const stableShim = shimScript(home, join(opt, "bin/node"), data);
+    assert.equal(readFileSync(shim, "utf8"), stableShim);
+    const runShim = () =>
+      execFileSync(shim, ["version"], { encoding: "utf8" }).trim();
+    assert.equal(runShim(), "24.1.0 version");
+
+    const nextOpt = join(root, "opt/node@24-next");
+    symlinkSync(newKeg, nextOpt);
+    renameSync(nextOpt, opt);
+    rmSync(oldKeg, { recursive: true });
+
+    assert.equal(runShim(), "24.2.0 version");
+    assert.equal(readFileSync(shim, "utf8"), stableShim);
   },
 );
 
