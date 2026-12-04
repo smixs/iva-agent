@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -537,6 +538,47 @@ function replaceLinkedShim(
   return false;
 }
 
+/** Choose a Node executable for a shim that will outlive this process. */
+export function nodeExecutableForShim(
+  node: string,
+  platform = process.platform,
+): string {
+  if (platform !== "darwin") return node;
+  const cellar =
+    /^(.*)\/Cellar\/(node(?:@\d+(?:\.\d+)*)?)\/[^/]+\/bin\/node$/u.exec(node);
+  if (!cellar) return node;
+
+  const [, prefix, formula] = cellar;
+  const opt = join(prefix, "opt", formula, "bin", "node");
+  try {
+    // Homebrew can point opt to a new keg while the old Node still runs.
+    const target = realpathSync(opt);
+    const bin = dirname(target);
+    if (
+      basename(target) !== "node" ||
+      basename(bin) !== "bin" ||
+      dirname(dirname(bin)) !== realpathSync(join(prefix, "Cellar", formula))
+    )
+      return node;
+
+    const version = execFileSync(target, ["--version"], {
+      encoding: "utf8",
+      env: {},
+      killSignal: "SIGKILL",
+      maxBuffer: 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2000,
+    }).trim();
+    const major = /^v(\d+)\.\d+\.\d+(?:[-+][\w.+-]+)?$/u.exec(version)?.[1];
+    // Keep the shim usable with Iva's Node floor (package.json engines.node).
+    if (major && Number(major) >= 24 && realpathSync(opt) === target)
+      return opt;
+  } catch {
+    // A missing, dangling or unusable opt link leaves the original path in place.
+  }
+  return node;
+}
+
 /** Refresh an Iva-owned shim without replacing another program at the same path. */
 export function refreshOwnedShim(
   shimPath: string,
@@ -544,27 +586,30 @@ export function refreshOwnedShim(
   node: string,
   dataDir: string,
 ): boolean {
-  const desired = shimScript(home, node, dataDir);
+  const render = () => shimScript(home, nodeExecutableForShim(node), dataDir);
   // Заявки, оставшиеся от оборванных обновлений, убираем до всего остального: иначе
   // они копятся в ~/.local/bin навсегда.
   sweepStaleShimClaims(dirname(shimPath), shimPath);
   const opened = openShim(shimPath);
   if (opened.kind === "foreign") {
     const link = shimLinksIntoInstall(shimPath, home);
-    return link !== null && replaceLinkedShim(shimPath, link, desired);
+    return link !== null && replaceLinkedShim(shimPath, link, render());
   }
   if (opened.kind === "file") {
-    const claim = (() => {
+    const replacement = (() => {
       try {
-        if (opened.text === desired) return null;
         if (!isOwnedShim(opened.text, home)) return null;
-        if (!sameOpenShim(shimPath, opened)) return null;
-        return claimOpenShim(shimPath, opened);
+        const desired = render();
+        if (opened.text === desired || !sameOpenShim(shimPath, opened))
+          return null;
+        const claim = claimOpenShim(shimPath, opened);
+        return claim ? { claim, desired } : null;
       } finally {
         closeShim(opened.fd);
       }
     })();
-    if (!claim) return false;
+    if (!replacement) return false;
+    const { claim, desired } = replacement;
     try {
       const published = createShimExclusive(shimPath, desired);
       if (published) removeClaim(claim);
@@ -580,7 +625,7 @@ export function refreshOwnedShim(
   }
 
   mkdirSync(dirname(shimPath), { recursive: true });
-  return createShimExclusive(shimPath, desired);
+  return createShimExclusive(shimPath, render());
 }
 
 function createShimExclusive(shimPath: string, desired: string): boolean {
