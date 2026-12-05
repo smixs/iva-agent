@@ -1701,6 +1701,12 @@ function isEveCompactionCheckpoint(extracted: ExtractedPromptParts): boolean {
 type PendingCompactionCheckpoint = {
   readonly summary: string;
   readonly preCompactionEntries: readonly CompactHistoryEntry[];
+  readonly preCompactionEntriesAfterCheckpointCount: number;
+};
+
+type CompactionSnapshot = {
+  readonly entries: readonly CompactHistoryEntry[];
+  readonly entriesAfterCheckpointCount: number;
 };
 
 const pendingCompactionCheckpoints = new Map<
@@ -1711,12 +1717,12 @@ const appliedCompactionCheckpointSummaries = new Map<string, string>();
 const COMPACTION_COMPARED_ENTRY_COUNT = 3;
 const durableConversationEntriesBySession = new Map<
   string,
-  readonly CompactHistoryEntry[]
+  CompactionSnapshot
 >();
 
 function rememberDurableConversationEntries(
   key: string,
-  entries: readonly CompactHistoryEntry[],
+  snapshot: CompactionSnapshot,
 ): void {
   if (durableConversationEntriesBySession.has(key)) {
     durableConversationEntriesBySession.delete(key);
@@ -1728,7 +1734,10 @@ function rememberDurableConversationEntries(
       durableConversationEntriesBySession.delete(oldest);
     }
   }
-  durableConversationEntriesBySession.set(key, entries.slice());
+  durableConversationEntriesBySession.set(key, {
+    entries: snapshot.entries.slice(),
+    entriesAfterCheckpointCount: snapshot.entriesAfterCheckpointCount,
+  });
 }
 
 function rememberAppliedCompactionCheckpoint(
@@ -1788,7 +1797,7 @@ function compactionEvidenceEntriesAfterCheckpoint(
 
 function compactionSnapshotEntries(
   entries: readonly CompactHistoryEntry[],
-): readonly CompactHistoryEntry[] {
+): CompactionSnapshot {
   for (let index = 0; index < entries.length - 1; index += 1) {
     const marker = entries[index];
     const checkpoint = entries[index + 1];
@@ -1797,23 +1806,48 @@ function compactionSnapshotEntries(
       marker.text.trim() === EVE_COMPACTION_CHECKPOINT_MARKER &&
       checkpoint.role === "assistant"
     ) {
-      return entries
-        .slice(index, index + 2 + COMPACTION_COMPARED_ENTRY_COUNT)
-        .map((entry) => ({ role: entry.role, text: entry.text }));
+      return {
+        entries: entries
+          .slice(index, index + 2 + COMPACTION_COMPARED_ENTRY_COUNT)
+          .map((entry) => ({ role: entry.role, text: entry.text })),
+        entriesAfterCheckpointCount: Math.max(0, entries.length - (index + 2)),
+      };
     }
   }
-  return [];
+  return { entries: [], entriesAfterCheckpointCount: 0 };
+}
+
+const COMPACTION_IMAGE_MARKER_LINE = /^\s*\[image: [^\]\r\n]+\]\s*$/u;
+
+function compactHistoryTextWithoutImageMarkers(text: string): string {
+  return text
+    .split(/\r?\n/u)
+    .filter((line) => !COMPACTION_IMAGE_MARKER_LINE.test(line))
+    .join("\n");
 }
 
 function sameCompactHistoryEntry(
   left: CompactHistoryEntry,
   right: CompactHistoryEntry,
 ): boolean {
-  return left.role === right.role && left.text === right.text;
+  return (
+    left.role === right.role &&
+    compactHistoryTextWithoutImageMarkers(left.text) ===
+      compactHistoryTextWithoutImageMarkers(right.text)
+  );
+}
+
+function compactionEntriesAfterCheckpointCount(
+  entries: readonly CompactHistoryEntry[],
+  summary: string,
+): number | undefined {
+  const index = compactionCheckpointIndex(entries, summary);
+  return index < 0 ? undefined : Math.max(0, entries.length - (index + 2));
 }
 
 function preCompactionEntriesRemain(
   preCompactionEntries: readonly CompactHistoryEntry[],
+  preCompactionEntriesAfterCheckpointCount: number,
   currentEntries: readonly CompactHistoryEntry[],
   summary: string,
 ): boolean {
@@ -1825,13 +1859,23 @@ function preCompactionEntriesRemain(
     currentEntries,
     summary,
   );
+  const currentEntriesAfterCheckpointCount =
+    compactionEntriesAfterCheckpointCount(currentEntries, summary);
   if (
     before === undefined ||
     current === undefined ||
+    currentEntriesAfterCheckpointCount === undefined ||
     before.length === 0 ||
     current.length === 0
   ) {
     return true;
+  }
+  if (
+    currentEntriesAfterCheckpointCount <
+      preCompactionEntriesAfterCheckpointCount ||
+    current.length < before.length
+  ) {
+    return false;
   }
 
   const comparedCount = Math.min(
@@ -2072,6 +2116,7 @@ async function runAcpTurn(params: {
       isRepeatedAppliedCompaction &&
       preCompactionEntriesRemain(
         pendingCompaction.preCompactionEntries,
+        pendingCompaction.preCompactionEntriesAfterCheckpointCount,
         extracted.conversationEntries,
         pendingCompaction.summary,
       );
@@ -2271,10 +2316,13 @@ async function runAcpTurn(params: {
         store.filePath,
         normalizedSessionId,
       );
+      const preCompactionSnapshot =
+        durableConversationEntriesBySession.get(compactionKey);
       pendingCompactionCheckpoints.set(compactionKey, {
         summary,
-        preCompactionEntries:
-          durableConversationEntriesBySession.get(compactionKey) ?? [],
+        preCompactionEntries: preCompactionSnapshot?.entries ?? [],
+        preCompactionEntriesAfterCheckpointCount:
+          preCompactionSnapshot?.entriesAfterCheckpointCount ?? 0,
       });
     }
 
