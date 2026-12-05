@@ -515,20 +515,28 @@ function extractToolMessageText(
   return parts.join("\n");
 }
 
+function formatHistoryEntry(entry: CompactHistoryEntry): string {
+  const speaker =
+    entry.role === "user"
+      ? "User"
+      : entry.role === "assistant"
+        ? "Assistant"
+        : "Tool";
+  return `${speaker}: ${entry.text}`;
+}
+
+function wrapFormattedHistory(lines: readonly string[]): string {
+  if (lines.length === 0) return "";
+  return `<conversation_history>\n${lines.join("\n\n")}\n</conversation_history>`;
+}
+
 function formatCompactHistory(entries: readonly CompactHistoryEntry[]): string {
   if (entries.length === 0) return "";
   const recent = entries.slice(-MAX_HISTORY_MESSAGES);
   const formatted: string[] = [];
   let totalChars = 0;
   for (let index = recent.length - 1; index >= 0; index -= 1) {
-    const entry = recent[index];
-    const speaker =
-      entry.role === "user"
-        ? "User"
-        : entry.role === "assistant"
-          ? "Assistant"
-          : "Tool";
-    const line = `${speaker}: ${entry.text}`;
+    const line = formatHistoryEntry(recent[index]);
     if (
       formatted.length > 0 &&
       totalChars + line.length + 1 > MAX_HISTORY_CHARS
@@ -539,8 +547,13 @@ function formatCompactHistory(entries: readonly CompactHistoryEntry[]): string {
     totalChars += line.length + 1;
   }
   formatted.reverse();
-  if (formatted.length === 0) return "";
-  return `<conversation_history>\n${formatted.join("\n\n")}\n</conversation_history>`;
+  return wrapFormattedHistory(formatted);
+}
+
+function formatCompleteHistory(
+  entries: readonly CompactHistoryEntry[],
+): string {
+  return wrapFormattedHistory(entries.map(formatHistoryEntry));
 }
 
 /**
@@ -647,12 +660,14 @@ function buildPromptBlocks(
   extracted: ExtractedPromptParts,
   options: {
     readonly includeHistory: boolean;
+    readonly historyText?: string;
     readonly responseFormat?: LanguageModelV4CallOptions["responseFormat"];
   },
 ): AcpPromptBlock[] {
   const sections: string[] = [];
-  if (options.includeHistory && extracted.compactHistoryText.length > 0) {
-    sections.push(extracted.compactHistoryText);
+  const historyText = options.historyText ?? extracted.compactHistoryText;
+  if (options.includeHistory && historyText.length > 0) {
+    sections.push(historyText);
   }
   if (extracted.latestUserText.length > 0) {
     sections.push(extracted.latestUserText);
@@ -1607,6 +1622,79 @@ function isRecoverableResumeError(error: unknown, proc: AcpProcess): boolean {
   return error instanceof AntigravityAcpError;
 }
 
+const EVE_COMPACTION_SYSTEM_PREFIX =
+  "You are performing a CONTEXT CHECKPOINT COMPACTION.";
+const EVE_COMPACTION_CHECKPOINT_MARKER = "Summary of our conversation so far:";
+
+function isEveCompactionCheckpoint(extracted: ExtractedPromptParts): boolean {
+  return (
+    extracted.systemPrompt.startsWith(EVE_COMPACTION_SYSTEM_PREFIX) &&
+    extracted.latestUserText.includes("<previous-checkpoint>") &&
+    extracted.latestUserText.includes("<conversation>")
+  );
+}
+
+type PendingCompactionCheckpoint = {
+  readonly summary: string;
+};
+
+const pendingCompactionCheckpoints = new Map<
+  string,
+  PendingCompactionCheckpoint
+>();
+
+function pendingCompactionCheckpointKey(
+  storeFilePath: string,
+  eveSessionId: string,
+): string {
+  return `${storeFilePath}\0${eveSessionId}`;
+}
+
+function compactionCheckpointIndex(
+  history: readonly CompactHistoryEntry[],
+  summary: string,
+): number {
+  const expectedSummary = summary.trim();
+  if (expectedSummary.length === 0) return -1;
+  for (let index = 0; index < history.length - 1; index += 1) {
+    const marker = history[index];
+    const checkpoint = history[index + 1];
+    if (
+      marker.role === "user" &&
+      marker.text.trim() === EVE_COMPACTION_CHECKPOINT_MARKER &&
+      checkpoint.role === "assistant" &&
+      checkpoint.text.trim() === expectedSummary
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function historyWithoutCompactionCheckpoint(
+  history: readonly CompactHistoryEntry[],
+  summary: string,
+): readonly CompactHistoryEntry[] {
+  const index = compactionCheckpointIndex(history, summary);
+  if (index < 0) return history;
+  return [...history.slice(0, index), ...history.slice(index + 2)];
+}
+
+function buildCheckpointSessionSystemPrompt(
+  baseSystemPrompt: string,
+  summary: string,
+): string {
+  const checkpoint = [
+    "<compacted_conversation_checkpoint>",
+    EVE_COMPACTION_CHECKPOINT_MARKER,
+    summary,
+    "</compacted_conversation_checkpoint>",
+  ].join("\n");
+  return baseSystemPrompt.length > 0
+    ? `${baseSystemPrompt}\n\n${checkpoint}`
+    : checkpoint;
+}
+
 // ─── Core Turn Execution ─────────────────────────────────────────────────────
 
 async function runAcpTurn(params: {
@@ -1618,11 +1706,13 @@ async function runAcpTurn(params: {
 }): Promise<void> {
   const { model, callOptions, modelOptions, signal, controller } = params;
   const normalizedSessionId = (modelOptions.sessionId ?? "").trim();
-  const isDurable =
+  const hasLogicalSession =
     normalizedSessionId.length > 0 &&
     callOptions.responseFormat?.type !== "json";
+  let isCompactionCheckpoint: boolean;
+  let isDurable: boolean;
 
-  const releaseLock = isDurable
+  const releaseLock = hasLogicalSession
     ? await acquireSessionTurnLock(normalizedSessionId, signal)
     : undefined;
 
@@ -1649,6 +1739,9 @@ async function runAcpTurn(params: {
     );
     const cwd = ensureDirectory(modelOptions.cwd ?? process.cwd());
     const extracted = extractPromptParts(callOptions.prompt);
+    isCompactionCheckpoint =
+      hasLogicalSession && isEveCompactionCheckpoint(extracted);
+    isDurable = hasLogicalSession && !isCompactionCheckpoint;
     const mcpServers = await resolveMcpServers(modelOptions.mcpServers);
 
     if (signal.aborted) throw abortReasonOf(signal);
@@ -1683,6 +1776,7 @@ async function runAcpTurn(params: {
     const emitter = new AcpStreamEmitter(controller);
     let streamingActive = false;
     let streamedUsage: AcpUsage | undefined;
+    let assistantText = "";
 
     proc.setNotificationHandler((method, notificationParams) => {
       if (!streamingActive) return;
@@ -1696,7 +1790,9 @@ async function runAcpTurn(params: {
       const update = notificationParams.update;
       const kind = asString(update.sessionUpdate);
       if (kind === "agent_message_chunk") {
-        emitter.pushText(extractChunkText(update));
+        const chunkText = extractChunkText(update);
+        assistantText += chunkText;
+        emitter.pushText(chunkText);
       } else if (kind === "agent_thought_chunk") {
         emitter.pushReasoning(extractChunkText(update));
       } else if (
@@ -1745,19 +1841,42 @@ async function runAcpTurn(params: {
     );
     if (signal.aborted) throw abortReasonOf(signal);
 
-    const store = isDurable ? resolveSessionStore(modelOptions) : undefined;
-    const savedSession =
+    const store = hasLogicalSession
+      ? resolveSessionStore(modelOptions)
+      : undefined;
+    const pendingCompactionKey =
       isDurable && store !== undefined
+        ? pendingCompactionCheckpointKey(store.filePath, normalizedSessionId)
+        : undefined;
+    const pendingCompaction =
+      pendingCompactionKey === undefined
+        ? undefined
+        : pendingCompactionCheckpoints.get(pendingCompactionKey);
+    const rotateForAppliedCompaction =
+      pendingCompaction !== undefined &&
+      compactionCheckpointIndex(extracted.history, pendingCompaction.summary) >=
+        0;
+    if (
+      pendingCompactionKey !== undefined &&
+      pendingCompaction !== undefined &&
+      !rotateForAppliedCompaction
+    ) {
+      pendingCompactionCheckpoints.delete(pendingCompactionKey);
+    }
+    const savedSession =
+      isDurable && store !== undefined && !rotateForAppliedCompaction
         ? store.get(normalizedSessionId)
         : undefined;
 
-    const createNewSession = async (): Promise<string> => {
+    const createNewSession = async (
+      systemPrompt = extracted.systemPrompt,
+    ): Promise<string> => {
       const newParams: JsonRecord = { cwd, mcpServers };
-      if (extracted.systemPrompt.length > 0) {
+      if (systemPrompt.length > 0) {
         newParams._meta = {
           antigravity: {
             systemPrompt: {
-              append: extracted.systemPrompt,
+              append: systemPrompt,
             },
           },
         };
@@ -1794,7 +1913,14 @@ async function runAcpTurn(params: {
         didResume = false;
       }
     } else {
-      acpSessionId = await createNewSession();
+      acpSessionId = await createNewSession(
+        rotateForAppliedCompaction && pendingCompaction !== undefined
+          ? buildCheckpointSessionSystemPrompt(
+              extracted.systemPrompt,
+              pendingCompaction.summary,
+            )
+          : extracted.systemPrompt,
+      );
       didResume = false;
     }
 
@@ -1835,18 +1961,33 @@ async function runAcpTurn(params: {
 
     if (signal.aborted) throw abortReasonOf(signal);
 
-    if (isDurable && store !== undefined) {
+    const saveDurableRecord = (sessionIdToSave: string): void => {
+      if (store === undefined) return;
       store.set(normalizedSessionId, {
-        acpSessionId,
+        acpSessionId: sessionIdToSave,
         model: trimmedModel || "default",
         ...(resolvedThoughtLevel !== undefined
           ? { thoughtLevel: resolvedThoughtLevel }
           : {}),
       });
+    };
+
+    if (isDurable && !rotateForAppliedCompaction) {
+      saveDurableRecord(acpSessionId);
     }
 
     const promptBlocks = buildPromptBlocks(extracted, {
       includeHistory: !didResume,
+      ...(rotateForAppliedCompaction && pendingCompaction !== undefined
+        ? {
+            historyText: formatCompleteHistory(
+              historyWithoutCompactionCheckpoint(
+                extracted.history,
+                pendingCompaction.summary,
+              ),
+            ),
+          }
+        : {}),
       responseFormat: callOptions.responseFormat,
     });
 
@@ -1885,6 +2026,27 @@ async function runAcpTurn(params: {
       ? parseAcpUsage(rawPromptResult.usage)
       : undefined;
     const usage = toLanguageModelUsage(resultUsage ?? streamedUsage);
+
+    if (isCompactionCheckpoint && store !== undefined) {
+      const summary = assistantText.trim();
+      if (summary.length === 0) {
+        throw new AntigravityAcpError(
+          "Antigravity ACP compaction returned an empty checkpoint summary",
+          { retryable: true },
+        );
+      }
+      pendingCompactionCheckpoints.set(
+        pendingCompactionCheckpointKey(store.filePath, normalizedSessionId),
+        { summary },
+      );
+    }
+
+    if (rotateForAppliedCompaction) {
+      saveDurableRecord(acpSessionId);
+      if (pendingCompactionKey !== undefined) {
+        pendingCompactionCheckpoints.delete(pendingCompactionKey);
+      }
+    }
 
     if (!isDurable && !proc.isExited) {
       await proc
@@ -2028,4 +2190,5 @@ export function resetAcpRuntimeForTests(): void {
   activeProcesses.clear();
   sessionQueues.clear();
   storeCache.clear();
+  pendingCompactionCheckpoints.clear();
 }
