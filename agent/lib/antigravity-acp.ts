@@ -1685,6 +1685,7 @@ function isEveCompactionCheckpoint(extracted: ExtractedPromptParts): boolean {
 
 type PendingCompactionCheckpoint = {
   readonly summary: string;
+  readonly sourceNeedles: readonly string[];
 };
 
 const pendingCompactionCheckpoints = new Map<
@@ -1715,6 +1716,71 @@ function pendingCompactionCheckpointKey(
   eveSessionId: string,
 ): string {
   return `${storeFilePath}\0${eveSessionId}`;
+}
+
+const COMPACTION_TRANSCRIPT_OPEN = "<conversation>\nConversation transcript:\n";
+const COMPACTION_TRANSCRIPT_CLOSE = "\n</conversation>";
+const COMPACTION_SOURCE_NEEDLE_LENGTH = 160;
+const COMPACTION_SOURCE_NEEDLE_MAX_COUNT = 8;
+
+function normalizeCompactionEvidenceText(text: string): string {
+  return text
+    .replace(/\\u[0-9a-fA-F]{4}/gu, " ")
+    .replace(/\\[nrtbf]/gu, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function compactionTranscriptFromPrompt(promptText: string): string {
+  const openIndex = promptText.indexOf(COMPACTION_TRANSCRIPT_OPEN);
+  if (openIndex < 0) return "";
+  const transcriptStart = openIndex + COMPACTION_TRANSCRIPT_OPEN.length;
+  const closeIndex = promptText.indexOf(
+    COMPACTION_TRANSCRIPT_CLOSE,
+    transcriptStart,
+  );
+  if (closeIndex < 0) return "";
+  return promptText.slice(transcriptStart, closeIndex);
+}
+
+function compactionSourceNeedles(promptText: string): readonly string[] {
+  const transcript = compactionTranscriptFromPrompt(promptText).replace(
+    /(?:^|\n)### (?:user|assistant|tool)\n/gu,
+    "\n",
+  );
+  const normalized = normalizeCompactionEvidenceText(transcript);
+  if (normalized.length < COMPACTION_SOURCE_NEEDLE_LENGTH) {
+    return [];
+  }
+
+  const count = Math.min(
+    COMPACTION_SOURCE_NEEDLE_MAX_COUNT,
+    Math.max(3, Math.floor(normalized.length / 1_000)),
+  );
+  const maxStart = normalized.length - COMPACTION_SOURCE_NEEDLE_LENGTH;
+  const needles: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const start =
+      count === 1
+        ? Math.floor(maxStart / 2)
+        : Math.floor((maxStart * index) / (count - 1));
+    needles.push(
+      normalized.slice(start, start + COMPACTION_SOURCE_NEEDLE_LENGTH),
+    );
+  }
+  return needles;
+}
+
+function compactionSourceRemainsInHistory(
+  history: readonly CompactHistoryEntry[],
+  needles: readonly string[],
+): boolean {
+  if (needles.length === 0) return false;
+  const normalizedHistory = normalizeCompactionEvidenceText(
+    history.map((entry) => entry.text).join("\n\n"),
+  );
+  return needles.some((needle) => normalizedHistory.includes(needle));
 }
 
 function compactionCheckpointIndex(
@@ -1958,11 +2024,19 @@ async function runAcpTurn(params: {
       pendingCompactionSummary !== undefined &&
       appliedCompactionCheckpointSummaries.get(pendingCompactionKey) ===
         pendingCompactionSummary;
+    const compactionSourceRemains =
+      pendingCompaction !== undefined &&
+      compactionSourceRemainsInHistory(
+        extracted.history,
+        pendingCompaction.sourceNeedles,
+      );
     const rotateForAppliedCompaction =
       pendingCompaction !== undefined &&
-      !isRepeatedAppliedCompaction &&
       compactionCheckpointIndex(extracted.history, pendingCompaction.summary) >=
-        0;
+        0 &&
+      !compactionSourceRemains &&
+      (!isRepeatedAppliedCompaction ||
+        pendingCompaction.sourceNeedles.length > 0);
     if (
       pendingCompactionKey !== undefined &&
       pendingCompaction !== undefined &&
@@ -2150,7 +2224,10 @@ async function runAcpTurn(params: {
       }
       pendingCompactionCheckpoints.set(
         pendingCompactionCheckpointKey(store.filePath, normalizedSessionId),
-        { summary },
+        {
+          summary,
+          sourceNeedles: compactionSourceNeedles(extracted.latestUserText),
+        },
       );
     }
 

@@ -1243,6 +1243,121 @@ test("a repeated checkpoint summary rejected by Eve does not rotate the durable 
   }
 });
 
+test("a repeated checkpoint summary accepted by Eve rotates the durable session again", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["Normal reply"],
+  });
+
+  try {
+    const store = new AcpSessionStore(
+      join(harness.dataDir, ACP_SESSIONS_FILENAME),
+    );
+    const eveSessionId = "eve-compaction-repeat-acceptance";
+    const model = makeAntigravityAcpModel("gemini-2.5-pro", {
+      sessionId: eveSessionId,
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+    });
+
+    const first = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        { role: "user", content: [{ type: "text", text: "Hello" }] },
+      ],
+    });
+    await collectStream(first.stream);
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-1");
+
+    const summary = `Checkpoint summary: repeated handoff facts. ${"fact ".repeat(300)}`;
+    harness.updateConfig({ textChunks: [summary] });
+    const conversation: ModelMessage[] = [
+      { role: "user", content: `OLD_QUESTION ${"x".repeat(30_000)}` },
+      { role: "assistant", content: `OLD_ANSWER ${"y".repeat(30_000)}` },
+      {
+        role: "user",
+        content: `Remember the fact cobalt-417. ${"tail ".repeat(100)} FACT_END_MARKER`,
+      },
+      { role: "assistant", content: "Fact cobalt-417 saved." },
+      { role: "user", content: "Repeat the fact?" },
+    ];
+    const compacted = await compactMessages(conversation, model, {
+      threshold: 10_000,
+      recentWindowTokens: 8_000,
+      summaryMaxOutputTokens: 100,
+    });
+    assert.ok(compacted !== null, "the first checkpoint summary is accepted");
+
+    harness.updateConfig({ textChunks: ["Post-compaction reply"] });
+    const rotated = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        ...compactionResultPrompt(compacted),
+      ],
+    });
+    await collectStream(rotated.stream);
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-3");
+
+    harness.updateConfig({ textChunks: [summary] });
+    const repeatedInput: ModelMessage[] = [
+      ...compacted,
+      {
+        role: "assistant",
+        content: `POST_COMPACTION_OLDER_ANSWER ${"post compaction detail 0123456789abcdef ".repeat(45_000)} POST_OLDER_END`,
+      },
+      { role: "user", content: "What changed after the checkpoint?" },
+    ];
+    const repeated = await compactMessages(repeatedInput, model, {
+      threshold: 300_000,
+      recentWindowTokens: 20_000,
+      summaryMaxOutputTokens: 100,
+    });
+    assert.ok(
+      repeated !== null,
+      "Eve accepts the repeated checkpoint summary when it still shrinks the older region",
+    );
+    assert.equal(modelMessageText(repeated[1]), summary);
+    assert.equal(
+      harness
+        .readLogs()
+        .filter(
+          (entry) =>
+            entry.event === "request" && entry.method === "session/new",
+        ).length,
+      4,
+      "the repeated compaction itself ran in one ephemeral session",
+    );
+
+    harness.updateConfig({ textChunks: ["Ordinary reply"] });
+    const next = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        ...compactionResultPrompt(repeated),
+      ],
+    });
+    await collectStream(next.stream);
+
+    const requests = harness
+      .readLogs()
+      .filter((entry) => entry.event === "request");
+    assert.equal(
+      requests.filter((entry) => entry.method === "session/new").length,
+      5,
+      "the accepted repeated checkpoint must rotate to another durable session",
+    );
+    assert.equal(
+      requests.filter((entry) => entry.method === "session/resume").length,
+      0,
+      "rotation must not resume the pre-compaction durable session",
+    );
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-5");
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("recent photos survive the move to the rotated compaction session within attachment limits", async () => {
   const harness = createHarness({
     thoughtChunks: [],
