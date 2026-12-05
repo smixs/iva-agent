@@ -19,6 +19,7 @@ import type {
 import type { ModelMessage } from "ai";
 import fc from "fast-check";
 import { compactMessages } from "../../node_modules/eve/dist/src/harness/compaction.js";
+import { renderResumptionReplay } from "../../node_modules/eve/dist/src/harness/compaction-prompt.js";
 import { MAX_ATTACHED_IMAGES } from "./attachment-ref.ts";
 import {
   ACP_SESSIONS_FILENAME,
@@ -1124,6 +1125,91 @@ test("compaction doGenerate does not resume the live session; an Eve-applied che
   }
 });
 
+test("a first accepted checkpoint quoting compressed text rotates when Eve replays the compressed user message", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["Normal reply"],
+  });
+
+  try {
+    const store = new AcpSessionStore(
+      join(harness.dataDir, ACP_SESSIONS_FILENAME),
+    );
+    const eveSessionId = "eve-compaction-quoted-replay-acceptance";
+    const model = makeAntigravityAcpModel("gemini-2.5-pro", {
+      sessionId: eveSessionId,
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+    });
+
+    const first = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        { role: "user", content: [{ type: "text", text: "Hello" }] },
+      ],
+    });
+    await collectStream(first.stream);
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-1");
+
+    const quotedInstruction = `Keep the release checklist verbatim: ${"cobalt gate stays closed ".repeat(8)}`;
+    assert.ok(quotedInstruction.length >= 160);
+    const latestUserBeforeCheckpoint: ModelMessage = {
+      role: "user",
+      content: `What remains before the release? ${"release detail ".repeat(3_000)}`,
+    };
+    const summary = `Checkpoint summary. Verbatim instruction: ${quotedInstruction}`;
+    harness.updateConfig({ textChunks: [summary] });
+    const conversation: ModelMessage[] = [
+      {
+        role: "user",
+        content: `${quotedInstruction}\nOLD_QUESTION ${"x".repeat(30_000)}`,
+      },
+      { role: "assistant", content: `Understood. ${"y".repeat(30_000)}` },
+      latestUserBeforeCheckpoint,
+      { role: "assistant", content: "The release notes are ready." },
+    ];
+    const compacted = await compactMessages(conversation, model, {
+      threshold: 10_000,
+      recentWindowTokens: 8_000,
+      summaryMaxOutputTokens: 100,
+    });
+    assert.ok(compacted !== null, "Eve accepts the quoted checkpoint summary");
+    assert.equal(
+      modelMessageText(compacted[compacted.length - 1]),
+      renderResumptionReplay(latestUserBeforeCheckpoint),
+      "the compacted tail replays the compressed latest user message",
+    );
+
+    harness.updateConfig({ textChunks: ["Post-compaction reply"] });
+    const next = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        ...compactionResultPrompt(compacted),
+      ],
+    });
+    await collectStream(next.stream);
+
+    const requests = harness
+      .readLogs()
+      .filter((entry) => entry.event === "request");
+    assert.equal(
+      requests.filter((entry) => entry.method === "session/new").length,
+      3,
+      "the first accepted checkpoint rotates despite the verbatim quote and replay",
+    );
+    assert.equal(
+      requests.filter((entry) => entry.method === "session/resume").length,
+      0,
+      "rotation must not resume the pre-compaction durable session",
+    );
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-3");
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("a repeated checkpoint summary rejected by Eve does not rotate the durable session again", async () => {
   const harness = createHarness({
     thoughtChunks: [],
@@ -1271,14 +1357,17 @@ test("a repeated checkpoint summary accepted by Eve rotates the durable session 
     await collectStream(first.stream);
     assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-1");
 
-    const summary = `Checkpoint summary: repeated handoff facts. ${"fact ".repeat(300)}`;
+    const retainedQuote = `Use cobalt-417 exactly as the release token. ${"release detail must stay verbatim ".repeat(6)}`;
+    const retainedOlderMessage = `${retainedQuote}\nOLD_ANSWER ${"y".repeat(30_000)}`;
+    const tailMessage = `Remember the fact cobalt-417. ${"tail ".repeat(100)} FACT_END_MARKER`;
+    const summary = `Checkpoint summary: repeated handoff facts. Verbatim retained instruction: ${retainedQuote}`;
     harness.updateConfig({ textChunks: [summary] });
     const conversation: ModelMessage[] = [
       { role: "user", content: `OLD_QUESTION ${"x".repeat(30_000)}` },
-      { role: "assistant", content: `OLD_ANSWER ${"y".repeat(30_000)}` },
+      { role: "assistant", content: retainedOlderMessage },
       {
         role: "user",
-        content: `Remember the fact cobalt-417. ${"tail ".repeat(100)} FACT_END_MARKER`,
+        content: tailMessage,
       },
       { role: "assistant", content: "Fact cobalt-417 saved." },
       { role: "user", content: "Repeat the fact?" },
@@ -1289,6 +1378,11 @@ test("a repeated checkpoint summary accepted by Eve rotates the durable session 
       summaryMaxOutputTokens: 100,
     });
     assert.ok(compacted !== null, "the first checkpoint summary is accepted");
+    assert.equal(
+      modelMessageText(compacted[2]),
+      retainedOlderMessage,
+      "the verbatim quote in the repeated summary is the oldest post-checkpoint message",
+    );
 
     harness.updateConfig({ textChunks: ["Post-compaction reply"] });
     const rotated = await model.doStream({

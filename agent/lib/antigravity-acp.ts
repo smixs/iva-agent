@@ -107,6 +107,7 @@ export type ExtractedPromptParts = {
   readonly latestUserText: string;
   readonly latestUserImages: readonly AcpImageBlock[];
   readonly history: readonly CompactHistoryEntry[];
+  readonly conversationEntries: readonly CompactHistoryEntry[];
   readonly compactHistoryText: string;
 };
 
@@ -550,6 +551,35 @@ function extractToolMessageText(
   return parts.join("\n");
 }
 
+function compactHistoryEntryFromMessage(
+  message: Exclude<LanguageModelV4Message, { role: "system" }>,
+): CompactHistoryEntry | undefined {
+  if (message.role === "user") {
+    const { text, images } = extractUserMessageContent(
+      message.content,
+      "history",
+    );
+    if (text.length === 0) return undefined;
+    return {
+      role: "user",
+      text,
+      ...(images.length > 0 ? { images } : {}),
+    };
+  }
+  if (message.role === "assistant") {
+    const text = extractAssistantMessageText(message.content);
+    return text.length > 0 ? { role: "assistant", text } : undefined;
+  }
+  const text = extractToolMessageText(message.content);
+  return text.length > 0 ? { role: "tool", text } : undefined;
+}
+
+function isCompactHistoryEntry(
+  entry: CompactHistoryEntry | undefined,
+): entry is CompactHistoryEntry {
+  return entry !== undefined;
+}
+
 function formatHistoryEntry(entry: CompactHistoryEntry): string {
   const speaker =
     entry.role === "user"
@@ -629,29 +659,13 @@ export function extractPromptParts(
     }
   }
 
-  const history: CompactHistoryEntry[] = [];
-  for (let index = 0; index < trailingStart; index += 1) {
-    const message = nonSystem[index];
-    if (message.role === "user") {
-      const { text, images } = extractUserMessageContent(
-        message.content,
-        "history",
-      );
-      if (text.length > 0) {
-        history.push({
-          role: "user",
-          text,
-          ...(images.length > 0 ? { images } : {}),
-        });
-      }
-    } else if (message.role === "assistant") {
-      const text = extractAssistantMessageText(message.content);
-      if (text.length > 0) history.push({ role: "assistant", text });
-    } else {
-      const text = extractToolMessageText(message.content);
-      if (text.length > 0) history.push({ role: "tool", text });
-    }
-  }
+  const entriesByIndex = nonSystem.map((message) =>
+    compactHistoryEntryFromMessage(message),
+  );
+  const history = entriesByIndex
+    .slice(0, trailingStart)
+    .filter(isCompactHistoryEntry);
+  const conversationEntries = entriesByIndex.filter(isCompactHistoryEntry);
 
   const latestTexts: string[] = [];
   const latestImages: AcpImageBlock[] = [];
@@ -675,6 +689,7 @@ export function extractPromptParts(
     latestUserText: latestTexts.join("\n\n"),
     latestUserImages: latestImages,
     history,
+    conversationEntries,
     compactHistoryText: formatCompactHistory(history),
   };
 }
@@ -1685,7 +1700,7 @@ function isEveCompactionCheckpoint(extracted: ExtractedPromptParts): boolean {
 
 type PendingCompactionCheckpoint = {
   readonly summary: string;
-  readonly sourceNeedles: readonly string[];
+  readonly preCompactionEntries: readonly CompactHistoryEntry[];
 };
 
 const pendingCompactionCheckpoints = new Map<
@@ -1693,6 +1708,28 @@ const pendingCompactionCheckpoints = new Map<
   PendingCompactionCheckpoint
 >();
 const appliedCompactionCheckpointSummaries = new Map<string, string>();
+const COMPACTION_COMPARED_ENTRY_COUNT = 3;
+const durableConversationEntriesBySession = new Map<
+  string,
+  readonly CompactHistoryEntry[]
+>();
+
+function rememberDurableConversationEntries(
+  key: string,
+  entries: readonly CompactHistoryEntry[],
+): void {
+  if (durableConversationEntriesBySession.has(key)) {
+    durableConversationEntriesBySession.delete(key);
+  } else if (
+    durableConversationEntriesBySession.size >= MAX_PERSISTED_ACP_SESSIONS
+  ) {
+    const oldest = durableConversationEntriesBySession.keys().next().value;
+    if (oldest !== undefined) {
+      durableConversationEntriesBySession.delete(oldest);
+    }
+  }
+  durableConversationEntriesBySession.set(key, entries.slice());
+}
 
 function rememberAppliedCompactionCheckpoint(
   key: string,
@@ -1718,71 +1755,6 @@ function pendingCompactionCheckpointKey(
   return `${storeFilePath}\0${eveSessionId}`;
 }
 
-const COMPACTION_TRANSCRIPT_OPEN = "<conversation>\nConversation transcript:\n";
-const COMPACTION_TRANSCRIPT_CLOSE = "\n</conversation>";
-const COMPACTION_SOURCE_NEEDLE_LENGTH = 160;
-const COMPACTION_SOURCE_NEEDLE_MAX_COUNT = 8;
-
-function normalizeCompactionEvidenceText(text: string): string {
-  return text
-    .replace(/\\u[0-9a-fA-F]{4}/gu, " ")
-    .replace(/\\[nrtbf]/gu, " ")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
-function compactionTranscriptFromPrompt(promptText: string): string {
-  const openIndex = promptText.indexOf(COMPACTION_TRANSCRIPT_OPEN);
-  if (openIndex < 0) return "";
-  const transcriptStart = openIndex + COMPACTION_TRANSCRIPT_OPEN.length;
-  const closeIndex = promptText.indexOf(
-    COMPACTION_TRANSCRIPT_CLOSE,
-    transcriptStart,
-  );
-  if (closeIndex < 0) return "";
-  return promptText.slice(transcriptStart, closeIndex);
-}
-
-function compactionSourceNeedles(promptText: string): readonly string[] {
-  const transcript = compactionTranscriptFromPrompt(promptText).replace(
-    /(?:^|\n)### (?:user|assistant|tool)\n/gu,
-    "\n",
-  );
-  const normalized = normalizeCompactionEvidenceText(transcript);
-  if (normalized.length < COMPACTION_SOURCE_NEEDLE_LENGTH) {
-    return [];
-  }
-
-  const count = Math.min(
-    COMPACTION_SOURCE_NEEDLE_MAX_COUNT,
-    Math.max(3, Math.floor(normalized.length / 1_000)),
-  );
-  const maxStart = normalized.length - COMPACTION_SOURCE_NEEDLE_LENGTH;
-  const needles: string[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const start =
-      count === 1
-        ? Math.floor(maxStart / 2)
-        : Math.floor((maxStart * index) / (count - 1));
-    needles.push(
-      normalized.slice(start, start + COMPACTION_SOURCE_NEEDLE_LENGTH),
-    );
-  }
-  return needles;
-}
-
-function compactionSourceRemainsInHistory(
-  history: readonly CompactHistoryEntry[],
-  needles: readonly string[],
-): boolean {
-  if (needles.length === 0) return false;
-  const normalizedHistory = normalizeCompactionEvidenceText(
-    history.map((entry) => entry.text).join("\n\n"),
-  );
-  return needles.some((needle) => normalizedHistory.includes(needle));
-}
-
 function compactionCheckpointIndex(
   history: readonly CompactHistoryEntry[],
   summary: string,
@@ -1802,6 +1774,77 @@ function compactionCheckpointIndex(
     }
   }
   return -1;
+}
+
+function compactionEvidenceEntriesAfterCheckpoint(
+  entries: readonly CompactHistoryEntry[],
+  summary: string,
+): readonly CompactHistoryEntry[] | undefined {
+  const index = compactionCheckpointIndex(entries, summary);
+  return index < 0
+    ? undefined
+    : entries.slice(index + 2, index + 2 + COMPACTION_COMPARED_ENTRY_COUNT);
+}
+
+function compactionSnapshotEntries(
+  entries: readonly CompactHistoryEntry[],
+): readonly CompactHistoryEntry[] {
+  for (let index = 0; index < entries.length - 1; index += 1) {
+    const marker = entries[index];
+    const checkpoint = entries[index + 1];
+    if (
+      marker.role === "user" &&
+      marker.text.trim() === EVE_COMPACTION_CHECKPOINT_MARKER &&
+      checkpoint.role === "assistant"
+    ) {
+      return entries
+        .slice(index, index + 2 + COMPACTION_COMPARED_ENTRY_COUNT)
+        .map((entry) => ({ role: entry.role, text: entry.text }));
+    }
+  }
+  return [];
+}
+
+function sameCompactHistoryEntry(
+  left: CompactHistoryEntry,
+  right: CompactHistoryEntry,
+): boolean {
+  return left.role === right.role && left.text === right.text;
+}
+
+function preCompactionEntriesRemain(
+  preCompactionEntries: readonly CompactHistoryEntry[],
+  currentEntries: readonly CompactHistoryEntry[],
+  summary: string,
+): boolean {
+  const before = compactionEvidenceEntriesAfterCheckpoint(
+    preCompactionEntries,
+    summary,
+  );
+  const current = compactionEvidenceEntriesAfterCheckpoint(
+    currentEntries,
+    summary,
+  );
+  if (
+    before === undefined ||
+    current === undefined ||
+    before.length === 0 ||
+    current.length === 0
+  ) {
+    return true;
+  }
+
+  const comparedCount = Math.min(
+    COMPACTION_COMPARED_ENTRY_COUNT,
+    before.length,
+    current.length,
+  );
+  for (let index = 0; index < comparedCount; index += 1) {
+    if (!sameCompactHistoryEntry(before[index], current[index])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function historyWithoutCompactionCheckpoint(
@@ -2024,19 +2067,21 @@ async function runAcpTurn(params: {
       pendingCompactionSummary !== undefined &&
       appliedCompactionCheckpointSummaries.get(pendingCompactionKey) ===
         pendingCompactionSummary;
-    const compactionSourceRemains =
+    const repeatedCompactionInputRemains =
       pendingCompaction !== undefined &&
-      compactionSourceRemainsInHistory(
-        extracted.history,
-        pendingCompaction.sourceNeedles,
+      isRepeatedAppliedCompaction &&
+      preCompactionEntriesRemain(
+        pendingCompaction.preCompactionEntries,
+        extracted.conversationEntries,
+        pendingCompaction.summary,
       );
     const rotateForAppliedCompaction =
       pendingCompaction !== undefined &&
-      compactionCheckpointIndex(extracted.history, pendingCompaction.summary) >=
-        0 &&
-      !compactionSourceRemains &&
-      (!isRepeatedAppliedCompaction ||
-        pendingCompaction.sourceNeedles.length > 0);
+      compactionCheckpointIndex(
+        extracted.conversationEntries,
+        pendingCompaction.summary,
+      ) >= 0 &&
+      (!isRepeatedAppliedCompaction || !repeatedCompactionInputRemains);
     if (
       pendingCompactionKey !== undefined &&
       pendingCompaction !== undefined &&
@@ -2222,13 +2267,15 @@ async function runAcpTurn(params: {
           { retryable: true },
         );
       }
-      pendingCompactionCheckpoints.set(
-        pendingCompactionCheckpointKey(store.filePath, normalizedSessionId),
-        {
-          summary,
-          sourceNeedles: compactionSourceNeedles(extracted.latestUserText),
-        },
+      const compactionKey = pendingCompactionCheckpointKey(
+        store.filePath,
+        normalizedSessionId,
       );
+      pendingCompactionCheckpoints.set(compactionKey, {
+        summary,
+        preCompactionEntries:
+          durableConversationEntriesBySession.get(compactionKey) ?? [],
+      });
     }
 
     if (rotateForAppliedCompaction) {
@@ -2242,6 +2289,20 @@ async function runAcpTurn(params: {
         }
         pendingCompactionCheckpoints.delete(pendingCompactionKey);
       }
+    }
+
+    if (isDurable && pendingCompactionKey !== undefined) {
+      const entriesWithAssistant =
+        assistantText.length > 0
+          ? [
+              ...extracted.conversationEntries,
+              { role: "assistant" as const, text: assistantText },
+            ]
+          : extracted.conversationEntries;
+      rememberDurableConversationEntries(
+        pendingCompactionKey,
+        compactionSnapshotEntries(entriesWithAssistant),
+      );
     }
 
     if (!isDurable && !proc.isExited) {
@@ -2388,4 +2449,5 @@ export function resetAcpRuntimeForTests(): void {
   storeCache.clear();
   pendingCompactionCheckpoints.clear();
   appliedCompactionCheckpointSummaries.clear();
+  durableConversationEntriesBySession.clear();
 }
