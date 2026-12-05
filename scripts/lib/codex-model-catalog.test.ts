@@ -68,6 +68,23 @@ test("catalog parser supports model/slug/id/name and preserves quoted Unicode ID
   assert.equal(byId["not-a-model"], undefined);
 });
 
+test("catalog parser keeps only visible API models when backend marks visibility", () => {
+  const parsed = parseCodexModelCatalog({
+    models: [
+      { slug: "gpt-6.2-sol", visibility: "list", supported_in_api: true },
+      { slug: "gpt-6.2-astra", visibility: "list" },
+      { slug: "gpt-5.6-sol", visibility: "hide", supported_in_api: true },
+      { slug: "codex-auto-review", visibility: "hide" },
+      { slug: "gpt-next", visibility: "list", supported_in_api: false },
+      { slug: "gpt-6-luna" },
+    ],
+  });
+  assert.deepEqual(
+    parsed.map((entry) => entry.id),
+    ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"],
+  );
+});
+
 test("catalog parser handles strings, nested wrappers, empty and malformed input", () => {
   assert.deepEqual(parseCodexModelCatalog(null), []);
   assert.deepEqual(
@@ -89,12 +106,21 @@ test("catalog parser handles strings, nested wrappers, empty and malformed input
 });
 
 test("model catalog and reasoning levels come from one HTTP request", async () => {
-  let requests = 0;
+  const requests: Array<{ url: string; userAgent: unknown }> = [];
   const result = await listCodexModelCatalog({
     dataDir: "/unused",
     authHeadersFn: async () => ({ Authorization: "Bearer test" }),
-    fetchFn: async () => {
-      requests += 1;
+    clientVersionFn: async () => "0.174.0",
+    fetchFn: async (url, init) => {
+      requests.push({
+        url:
+          typeof url === "string"
+            ? url
+            : url instanceof URL
+              ? url.href
+              : url.url,
+        userAgent: new Headers(init?.headers).get("User-Agent"),
+      });
       return new Response(
         JSON.stringify({
           models: [
@@ -105,7 +131,9 @@ test("model catalog and reasoning levels come from one HTTP request", async () =
       );
     },
   });
-  assert.equal(requests, 1);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].url, /client_version=0\.174\.0$/u);
+  assert.equal(requests[0].userAgent, "codex_cli_rs/0.174.0");
   assert.deepEqual(result, [
     { id: "gpt-5.5", reasoningLevels: ["low", "high"] },
   ]);
