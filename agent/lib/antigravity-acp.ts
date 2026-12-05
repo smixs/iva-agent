@@ -34,6 +34,11 @@ import type {
   SharedV4FileData,
   SharedV4Warning,
 } from "@ai-sdk/provider";
+import {
+  MAX_ATTACHED_IMAGE_BYTES,
+  MAX_ATTACHED_IMAGES,
+  MAX_IMAGE_BYTES,
+} from "./attachment-ref.ts";
 import { dataDir as defaultDataDir } from "./data-dir.ts";
 import { writeFileAtomicSync } from "./fs-atomic.ts";
 import { generateViaStream } from "./generate-via-stream.ts";
@@ -86,9 +91,15 @@ export type AcpTextBlock = {
 
 export type AcpPromptBlock = AcpTextBlock | AcpImageBlock;
 
+export type CompactHistoryImage = {
+  readonly data: Uint8Array | string;
+  readonly mimeType: string;
+};
+
 export type CompactHistoryEntry = {
   readonly role: "user" | "assistant" | "tool";
   readonly text: string;
+  readonly images?: readonly CompactHistoryImage[];
 };
 
 export type ExtractedPromptParts = {
@@ -440,23 +451,28 @@ function base64FromFileData(mediaType: string, data: SharedV4FileData): string {
 
 function extractUserMessageContent(
   content: Extract<LanguageModelV4Message, { role: "user" }>["content"],
-  collectImages: boolean,
-): { readonly text: string; readonly images: readonly AcpImageBlock[] } {
+  imageHandling: "latest" | "history",
+): { readonly text: string; readonly images: readonly CompactHistoryImage[] } {
   const textParts: string[] = [];
-  const images: AcpImageBlock[] = [];
+  const images: CompactHistoryImage[] = [];
   for (const part of content) {
     if (part.type === "text") {
       if (part.text.length > 0) textParts.push(part.text);
     } else if (part.type === "file") {
       const mimeType = part.mediaType.trim();
       if (mimeType.toLowerCase().startsWith("image/")) {
-        if (collectImages) {
+        if (imageHandling === "latest") {
           images.push({
-            type: "image",
             data: base64FromFileData(mimeType, part.data),
             mimeType,
           });
-        } else {
+        } else if (part.data.type === "data") {
+          images.push({
+            data: part.data.data,
+            mimeType,
+          });
+        }
+        if (imageHandling === "history") {
           textParts.push(`[image: ${mimeType}]`);
         }
       } else if (part.data.type === "text" && part.data.text.length > 0) {
@@ -466,6 +482,25 @@ function extractUserMessageContent(
     }
   }
   return { text: textParts.join("\n"), images };
+}
+
+function compactHistoryImageToAcpImageBlock(
+  image: CompactHistoryImage,
+): AcpImageBlock {
+  return {
+    type: "image",
+    data: base64FromFileData(image.mimeType, {
+      type: "data",
+      data: image.data,
+    }),
+    mimeType: image.mimeType,
+  };
+}
+
+function compactHistoryImageByteLength(image: CompactHistoryImage): number {
+  if (image.data instanceof Uint8Array) return image.data.byteLength;
+  const base64 = image.data.replace(/^data:[^,]*;base64,/u, "");
+  return Buffer.byteLength(base64, "base64");
 }
 
 function extractAssistantMessageText(
@@ -598,8 +633,17 @@ export function extractPromptParts(
   for (let index = 0; index < trailingStart; index += 1) {
     const message = nonSystem[index];
     if (message.role === "user") {
-      const { text } = extractUserMessageContent(message.content, false);
-      if (text.length > 0) history.push({ role: "user", text });
+      const { text, images } = extractUserMessageContent(
+        message.content,
+        "history",
+      );
+      if (text.length > 0) {
+        history.push({
+          role: "user",
+          text,
+          ...(images.length > 0 ? { images } : {}),
+        });
+      }
     } else if (message.role === "assistant") {
       const text = extractAssistantMessageText(message.content);
       if (text.length > 0) history.push({ role: "assistant", text });
@@ -614,9 +658,12 @@ export function extractPromptParts(
   for (let index = trailingStart; index < nonSystem.length; index += 1) {
     const message = nonSystem[index];
     if (message.role === "user") {
-      const { text, images } = extractUserMessageContent(message.content, true);
+      const { text, images } = extractUserMessageContent(
+        message.content,
+        "latest",
+      );
       if (text.length > 0) latestTexts.push(text);
-      latestImages.push(...images);
+      latestImages.push(...images.map(compactHistoryImageToAcpImageBlock));
     } else if (message.role === "tool") {
       const text = extractToolMessageText(message.content);
       if (text.length > 0) latestTexts.push(text);
@@ -661,6 +708,7 @@ function buildPromptBlocks(
   options: {
     readonly includeHistory: boolean;
     readonly historyText?: string;
+    readonly historyImages?: readonly AcpImageBlock[];
     readonly responseFormat?: LanguageModelV4CallOptions["responseFormat"];
   },
 ): AcpPromptBlock[] {
@@ -681,6 +729,7 @@ function buildPromptBlocks(
   if (combinedText.length > 0) {
     blocks.push({ type: "text", text: combinedText });
   }
+  blocks.push(...(options.historyImages ?? []));
   blocks.push(...extracted.latestUserImages);
 
   if (blocks.length === 0) {
@@ -1642,6 +1691,24 @@ const pendingCompactionCheckpoints = new Map<
   string,
   PendingCompactionCheckpoint
 >();
+const appliedCompactionCheckpointSummaries = new Map<string, string>();
+
+function rememberAppliedCompactionCheckpoint(
+  key: string,
+  summary: string,
+): void {
+  if (appliedCompactionCheckpointSummaries.has(key)) {
+    appliedCompactionCheckpointSummaries.delete(key);
+  } else if (
+    appliedCompactionCheckpointSummaries.size >= MAX_PERSISTED_ACP_SESSIONS
+  ) {
+    const oldest = appliedCompactionCheckpointSummaries.keys().next().value;
+    if (oldest !== undefined) {
+      appliedCompactionCheckpointSummaries.delete(oldest);
+    }
+  }
+  appliedCompactionCheckpointSummaries.set(key, summary);
+}
 
 function pendingCompactionCheckpointKey(
   storeFilePath: string,
@@ -1678,6 +1745,39 @@ function historyWithoutCompactionCheckpoint(
   const index = compactionCheckpointIndex(history, summary);
   if (index < 0) return history;
   return [...history.slice(0, index), ...history.slice(index + 2)];
+}
+
+function acpImageByteLength(image: AcpImageBlock): number {
+  return Buffer.byteLength(image.data, "base64");
+}
+
+function selectRotatedHistoryImages(
+  history: readonly CompactHistoryEntry[],
+  latestUserImages: readonly AcpImageBlock[],
+): readonly AcpImageBlock[] {
+  const remainingCount = MAX_ATTACHED_IMAGES - latestUserImages.length;
+  let remainingBytes =
+    MAX_ATTACHED_IMAGE_BYTES -
+    latestUserImages.reduce(
+      (total, image) => total + acpImageByteLength(image),
+      0,
+    );
+  if (remainingCount <= 0 || remainingBytes <= 0) return [];
+
+  const candidates: CompactHistoryImage[] = [];
+  for (const entry of history) {
+    if (entry.images !== undefined) candidates.push(...entry.images);
+  }
+  const newestFirst = candidates.slice(-remainingCount).reverse();
+  const selectedNewestFirst: CompactHistoryImage[] = [];
+  for (const image of newestFirst) {
+    const byteLength = compactHistoryImageByteLength(image);
+    if (byteLength === 0 || byteLength > MAX_IMAGE_BYTES) continue;
+    if (byteLength > remainingBytes) break;
+    remainingBytes -= byteLength;
+    selectedNewestFirst.push(image);
+  }
+  return selectedNewestFirst.reverse().map(compactHistoryImageToAcpImageBlock);
 }
 
 function buildCheckpointSessionSystemPrompt(
@@ -1852,8 +1952,15 @@ async function runAcpTurn(params: {
       pendingCompactionKey === undefined
         ? undefined
         : pendingCompactionCheckpoints.get(pendingCompactionKey);
+    const pendingCompactionSummary = pendingCompaction?.summary.trim();
+    const isRepeatedAppliedCompaction =
+      pendingCompactionKey !== undefined &&
+      pendingCompactionSummary !== undefined &&
+      appliedCompactionCheckpointSummaries.get(pendingCompactionKey) ===
+        pendingCompactionSummary;
     const rotateForAppliedCompaction =
       pendingCompaction !== undefined &&
+      !isRepeatedAppliedCompaction &&
       compactionCheckpointIndex(extracted.history, pendingCompaction.summary) >=
         0;
     if (
@@ -1976,15 +2083,21 @@ async function runAcpTurn(params: {
       saveDurableRecord(acpSessionId);
     }
 
+    const rotatedHistory =
+      rotateForAppliedCompaction && pendingCompaction !== undefined
+        ? historyWithoutCompactionCheckpoint(
+            extracted.history,
+            pendingCompaction.summary,
+          )
+        : undefined;
     const promptBlocks = buildPromptBlocks(extracted, {
       includeHistory: !didResume,
-      ...(rotateForAppliedCompaction && pendingCompaction !== undefined
+      ...(rotatedHistory !== undefined
         ? {
-            historyText: formatCompleteHistory(
-              historyWithoutCompactionCheckpoint(
-                extracted.history,
-                pendingCompaction.summary,
-              ),
+            historyText: formatCompleteHistory(rotatedHistory),
+            historyImages: selectRotatedHistoryImages(
+              rotatedHistory,
+              extracted.latestUserImages,
             ),
           }
         : {}),
@@ -2044,6 +2157,12 @@ async function runAcpTurn(params: {
     if (rotateForAppliedCompaction) {
       saveDurableRecord(acpSessionId);
       if (pendingCompactionKey !== undefined) {
+        if (pendingCompactionSummary !== undefined) {
+          rememberAppliedCompactionCheckpoint(
+            pendingCompactionKey,
+            pendingCompactionSummary,
+          );
+        }
         pendingCompactionCheckpoints.delete(pendingCompactionKey);
       }
     }
@@ -2191,4 +2310,5 @@ export function resetAcpRuntimeForTests(): void {
   sessionQueues.clear();
   storeCache.clear();
   pendingCompactionCheckpoints.clear();
+  appliedCompactionCheckpointSummaries.clear();
 }
