@@ -18,6 +18,7 @@ import {
   FALLBACK_EFFORTS,
   ModelCatalogError,
   fetchModelOptions,
+  parseCustomModelsAllowlist,
 } from "./model-catalog.ts";
 import { modelSummary } from "./model-summary.ts";
 
@@ -342,6 +343,48 @@ test("custom asks the endpoint it was given, without inventing an Authorization 
     { url: "https://api.example.com/v1/models", auth: null },
     { url: "https://api.example.com/v1/models", auth: "Bearer secret" },
   ]);
+});
+
+test("custom allowlist intersects the live catalog and empty means unfiltered", async () => {
+  assert.equal(parseCustomModelsAllowlist(undefined), null);
+  assert.equal(parseCustomModelsAllowlist(" , ,"), null);
+  const fetchFn = (async () =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { id: "deepseek-v4.1-flash-1017" },
+          { id: "unrelated-model" },
+          { id: "deepseek-v4.1-flash-uncensored" },
+        ],
+      }),
+      { status: 200 },
+    )) as typeof fetch;
+  const allowlist =
+    "deepseek-v4.1-flash-1017, deepseek-v4.1-flash-uncensored, absent-model";
+
+  assert.deepEqual(
+    await fetchModelOptions("custom", undefined, {
+      base: "https://api.example.com/v1",
+      customModelsAllowlist: allowlist,
+      fetchFn,
+    }),
+    [
+      { id: "deepseek-v4.1-flash-1017", reasoningLevels: [] },
+      { id: "deepseek-v4.1-flash-uncensored", reasoningLevels: [] },
+    ],
+  );
+  assert.deepEqual(
+    await fetchModelOptions("custom", undefined, {
+      base: "https://api.example.com/v1",
+      customModelsAllowlist: "",
+      fetchFn,
+    }).then((options) => options.map((option) => option.id)),
+    [
+      "deepseek-v4.1-flash-1017",
+      "deepseek-v4.1-flash-uncensored",
+      "unrelated-model",
+    ],
+  );
 });
 
 test("custom without a base URL is a configuration refusal, not an empty list", async () => {

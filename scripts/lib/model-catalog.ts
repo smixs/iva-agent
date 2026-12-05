@@ -64,6 +64,9 @@ export interface FetchModelOptions {
   claudeEnv?: ClaudeEnv;
   listAntigravityCatalog?: (env?: AntigravityEnv) => Promise<ModelOption[]>;
   antigravityEnv?: AntigravityEnv;
+  // Raw CUSTOM_MODELS_ALLOWLIST value. Undefined reads process.env so setup and
+  // validation use the install configuration; the Telegram wizard passes the fresh file value.
+  customModelsAllowlist?: string;
   fetchFn?: typeof fetch;
 }
 
@@ -354,6 +357,28 @@ const optionsFor = (
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object";
 
+/** Empty/unset means the whole live catalog, preserving the pre-allowlist contract. */
+export function parseCustomModelsAllowlist(
+  value: string | undefined,
+): Set<string> | null {
+  if (value === undefined || !value.trim()) return null;
+  const allowed = new Set(
+    value
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+  return allowed.size ? allowed : null;
+}
+
+function filterCustomOptions(
+  options: ModelOption[],
+  allowlistValue: string | undefined,
+): ModelOption[] {
+  const allowed = parseCustomModelsAllowlist(allowlistValue);
+  return allowed ? options.filter((option) => allowed.has(option.id)) : options;
+}
+
 const validOptions = (provider: string, entries: unknown): ModelOption[] => {
   if (!Array.isArray(entries)) {
     throw new ModelCatalogError(
@@ -463,8 +488,15 @@ async function liveSource(
     return await claudeCatalog(listClaudeCatalog, claudeEnv);
   if (provider === "antigravity")
     return await antigravityCatalog(listAntigravityCatalog, antigravityEnv);
-  if (endpoint && provider !== "openrouter")
-    return await httpCatalog(provider, key, endpoint, fetchFn);
+  if (endpoint && provider !== "openrouter") {
+    const live = await httpCatalog(provider, key, endpoint, fetchFn);
+    return provider === "custom"
+      ? filterCustomOptions(
+          live,
+          options.customModelsAllowlist ?? process.env.CUSTOM_MODELS_ALLOWLIST,
+        )
+      : live;
+  }
   return null;
 }
 
