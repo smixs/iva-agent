@@ -36,6 +36,7 @@ import {
   FALLBACK_REASONING_EFFORTS,
 } from "../../packages/reasoning-levels/index.ts";
 import { resolveDataDir } from "../../packages/data-dir/index.ts";
+import { resolveCodexClientVersion } from "./codex-client-version.ts";
 
 // Мастер setup спрашивает «вход уже есть?» и печатает план подписки — на инсталле, где
 // авторского дерева может не быть. Битый файл читается как «входа нет».
@@ -57,6 +58,7 @@ export interface CodexModelCatalogOptions {
   dataDir?: string;
   fetchFn?: typeof fetch;
   authHeadersFn?: (dataDir?: string) => Promise<Record<string, string>>;
+  clientVersionFn?: (options: { dataDir?: string }) => Promise<string>;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -340,6 +342,17 @@ function modelId(node: unknown, parentKey: string): string | null {
   return null;
 }
 
+// Backend уже знает, что показывать владельцу подписки: служебные и снятые с
+// витрины модели приходят с visibility != "list". Старое поле может отсутствовать —
+// тогда запись считается видимой; supported_in_api:false отсеивается всегда.
+function selectableModel(node: unknown): boolean {
+  const visibility = cleanString(
+    objectValue(node, "visibility"),
+  )?.toLowerCase();
+  if (visibility && visibility !== "list") return false;
+  return objectValue(node, "supported_in_api") !== false;
+}
+
 function reasoningLevels(node: unknown): { levels: string[]; live: boolean } {
   const supported = objectValue(node, "supported_reasoning_levels");
   if (!Array.isArray(supported)) {
@@ -394,7 +407,7 @@ export function parseCodexModelCatalog(
     }
     if (!node || typeof node !== "object") return;
     const id = modelId(node, parentKey);
-    if (id) {
+    if (id && selectableModel(node)) {
       const { levels, live } = reasoningLevels(node);
       const previous = found.get(id);
       if (!previous || (!previous.live && live)) {
@@ -418,12 +431,17 @@ export async function listCodexModelCatalog({
   dataDir = defaultDir(),
   fetchFn = fetch,
   authHeadersFn,
+  clientVersionFn = resolveCodexClientVersion,
 }: CodexModelCatalogOptions = {}): Promise<CodexModelCatalogEntry[]> {
-  const { CLIENT_VERSION, CODEX_BASE_URL, codexAuthHeaders } =
+  const { CODEX_BASE_URL, codexAuthHeaders } =
     await import("#lib/codex-auth.ts");
-  const headers = await (authHeadersFn ?? codexAuthHeaders)(dataDir);
+  const clientVersion = await clientVersionFn({ dataDir });
+  const headers = {
+    ...(await (authHeadersFn ?? codexAuthHeaders)(dataDir)),
+    "User-Agent": `${ORIGINATOR}/${clientVersion}`,
+  };
   const res = await fetchFn(
-    `${CODEX_BASE_URL}/models?client_version=${CLIENT_VERSION}`,
+    `${CODEX_BASE_URL}/models?client_version=${clientVersion}`,
     {
       headers,
       signal: AbortSignal.timeout(MODELS_FETCH_TIMEOUT_MS),

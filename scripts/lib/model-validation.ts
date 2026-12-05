@@ -19,6 +19,7 @@ type ModelSelection = {
   dataDir?: string;
   // Адрес эндпоинта у провайдера, чей base не вшит в каталог (custom).
   base?: string;
+  customModelsAllowlist?: string;
   opencodeProtocol?: string;
 };
 type ValidationOptions = {
@@ -176,7 +177,15 @@ export async function probeOpenRouterModel(
 }
 
 export async function validateModelSelection(
-  { provider, model, key, dataDir, base, opencodeProtocol }: ModelSelection,
+  {
+    provider,
+    model,
+    key,
+    dataDir,
+    base,
+    customModelsAllowlist,
+    opencodeProtocol,
+  }: ModelSelection,
   {
     fetchFn = fetch,
     listCodexCatalog,
@@ -203,6 +212,7 @@ export async function validateModelSelection(
     key,
     dataDir,
     base,
+    customModelsAllowlist,
     fetchFn,
     listCodexCatalog,
   });
@@ -242,6 +252,7 @@ async function validateFromCatalog({
   key,
   dataDir,
   base,
+  customModelsAllowlist,
   fetchFn,
   listCodexCatalog,
 }: ModelSelection & {
@@ -256,6 +267,7 @@ async function validateFromCatalog({
       dataDir,
       fetchFn,
       ...(base ? { base } : {}),
+      ...(customModelsAllowlist !== undefined ? { customModelsAllowlist } : {}),
       ...(listCodexCatalog ? { listCodexCatalog } : {}),
     });
   } catch (error) {

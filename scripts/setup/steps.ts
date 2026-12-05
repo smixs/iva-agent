@@ -384,7 +384,12 @@ async function askCustomModel(
     customModels = await ctx.fetchModels(
       "custom",
       out.CUSTOM_API_KEY || undefined,
-      { base: out.CUSTOM_BASE_URL },
+      {
+        base: out.CUSTOM_BASE_URL,
+        ...(out.CUSTOM_MODELS_ALLOWLIST !== undefined
+          ? { customModelsAllowlist: out.CUSTOM_MODELS_ALLOWLIST }
+          : {}),
+      },
     );
   } catch (error) {
     ctx.print(
@@ -1188,6 +1193,9 @@ export async function writeSetupEnv(
     dataDir: ctx.dataDirAbs(out),
     // Адрес своего эндпоинта: у остальных провайдеров он вшит в каталог.
     ...(catOut ? { base: providerBase(catOut, out) } : {}),
+    ...(out.CUSTOM_MODELS_ALLOWLIST !== undefined
+      ? { customModelsAllowlist: out.CUSTOM_MODELS_ALLOWLIST }
+      : {}),
   });
   ctx.print(`${C.g}${ctx.t("ok", "ок")}${C.x}`);
   await ctx.writeEnv(out);

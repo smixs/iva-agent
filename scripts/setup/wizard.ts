@@ -314,6 +314,9 @@ function currentSelection({ ctx, existing, config }: Progress) {
     key: currentKey(existing, config.provKey),
     dataDir: ctx.dataDirAbs(existing),
     ...baseOf(config.cat0, existing),
+    ...(existing.CUSTOM_MODELS_ALLOWLIST !== undefined
+      ? { customModelsAllowlist: existing.CUSTOM_MODELS_ALLOWLIST }
+      : {}),
   };
 }
 

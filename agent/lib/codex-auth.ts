@@ -49,7 +49,10 @@ export const CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex";
 // актуальном релизе codex, иначе свежие модели не появятся в списке. Проверено 2026-09-23: 0.144.0
 // отдаёт только gpt-5.6-*, 0.156.0 — ещё gpt-6-{sol,luna,astra}. Проверено 2026-10-03: 0.156.0 не
 // показывает gpt-6.1-sol, хотя его minimal_client_version 0.153.0; 0.159.2 показывает.
-export const CLIENT_VERSION = "0.159.2";
+// Проверено 05.12.2026: stable @openai/codex — 0.174.0, он отдаёт и gpt-6.2-*.
+// Каталог /models дополнительно уточняет stable-версию динамически; эта константа —
+// runtime User-Agent и запасной пол.
+export const CLIENT_VERSION = "0.174.0";
 const REFRESH_SKEW_S = 300; // рефрешим за 5 мин до exp (как окно codex CLI)
 const FORCE_REFRESH_COOLDOWN_MS = 60_000;
 

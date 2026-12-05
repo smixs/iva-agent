@@ -527,6 +527,9 @@ async function handleThinkCmd(
   const loaded = await runWizardRequest(st, () =>
     fetchModelOptions(provider, cat.keyVar ? env[cat.keyVar] : undefined, {
       dataDir: DATA_DIR_ABS,
+      ...(provider === "custom"
+        ? { customModelsAllowlist: env.CUSTOM_MODELS_ALLOWLIST }
+        : {}),
     }),
   );
   const options = await resolveThinkCatalogLoad(st, loaded);
@@ -985,7 +988,13 @@ function loadWizardModels(st: WizardState, env: Record<string, string>) {
     fetchModelOptions(
       st.provider,
       cat.keyVar ? (st.pendingKey ?? env[cat.keyVar]) : undefined,
-      { dataDir: DATA_DIR_ABS, ...(base ? { base } : {}) },
+      {
+        dataDir: DATA_DIR_ABS,
+        ...(base ? { base } : {}),
+        ...(st.provider === "custom"
+          ? { customModelsAllowlist: env.CUSTOM_MODELS_ALLOWLIST }
+          : {}),
+      },
     ),
   );
 }
@@ -1350,6 +1359,9 @@ function wizardSelection(st: WizardState, env: Record<string, string>) {
     key,
     dataDir: DATA_DIR_ABS,
     ...(base ? { base } : {}),
+    ...(st.provider === "custom" && env.CUSTOM_MODELS_ALLOWLIST !== undefined
+      ? { customModelsAllowlist: env.CUSTOM_MODELS_ALLOWLIST }
+      : {}),
   };
 }
 function wizardModelUpdates(st: WizardState): Record<string, string> {
