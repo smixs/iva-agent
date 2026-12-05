@@ -103,7 +103,6 @@ export type AcpSessionRecord = {
   readonly acpSessionId: string;
   readonly model: string;
   readonly thoughtLevel?: string;
-  readonly systemPrompt?: string;
   readonly updatedAt: string;
 };
 
@@ -516,20 +515,28 @@ function extractToolMessageText(
   return parts.join("\n");
 }
 
+function formatHistoryEntry(entry: CompactHistoryEntry): string {
+  const speaker =
+    entry.role === "user"
+      ? "User"
+      : entry.role === "assistant"
+        ? "Assistant"
+        : "Tool";
+  return `${speaker}: ${entry.text}`;
+}
+
+function wrapFormattedHistory(lines: readonly string[]): string {
+  if (lines.length === 0) return "";
+  return `<conversation_history>\n${lines.join("\n\n")}\n</conversation_history>`;
+}
+
 function formatCompactHistory(entries: readonly CompactHistoryEntry[]): string {
   if (entries.length === 0) return "";
   const recent = entries.slice(-MAX_HISTORY_MESSAGES);
   const formatted: string[] = [];
   let totalChars = 0;
   for (let index = recent.length - 1; index >= 0; index -= 1) {
-    const entry = recent[index];
-    const speaker =
-      entry.role === "user"
-        ? "User"
-        : entry.role === "assistant"
-          ? "Assistant"
-          : "Tool";
-    const line = `${speaker}: ${entry.text}`;
+    const line = formatHistoryEntry(recent[index]);
     if (
       formatted.length > 0 &&
       totalChars + line.length + 1 > MAX_HISTORY_CHARS
@@ -540,8 +547,13 @@ function formatCompactHistory(entries: readonly CompactHistoryEntry[]): string {
     totalChars += line.length + 1;
   }
   formatted.reverse();
-  if (formatted.length === 0) return "";
-  return `<conversation_history>\n${formatted.join("\n\n")}\n</conversation_history>`;
+  return wrapFormattedHistory(formatted);
+}
+
+function formatCompleteHistory(
+  entries: readonly CompactHistoryEntry[],
+): string {
+  return wrapFormattedHistory(entries.map(formatHistoryEntry));
 }
 
 /**
@@ -648,12 +660,14 @@ function buildPromptBlocks(
   extracted: ExtractedPromptParts,
   options: {
     readonly includeHistory: boolean;
+    readonly historyText?: string;
     readonly responseFormat?: LanguageModelV4CallOptions["responseFormat"];
   },
 ): AcpPromptBlock[] {
   const sections: string[] = [];
-  if (options.includeHistory && extracted.compactHistoryText.length > 0) {
-    sections.push(extracted.compactHistoryText);
+  const historyText = options.historyText ?? extracted.compactHistoryText;
+  if (options.includeHistory && historyText.length > 0) {
+    sections.push(historyText);
   }
   if (extracted.latestUserText.length > 0) {
     sections.push(extracted.latestUserText);
@@ -702,12 +716,10 @@ function parsePersistedSessions(
     const updatedAt = asString(entry.updatedAt);
     if (!acpSessionId || !model || !updatedAt) continue;
     const thoughtLevel = asString(entry.thoughtLevel);
-    const systemPrompt = asString(entry.systemPrompt);
     result[eveSessionId] = {
       acpSessionId,
       model,
       ...(thoughtLevel !== undefined ? { thoughtLevel } : {}),
-      ...(systemPrompt !== undefined ? { systemPrompt } : {}),
       updatedAt,
     };
   }
@@ -788,9 +800,6 @@ export class AcpSessionStore {
       model: record.model,
       ...(record.thoughtLevel !== undefined && record.thoughtLevel.length > 0
         ? { thoughtLevel: record.thoughtLevel }
-        : {}),
-      ...(record.systemPrompt !== undefined && record.systemPrompt.length > 0
-        ? { systemPrompt: record.systemPrompt }
         : {}),
       updatedAt: record.updatedAt ?? new Date().toISOString(),
     };
@@ -1625,6 +1634,52 @@ function isEveCompactionCheckpoint(extracted: ExtractedPromptParts): boolean {
   );
 }
 
+type PendingCompactionCheckpoint = {
+  readonly summary: string;
+};
+
+const pendingCompactionCheckpoints = new Map<
+  string,
+  PendingCompactionCheckpoint
+>();
+
+function pendingCompactionCheckpointKey(
+  storeFilePath: string,
+  eveSessionId: string,
+): string {
+  return `${storeFilePath}\0${eveSessionId}`;
+}
+
+function compactionCheckpointIndex(
+  history: readonly CompactHistoryEntry[],
+  summary: string,
+): number {
+  const expectedSummary = summary.trim();
+  if (expectedSummary.length === 0) return -1;
+  for (let index = 0; index < history.length - 1; index += 1) {
+    const marker = history[index];
+    const checkpoint = history[index + 1];
+    if (
+      marker.role === "user" &&
+      marker.text.trim() === EVE_COMPACTION_CHECKPOINT_MARKER &&
+      checkpoint.role === "assistant" &&
+      checkpoint.text.trim() === expectedSummary
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function historyWithoutCompactionCheckpoint(
+  history: readonly CompactHistoryEntry[],
+  summary: string,
+): readonly CompactHistoryEntry[] {
+  const index = compactionCheckpointIndex(history, summary);
+  if (index < 0) return history;
+  return [...history.slice(0, index), ...history.slice(index + 2)];
+}
+
 function buildCheckpointSessionSystemPrompt(
   baseSystemPrompt: string,
   summary: string,
@@ -1789,8 +1844,27 @@ async function runAcpTurn(params: {
     const store = hasLogicalSession
       ? resolveSessionStore(modelOptions)
       : undefined;
-    const savedSession =
+    const pendingCompactionKey =
       isDurable && store !== undefined
+        ? pendingCompactionCheckpointKey(store.filePath, normalizedSessionId)
+        : undefined;
+    const pendingCompaction =
+      pendingCompactionKey === undefined
+        ? undefined
+        : pendingCompactionCheckpoints.get(pendingCompactionKey);
+    const rotateForAppliedCompaction =
+      pendingCompaction !== undefined &&
+      compactionCheckpointIndex(extracted.history, pendingCompaction.summary) >=
+        0;
+    if (
+      pendingCompactionKey !== undefined &&
+      pendingCompaction !== undefined &&
+      !rotateForAppliedCompaction
+    ) {
+      pendingCompactionCheckpoints.delete(pendingCompactionKey);
+    }
+    const savedSession =
+      isDurable && store !== undefined && !rotateForAppliedCompaction
         ? store.get(normalizedSessionId)
         : undefined;
 
@@ -1839,7 +1913,14 @@ async function runAcpTurn(params: {
         didResume = false;
       }
     } else {
-      acpSessionId = await createNewSession();
+      acpSessionId = await createNewSession(
+        rotateForAppliedCompaction && pendingCompaction !== undefined
+          ? buildCheckpointSessionSystemPrompt(
+              extracted.systemPrompt,
+              pendingCompaction.summary,
+            )
+          : extracted.systemPrompt,
+      );
       didResume = false;
     }
 
@@ -1880,21 +1961,33 @@ async function runAcpTurn(params: {
 
     if (signal.aborted) throw abortReasonOf(signal);
 
-    if (isDurable && store !== undefined) {
+    const saveDurableRecord = (sessionIdToSave: string): void => {
+      if (store === undefined) return;
       store.set(normalizedSessionId, {
-        acpSessionId,
+        acpSessionId: sessionIdToSave,
         model: trimmedModel || "default",
         ...(resolvedThoughtLevel !== undefined
           ? { thoughtLevel: resolvedThoughtLevel }
           : {}),
-        ...(extracted.systemPrompt.length > 0
-          ? { systemPrompt: extracted.systemPrompt }
-          : {}),
       });
+    };
+
+    if (isDurable && !rotateForAppliedCompaction) {
+      saveDurableRecord(acpSessionId);
     }
 
     const promptBlocks = buildPromptBlocks(extracted, {
       includeHistory: !didResume,
+      ...(rotateForAppliedCompaction && pendingCompaction !== undefined
+        ? {
+            historyText: formatCompleteHistory(
+              historyWithoutCompactionCheckpoint(
+                extracted.history,
+                pendingCompaction.summary,
+              ),
+            ),
+          }
+        : {}),
       responseFormat: callOptions.responseFormat,
     });
 
@@ -1942,34 +2035,16 @@ async function runAcpTurn(params: {
           { retryable: true },
         );
       }
+      pendingCompactionCheckpoints.set(
+        pendingCompactionCheckpointKey(store.filePath, normalizedSessionId),
+        { summary },
+      );
+    }
 
-      const previousRecord = store.get(normalizedSessionId);
-      const baseSystemPrompt = previousRecord?.systemPrompt ?? "";
-      if (baseSystemPrompt.length === 0) {
-        store.delete(normalizedSessionId);
-      } else {
-        const rotatedAcpSessionId = await createNewSession(
-          buildCheckpointSessionSystemPrompt(baseSystemPrompt, summary),
-        );
-        try {
-          store.set(normalizedSessionId, {
-            acpSessionId: rotatedAcpSessionId,
-            model: trimmedModel || "default",
-            ...(resolvedThoughtLevel !== undefined
-              ? { thoughtLevel: resolvedThoughtLevel }
-              : {}),
-            systemPrompt: baseSystemPrompt,
-          });
-        } catch (error) {
-          await proc
-            .request(
-              "session/close",
-              { sessionId: rotatedAcpSessionId },
-              Math.min(controlTimeoutMs, DEFAULT_CLOSE_TIMEOUT_MS),
-            )
-            .catch(() => undefined);
-          throw error;
-        }
+    if (rotateForAppliedCompaction) {
+      saveDurableRecord(acpSessionId);
+      if (pendingCompactionKey !== undefined) {
+        pendingCompactionCheckpoints.delete(pendingCompactionKey);
       }
     }
 
@@ -2115,4 +2190,5 @@ export function resetAcpRuntimeForTests(): void {
   activeProcesses.clear();
   sessionQueues.clear();
   storeCache.clear();
+  pendingCompactionCheckpoints.clear();
 }
