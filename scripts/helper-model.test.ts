@@ -182,10 +182,14 @@ test("F14: concurrent chat and helper use separate wire models and image verdict
   assert.equal(process.env.OLLAMA_MODEL, "text-fixture");
 });
 test("helper defaults and unknown windows", () => {
+  const expectedDefaultHelperModels: Record<string, string | null> = {
+    claude: "claude-sonnet-5-5",
+    antigravity: "gemini-4-carbon",
+  };
   for (const [name, p] of Object.entries(MODEL_PROVIDERS))
     assert.equal(
       p.defaultHelperModel,
-      name === "claude" ? "claude-sonnet-5-5" : null,
+      expectedDefaultHelperModels[name] ?? null,
     );
   process.env.HELPER_MODEL = "";
   assert.equal(
