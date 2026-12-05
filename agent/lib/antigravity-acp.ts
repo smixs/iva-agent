@@ -103,6 +103,7 @@ export type AcpSessionRecord = {
   readonly acpSessionId: string;
   readonly model: string;
   readonly thoughtLevel?: string;
+  readonly systemPrompt?: string;
   readonly updatedAt: string;
 };
 
@@ -701,10 +702,12 @@ function parsePersistedSessions(
     const updatedAt = asString(entry.updatedAt);
     if (!acpSessionId || !model || !updatedAt) continue;
     const thoughtLevel = asString(entry.thoughtLevel);
+    const systemPrompt = asString(entry.systemPrompt);
     result[eveSessionId] = {
       acpSessionId,
       model,
       ...(thoughtLevel !== undefined ? { thoughtLevel } : {}),
+      ...(systemPrompt !== undefined ? { systemPrompt } : {}),
       updatedAt,
     };
   }
@@ -785,6 +788,9 @@ export class AcpSessionStore {
       model: record.model,
       ...(record.thoughtLevel !== undefined && record.thoughtLevel.length > 0
         ? { thoughtLevel: record.thoughtLevel }
+        : {}),
+      ...(record.systemPrompt !== undefined && record.systemPrompt.length > 0
+        ? { systemPrompt: record.systemPrompt }
         : {}),
       updatedAt: record.updatedAt ?? new Date().toISOString(),
     };
@@ -1607,6 +1613,33 @@ function isRecoverableResumeError(error: unknown, proc: AcpProcess): boolean {
   return error instanceof AntigravityAcpError;
 }
 
+const EVE_COMPACTION_SYSTEM_PREFIX =
+  "You are performing a CONTEXT CHECKPOINT COMPACTION.";
+const EVE_COMPACTION_CHECKPOINT_MARKER = "Summary of our conversation so far:";
+
+function isEveCompactionCheckpoint(extracted: ExtractedPromptParts): boolean {
+  return (
+    extracted.systemPrompt.startsWith(EVE_COMPACTION_SYSTEM_PREFIX) &&
+    extracted.latestUserText.includes("<previous-checkpoint>") &&
+    extracted.latestUserText.includes("<conversation>")
+  );
+}
+
+function buildCheckpointSessionSystemPrompt(
+  baseSystemPrompt: string,
+  summary: string,
+): string {
+  const checkpoint = [
+    "<compacted_conversation_checkpoint>",
+    EVE_COMPACTION_CHECKPOINT_MARKER,
+    summary,
+    "</compacted_conversation_checkpoint>",
+  ].join("\n");
+  return baseSystemPrompt.length > 0
+    ? `${baseSystemPrompt}\n\n${checkpoint}`
+    : checkpoint;
+}
+
 // ─── Core Turn Execution ─────────────────────────────────────────────────────
 
 async function runAcpTurn(params: {
@@ -1618,11 +1651,13 @@ async function runAcpTurn(params: {
 }): Promise<void> {
   const { model, callOptions, modelOptions, signal, controller } = params;
   const normalizedSessionId = (modelOptions.sessionId ?? "").trim();
-  const isDurable =
+  const hasLogicalSession =
     normalizedSessionId.length > 0 &&
     callOptions.responseFormat?.type !== "json";
+  let isCompactionCheckpoint: boolean;
+  let isDurable: boolean;
 
-  const releaseLock = isDurable
+  const releaseLock = hasLogicalSession
     ? await acquireSessionTurnLock(normalizedSessionId, signal)
     : undefined;
 
@@ -1649,6 +1684,9 @@ async function runAcpTurn(params: {
     );
     const cwd = ensureDirectory(modelOptions.cwd ?? process.cwd());
     const extracted = extractPromptParts(callOptions.prompt);
+    isCompactionCheckpoint =
+      hasLogicalSession && isEveCompactionCheckpoint(extracted);
+    isDurable = hasLogicalSession && !isCompactionCheckpoint;
     const mcpServers = await resolveMcpServers(modelOptions.mcpServers);
 
     if (signal.aborted) throw abortReasonOf(signal);
@@ -1683,6 +1721,7 @@ async function runAcpTurn(params: {
     const emitter = new AcpStreamEmitter(controller);
     let streamingActive = false;
     let streamedUsage: AcpUsage | undefined;
+    let assistantText = "";
 
     proc.setNotificationHandler((method, notificationParams) => {
       if (!streamingActive) return;
@@ -1696,7 +1735,9 @@ async function runAcpTurn(params: {
       const update = notificationParams.update;
       const kind = asString(update.sessionUpdate);
       if (kind === "agent_message_chunk") {
-        emitter.pushText(extractChunkText(update));
+        const chunkText = extractChunkText(update);
+        assistantText += chunkText;
+        emitter.pushText(chunkText);
       } else if (kind === "agent_thought_chunk") {
         emitter.pushReasoning(extractChunkText(update));
       } else if (
@@ -1745,19 +1786,23 @@ async function runAcpTurn(params: {
     );
     if (signal.aborted) throw abortReasonOf(signal);
 
-    const store = isDurable ? resolveSessionStore(modelOptions) : undefined;
+    const store = hasLogicalSession
+      ? resolveSessionStore(modelOptions)
+      : undefined;
     const savedSession =
       isDurable && store !== undefined
         ? store.get(normalizedSessionId)
         : undefined;
 
-    const createNewSession = async (): Promise<string> => {
+    const createNewSession = async (
+      systemPrompt = extracted.systemPrompt,
+    ): Promise<string> => {
       const newParams: JsonRecord = { cwd, mcpServers };
-      if (extracted.systemPrompt.length > 0) {
+      if (systemPrompt.length > 0) {
         newParams._meta = {
           antigravity: {
             systemPrompt: {
-              append: extracted.systemPrompt,
+              append: systemPrompt,
             },
           },
         };
@@ -1842,6 +1887,9 @@ async function runAcpTurn(params: {
         ...(resolvedThoughtLevel !== undefined
           ? { thoughtLevel: resolvedThoughtLevel }
           : {}),
+        ...(extracted.systemPrompt.length > 0
+          ? { systemPrompt: extracted.systemPrompt }
+          : {}),
       });
     }
 
@@ -1885,6 +1933,45 @@ async function runAcpTurn(params: {
       ? parseAcpUsage(rawPromptResult.usage)
       : undefined;
     const usage = toLanguageModelUsage(resultUsage ?? streamedUsage);
+
+    if (isCompactionCheckpoint && store !== undefined) {
+      const summary = assistantText.trim();
+      if (summary.length === 0) {
+        throw new AntigravityAcpError(
+          "Antigravity ACP compaction returned an empty checkpoint summary",
+          { retryable: true },
+        );
+      }
+
+      const previousRecord = store.get(normalizedSessionId);
+      const baseSystemPrompt = previousRecord?.systemPrompt ?? "";
+      if (baseSystemPrompt.length === 0) {
+        store.delete(normalizedSessionId);
+      } else {
+        const rotatedAcpSessionId = await createNewSession(
+          buildCheckpointSessionSystemPrompt(baseSystemPrompt, summary),
+        );
+        try {
+          store.set(normalizedSessionId, {
+            acpSessionId: rotatedAcpSessionId,
+            model: trimmedModel || "default",
+            ...(resolvedThoughtLevel !== undefined
+              ? { thoughtLevel: resolvedThoughtLevel }
+              : {}),
+            systemPrompt: baseSystemPrompt,
+          });
+        } catch (error) {
+          await proc
+            .request(
+              "session/close",
+              { sessionId: rotatedAcpSessionId },
+              Math.min(controlTimeoutMs, DEFAULT_CLOSE_TIMEOUT_MS),
+            )
+            .catch(() => undefined);
+          throw error;
+        }
+      }
+    }
 
     if (!isDurable && !proc.isExited) {
       await proc
