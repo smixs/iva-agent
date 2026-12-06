@@ -359,26 +359,68 @@ test("нечитаемая таблица: сторож говорит о ней
   assert.equal(second, null);
 });
 
-test("битое состояние сторожа не глушит сообщение о провале", async () => {
-  // Состояние — это только дроссель. Если оно испорчено, страховка обязана сработать (и
-  // перезаписать файл), а не молчать вместе с ним.
+test("после отказа транспорта при битом состоянии следующий запуск отправляет", async () => {
   const dataDir = dir();
   await recordFact(jobFactsFile(dataDir), fact(), NOW);
-  writeFileSync(watchdogStateFile(dataDir), "{ not json");
-  const sent: string[] = [];
+  const stateFile = watchdogStateFile(dataDir);
+  writeFileSync(stateFile, "{ not json");
+  const deps = { dataDir, tr, log: () => {} };
+  await assert.rejects(
+    runJobWatchdog({
+      ...deps,
+      send: () => Promise.resolve(false),
+      now: () => NOW,
+    }),
+    /watchdog: message not sent/u,
+  );
+
+  const nextRun = NOW + HOUR;
   const message = await runJobWatchdog({
+    ...deps,
+    send: () => Promise.resolve(true),
+    now: () => nextRun,
+  });
+  assert.match(message ?? "", /Ночная обработка памяти/u);
+  assert.equal(readWatchdogState(stateFile)?.lastSentAt, nextRun);
+});
+
+test("после восстановления сторож ставит метку после успеха и молчит сутки", async () => {
+  const dataDir = dir();
+  await recordFact(jobFactsFile(dataDir), fact(), NOW);
+  const stateFile = watchdogStateFile(dataDir);
+  writeFileSync(stateFile, "{ not json");
+  const sent: string[] = [];
+  const deps = {
     dataDir,
     tr,
-    send: (text) => {
+    send: (text: string) => {
+      assert.equal(readWatchdogState(stateFile)?.lastSentAt, null);
       sent.push(text);
       return Promise.resolve(true);
     },
-    now: () => NOW,
     log: () => {},
+  };
+  const message = await runJobWatchdog({
+    ...deps,
+    now: () => NOW,
   });
   assert.match(message ?? "", /Ночная обработка памяти/u);
-  assert.equal(sent.length, 1);
-  assert.equal(readWatchdogState(watchdogStateFile(dataDir))?.lastSentAt, NOW);
+  assert.equal(readWatchdogState(stateFile)?.lastSentAt, NOW);
+
+  const nextRun = NOW + WATCHDOG_SEND_INTERVAL_MS - 1;
+  await recordFact(
+    jobFactsFile(dataDir),
+    fact({ startedAt: nextRun - 1000, finishedAt: nextRun }),
+    nextRun,
+  );
+  assert.equal(
+    await runJobWatchdog({
+      ...deps,
+      now: () => nextRun,
+    }),
+    null,
+  );
+  assert.deepEqual(sent, [message]);
 });
 
 test("битое состояние сторожа — явная ошибка, нет файла — null", () => {

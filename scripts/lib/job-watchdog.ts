@@ -24,7 +24,7 @@ export const WATCHDOG_SEND_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export class JobWatchdogError extends Error {}
 
 export interface WatchdogState {
-  readonly lastSentAt: number;
+  readonly lastSentAt: number | null;
 }
 
 export function watchdogStateFile(dataDir: string): string {
@@ -53,7 +53,8 @@ export function readWatchdogState(file: string): WatchdogState | null {
   if (
     typeof parsed !== "object" ||
     parsed === null ||
-    !Number.isSafeInteger((parsed as WatchdogState).lastSentAt)
+    ((parsed as WatchdogState).lastSentAt !== null &&
+      !Number.isSafeInteger((parsed as WatchdogState).lastSentAt))
   )
     throw new JobWatchdogError(`${file} is not a watchdog state`);
   return { lastSentAt: (parsed as WatchdogState).lastSentAt };
@@ -226,8 +227,7 @@ export async function runJobWatchdog(
     ((...args: unknown[]) => console.log(new Date().toISOString(), ...args));
   const stateFile = watchdogStateFile(deps.dataDir);
   // Ни таблица, ни собственное состояние не имеют права уронить страховку: нечитаемая
-  // таблица — это её повод сработать, а испорченный дроссель значит «не отправляли»
-  // (следующая удачная отправка перезапишет файл).
+  // таблица — это её повод сработать, а испорченный дроссель восстанавливаем без времени отправки.
   let facts: JobFact[] | null = null;
   try {
     facts = readFactsSync(jobFactsFile(deps.dataDir));
@@ -237,23 +237,19 @@ export async function runJobWatchdog(
     );
   }
   let state: WatchdogState | null = null;
-  let repaired = false;
   try {
     state = readWatchdogState(stateFile);
   } catch (error) {
-    // Файл есть, но не читается. Испорченный, но записываемый дроссель восстанавливаем
-    // меткой «сейчас» и всё равно шлём один раз — иначе страховка молчала бы вместе с
-    // файлом. Не записывается (каталог, права): молчим, иначе владелец получит второе
-    // сообщение за сутки (T30 №6).
+    // Сначала проверяем запись, восстановив файл без метки отправки. Если записать
+    // нельзя, молчим, чтобы не отправить второе сообщение за сутки (T30 №6).
     const reason = error instanceof Error ? error.message : String(error);
     try {
       writeFileAtomicSync(
         stateFile,
-        JSON.stringify({ lastSentAt: now }, null, 2),
+        JSON.stringify({ lastSentAt: null }, null, 2),
         { mode: 0o600 },
       );
-      repaired = true;
-      log(`watchdog: state repaired, sending once — ${reason}`);
+      log(`watchdog: state repaired — ${reason}`);
     } catch (writeError) {
       log(
         `watchdog: state unreadable and not writable, message suppressed — ${reason} ` +
@@ -265,8 +261,7 @@ export async function runJobWatchdog(
   const message = watchdogDecision({
     facts,
     now,
-    // Восстановленное состояние уже несёт метку «сейчас»: решает сам повод, а не дроссель.
-    lastSentAt: repaired ? null : (state?.lastSentAt ?? null),
+    lastSentAt: state?.lastSentAt ?? null,
     tr: deps.tr,
   });
   if (message === null) {
@@ -282,12 +277,9 @@ export async function runJobWatchdog(
     log("watchdog: message not sent — will retry on the next run");
     throw new Error(`watchdog: message not sent: ${message}`);
   }
-  if (!repaired)
-    writeFileAtomicSync(
-      stateFile,
-      JSON.stringify({ lastSentAt: now }, null, 2),
-      { mode: 0o600 },
-    );
+  writeFileAtomicSync(stateFile, JSON.stringify({ lastSentAt: now }, null, 2), {
+    mode: 0o600,
+  });
   log(`watchdog: sent "${message}"`);
   return message;
 }
