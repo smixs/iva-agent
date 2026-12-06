@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -113,11 +113,18 @@ void test(
       join(tmpdir(), "iva-restart-mid-compaction-"),
     );
     const provider = await startLoggingProvider(join(sandbox, "app/data/restart-hang-barrier"));
+    const eveLog = join(sandbox, "eve.log");
+    const commandLog = join(sandbox, "commands.log");
+    const noteEve = (line: string) =>
+      appendFileSync(eveLog, `${new Date().toISOString()} ${line}\n`);
+    const noteCommand = (line: string) =>
+      appendFileSync(commandLog, `${new Date().toISOString()} ${line}\n`);
     let eve: EveProcess | null = null;
     t.after(async () => {
       await stopEve(eve);
       await provider.close();
-      await rm(sandbox, { recursive: true, force: true });
+      if (t.passed) await rm(sandbox, { recursive: true, force: true });
+      else console.log(`failure sandbox kept at ${sandbox}`);
     });
 
     const app = await prepareApp(sandbox);
@@ -145,12 +152,12 @@ void test(
     await writeFile(join(app, ".env"), `ASSISTANT_BEARER=${bearer}\n`, {
       mode: 0o600,
     });
-    await runNode([join(app, "scripts/init-vault.mjs")], app, env, () => {});
+    await runNode([join(app, "scripts/init-vault.mjs")], app, env, noteCommand);
     await runNode(
       [join(app, "node_modules/eve/bin/eve.js"), "build"],
       app,
       env,
-      () => {},
+      noteCommand,
     );
     const replyFile = join(app, "data/restart-hang-replies.jsonl");
     const replies = async (count: number, what: string) => {
@@ -165,7 +172,8 @@ void test(
       }
     };
 
-    eve = startEve(app, env, port, () => {});
+    noteEve(`--- first eve start port ${port} ---`);
+    eve = startEve(app, env, port, noteEve);
     await waitForHealth(port, eve);
     // Барьер держит только ответ провайдера пересказу. Обработчики событий его
     // игнорируют: под новой схемой сам пересказ — фоновая работа между ходами.
@@ -197,9 +205,10 @@ void test(
       [join(app, "scripts/recover-interrupted-turns.ts")],
       app,
       env,
-      () => {},
+      noteCommand,
     );
-    eve = startEve(app, env, port, () => {});
+    noteEve(`--- second eve start port ${port} ---`);
+    eve = startEve(app, env, port, noteEve);
     await waitForHealth(port, eve);
 
     const second = await post(port, bearer, "/restart-hang/send", {

@@ -10,6 +10,7 @@ import {
   resolveLocalWorkflowWorldDataDirectory,
 } from "#internal/workflow/local-world-data-directory.js";
 import { applyLocalWorkflowWorldDeliveryTimeoutDefaults } from "#internal/workflow/local-world-delivery-timeouts.js";
+import { retireInterruptedLocalWorkflowSteps } from "#internal/workflow/retire-interrupted-steps.js";
 import {
   decodeDevelopmentWorldValue,
   encodeDevelopmentWorldValue,
@@ -107,6 +108,7 @@ class LocalParentDevelopmentWorkflowWorld implements ParentDevelopmentWorkflowWo
     }
     await this.#world.start?.();
     this.#started = true;
+    await retireInterruptedLocalWorkflowSteps(this.#world);
     await reenqueueActiveDevelopmentRuns({
       enqueue: this.#queue.bind(this),
       prefix: deriveEveWorkflowQueuePrefix(this.#agentName),

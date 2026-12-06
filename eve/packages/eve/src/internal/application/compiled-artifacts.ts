@@ -358,14 +358,19 @@ function resolveWorkflowWorldWiring(packageName: string): WorkflowWorldWiring {
     const moduleImportSpecifier = resolvePackageCompiledFilePath(
       `src/compiled/${packageName}/index.js`,
     );
+    const retireInterruptedStepsImportSpecifier = stringifyEsmImportSpecifier(
+      resolvePackageSourceFilePath("src/internal/workflow/retire-interrupted-steps.ts"),
+    );
     const importLines = `
 import { applyLocalWorkflowWorldDeliveryTimeoutDefaults } from ${deliveryTimeoutsImportSpecifier};
-import { resolveLocalWorkflowWorldDataDirectory } from ${dataDirectoryImportSpecifier};`.trimStart();
+import { resolveLocalWorkflowWorldDataDirectory } from ${dataDirectoryImportSpecifier};
+import { retireInterruptedLocalWorkflowSteps } from ${retireInterruptedStepsImportSpecifier};`.trimStart();
     const createWorldSource = `
 applyLocalWorkflowWorldDeliveryTimeoutDefaults();
 const workflowWorld = await workflowWorldModule.createWorld({
   dataDir: resolveLocalWorkflowWorldDataDirectory(process.cwd()),
-});`.trimStart();
+});
+await retireInterruptedLocalWorkflowSteps(workflowWorld);`.trimStart();
     return {
       moduleImportSpecifier,
       extraImportLines: importLines.split("\n"),
