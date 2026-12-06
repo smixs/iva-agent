@@ -26,6 +26,7 @@ import {
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 import { envFor, killEve, post } from "./fixtures/restart-app.ts";
+import type * as RunStatus from "../agent/lib/run-status.ts";
 
 const SUMMARY_PROMPT = "CONTEXT CHECKPOINT COMPACTION";
 const SUMMARY_ANSWER = "RESTARTED_SUMMARY";
@@ -218,7 +219,11 @@ async function runScenario(
     TELEGRAM_WEBHOOK_SECRET_TOKEN: env.TELEGRAM_WEBHOOK_SECRET_TOKEN,
     TELEGRAM_ALLOWED_USER_IDS: "42",
   });
-  const status = await import("../agent/lib/run-status.ts");
+  // run-status читает ASSISTANT_DATA_DIR при импорте: свой экземпляр модуля на
+  // каждую песочницу, иначе второй сценарий файла смотрит в каталог первого.
+  const status = (await import(
+    `../agent/lib/run-status.ts?sandbox=${encodeURIComponent(sandbox)}`
+  )) as typeof RunStatus;
   await writeFile(join(app, ".env"), `ASSISTANT_BEARER=${bearer}\n`, {
     mode: 0o600,
   });
