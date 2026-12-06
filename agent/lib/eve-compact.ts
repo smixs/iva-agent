@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion -- conversion keeps the injectable fetch boundary source-compatible. */
 // Просьба к eve пометить сессию к свёртке — штатный роут eve-канала
 // POST /eve/v1/session/:sessionId/compact под общим токеном внутренних клиентов Ивы
-// (agent/lib/eve-auth.ts). Пометку поглощает свёртка перед следующим шагом модели;
+// (agent/lib/eve-auth.ts). Пометку поглощает фоновая свёртка;
 // канал чат под неё не занимает и историю не трогает.
 import { localChannelUrl } from "./telegram-cancel-route.ts";
 
@@ -19,7 +19,7 @@ type FetchResponse = { status: number };
 type FetchImpl = (url: string, init: RequestInit) => Promise<FetchResponse>;
 
 /**
- * true — eve приняла просьбу (202): сессия помечена, свёртка пойдёт перед следующим шагом.
+ * true — eve приняла просьбу (202): сессия помечена, свёртка готовится в фоне.
  * false — eve отказала: сессии уже нет (200 no_active_session) или запрос отвергнут (4xx).
  * Исключение — исход неизвестен: ответа нет (таймаут, обрыв) или eve ответила сбоем
  * диспетчера (5xx), после которого просьба могла остаться в её очереди.

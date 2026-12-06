@@ -108,7 +108,7 @@ const harnessFor = (
 const run = async <T>(fn: () => Promise<T>) =>
   contextStorage.run(new ContextContainer(), fn);
 
-test("compactOnly ставит пометку и запускает фоновый проход: история не усечена и чата нет", async () => {
+test("compactOnly ставит пометку без вызова модели: история не усечена и чата нет", async () => {
   const events: string[] = [];
   const used = model();
   const harness = harnessFor(used, events, true);
@@ -118,7 +118,8 @@ test("compactOnly ставит пометку и запускает фоновы
   assert.equal(used.doStreamCalls.length, 0, "у /compact нет ответа модели");
   assert.deepEqual(result.session.history, HISTORY);
   assert.equal(result.session.compaction.manualRequested, true);
-  assert.ok(events.includes("compaction.requested"));
+  assert.equal(used.doGenerateCalls.length, 0, "сама пометка не зовёт модель");
+  assert.ok(!events.includes("compaction.requested"), "проход начнёт следующий обычный ход");
   assert.ok(events.includes("session.waiting"));
   assert.ok(!events.includes("compaction.completed"), "применение ждёт следующий ход");
 });
@@ -133,12 +134,15 @@ test("готовый пересказ применяется в начале с�
   );
   await flushMicrotasks();
   const harness = harnessFor(used, events);
-  const result = await run(() => harness(marked.session, { message: "hi" }));
+  const started = await run(() => harness(marked.session, { message: "hi" }));
+  assert.equal(used.doStreamCalls.length, 1, "первый ответ не ждёт пересказ");
+  await flushMicrotasks();
+  const result = await run(() => harness(started.session, { message: "next" }));
   const summaryCalls = used.doGenerateCalls.filter((call) =>
     JSON.stringify(call.prompt).includes("CHECKPOINT"),
   );
   assert.equal(summaryCalls.length, 1, "один вызов пересказа");
-  assert.equal(used.doStreamCalls.length, 1, "ответ шага");
+  assert.equal(used.doStreamCalls.length, 2, "ответы обоих шагов");
   assert.ok(events.includes("compaction.requested"));
   assert.ok(events.includes("compaction.completed"));
   const history = result.session.history as Array<{ content: unknown }>;
@@ -158,7 +162,9 @@ test("две пометки подряд — один фоновый прохо�
   const markedTwice = await run(() => mark(markedOnce.session, undefined));
   await flushMicrotasks();
   const harness = harnessFor(used, events);
-  const result = await run(() => harness(markedTwice.session, { message: "hi" }));
+  const started = await run(() => harness(markedTwice.session, { message: "hi" }));
+  await flushMicrotasks();
+  const result = await run(() => harness(started.session, { message: "next" }));
   assert.equal(
     used.doGenerateCalls.filter((call) =>
       JSON.stringify(call.prompt).includes("CHECKPOINT"),

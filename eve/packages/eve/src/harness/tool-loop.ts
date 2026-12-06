@@ -597,30 +597,13 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
     }
 
     if (config.compactOnly === true) {
-      // A manual request starts the detached pass while the session is idle;
-      // the durable mark survives a restart until the prepared pass is applied.
+      // A manual compaction request marks the session. The next ordinary step
+      // starts the detached pass without waiting for it, so /compact never
+      // needs the chat or a model resolution for itself.
       session = {
         ...session,
         compaction: { ...session.compaction, manualRequested: true },
       };
-      try {
-        const resolved = await resolveActiveRuntimeModel({ config, ctx: store, session });
-        await scheduleSessionCompaction({
-          auth: store?.get(AuthKey) ?? null,
-          emit,
-          emissionState,
-          historyProjector: config.historyProjector,
-          messages: resolved.session.history,
-          model: resolved.model,
-          promptMessages: resolved.session.history,
-          resolveModel: config.resolveModel,
-          runtimeIdentity: config.runtimeIdentity,
-          session: resolved.session,
-        });
-        session = resolved.session;
-      } catch {
-        // The next ordinary step resolves the same model and starts the pass.
-      }
       await emit?.(createSessionWaitingEvent());
       return { next: null, session };
     }

@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import type { LanguageModel, ModelMessage } from "ai";
 
 import type { SessionAuthContext } from "#channel/types.js";
+import { resolveProviderHeaders } from "#internal/gateway.js";
+import { createLogger } from "#internal/logging.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import {
   compactMessages,
@@ -36,6 +38,7 @@ type BackgroundCompactionEntry = BackgroundCompactionOutcome & {
 
 const backgroundCompactions = new Map<string, BackgroundCompactionEntry>();
 const MAX_BACKGROUND_COMPACTIONS = 200;
+const log = createLogger("compaction");
 
 function stableSerialize(value: unknown): string {
   if (value === undefined) return "undefined";
@@ -73,17 +76,6 @@ function rememberEntry(entry: BackgroundCompactionEntry): void {
   backgroundCompactions.set(entry.sessionId, entry);
 }
 
-export function getBackgroundCompaction(
-  sessionId: string,
-): BackgroundCompactionOutcome | undefined {
-  const entry = backgroundCompactions.get(sessionId);
-  return entry?.status === "ready" ? entry : undefined;
-}
-
-export function hasPendingBackgroundCompaction(sessionId: string): boolean {
-  return backgroundCompactions.get(sessionId)?.status === "pending";
-}
-
 export function takeBackgroundCompaction(
   sessionId: string,
 ): BackgroundCompactionOutcome | undefined {
@@ -97,8 +89,22 @@ export function dropBackgroundCompaction(sessionId: string): void {
   backgroundCompactions.delete(sessionId);
 }
 
-export function resetBackgroundCompactionsForTests(): void {
-  backgroundCompactions.clear();
+function gatewayAttributionHeaders(
+  model: LanguageModel,
+  runtimeIdentity: ToolLoopHarnessConfig["runtimeIdentity"],
+): Record<string, string> | undefined {
+  const providerHeaders = resolveProviderHeaders(model);
+  if (providerHeaders === undefined) return undefined;
+
+  const title = runtimeIdentity?.agentName ?? runtimeIdentity?.agentId;
+  const deploymentHost =
+    process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+  const referer = deploymentHost ? `https://${deploymentHost}` : undefined;
+
+  const headers: Record<string, string> = { ...providerHeaders };
+  if (title) headers["x-title"] = title;
+  if (referer) headers["http-referer"] = referer;
+  return headers;
 }
 
 /**
@@ -164,7 +170,7 @@ export function startBackgroundCompaction(input: {
         input.session.compaction,
         providerOptions,
         undefined,
-        undefined,
+        gatewayAttributionHeaders(compaction.model, input.runtimeIdentity),
         undefined,
       );
       entry.compactedMessages =
@@ -181,6 +187,10 @@ export function startBackgroundCompaction(input: {
     } catch (error) {
       entry.error = error;
       entry.status = "failed";
+      log.error("Background compaction failed; the next step may retry it.", {
+        error,
+        sessionId: input.session.sessionId,
+      });
     }
   })();
 

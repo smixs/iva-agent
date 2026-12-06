@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
+import { existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -28,7 +29,7 @@ const SUMMARY_ANSWER = "RESTARTED_SUMMARY";
 
 // Провайдер как в матрице, но без барьеров: отвечает на всё и ведёт журнал запросов,
 // чтобы тест видел, пришёл ли запрос пересказа после перезапуска.
-async function startLoggingProvider(): Promise<{
+async function startLoggingProvider(holdFile?: string): Promise<{
   baseUrl: string;
   requests: string[];
   close(): Promise<void>;
@@ -40,22 +41,46 @@ async function startLoggingProvider(): Promise<{
     request.setEncoding("utf8");
     request.on("data", (chunk) => (body += String(chunk)));
     request.on("end", () => {
-      requests.push(body);
-      const summary = body.includes(SUMMARY_PROMPT);
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      const text = summary ? SUMMARY_ANSWER : "RECOVERED";
-      response.end(
-        `data: ${JSON.stringify({
-          id: "chatcmpl-restart",
-          object: "chat.completion.chunk",
-          created: 1,
-          model: "iva-restart",
-          choices: [{ index: 0, delta: { content: text }, finish_reason: null }],
-        })}\n\ndata: ${JSON.stringify({
-          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-        })}\n\ndata: [DONE]\n\n`,
-      );
+      void (async () => {
+        requests.push(body);
+        const summary = body.includes(SUMMARY_PROMPT);
+        while (summary && holdFile !== undefined && existsSync(holdFile)) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        if (summary) {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              id: "chatcmpl-restart",
+              object: "chat.completion",
+              created: 1,
+              model: "iva-restart",
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: SUMMARY_ANSWER },
+                  finish_reason: "stop",
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            }),
+          );
+          return;
+        }
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(
+          `data: ${JSON.stringify({
+            id: "chatcmpl-restart",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "iva-restart",
+            choices: [{ index: 0, delta: { content: "RECOVERED" }, finish_reason: null }],
+          })}\n\ndata: ${JSON.stringify({
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      })();
     });
   });
   server.on("connection", (socket) => {
@@ -79,7 +104,7 @@ async function startLoggingProvider(): Promise<{
 }
 
 void test(
-  "a compaction pass killed mid-flight frees the chat and the queued message drains",
+  "a compaction pass killed mid-flight frees the chat and the next message is not blocked",
   {
     timeout: 180_000,
   },
@@ -87,7 +112,7 @@ void test(
     const sandbox = await mkdtemp(
       join(tmpdir(), "iva-restart-mid-compaction-"),
     );
-    const provider = await startLoggingProvider();
+    const provider = await startLoggingProvider(join(sandbox, "app/data/restart-hang-barrier"));
     let eve: EveProcess | null = null;
     t.after(async () => {
       await stopEve(eve);
@@ -107,6 +132,7 @@ void test(
       // Матричные барьеры не выставлены: чекпоинты только пишут журнал, а запись
       // статуса чата в канале включается тем же флагом.
       COMPACT_STEP1_MATRIX: "1",
+      OLLAMA_CONTEXT_WINDOW: "10000",
     };
     Object.assign(process.env, {
       ASSISTANT_DATA_DIR: env.ASSISTANT_DATA_DIR,
@@ -116,8 +142,6 @@ void test(
       TELEGRAM_ALLOWED_USER_IDS: "42",
     });
     const status = await import("../agent/lib/run-status.ts");
-    const queue = await import("./poller/queue.ts");
-    const routing = await import("./poller/routing.ts");
     await writeFile(join(app, ".env"), `ASSISTANT_BEARER=${bearer}\n`, {
       mode: 0o600,
     });
@@ -143,66 +167,30 @@ void test(
 
     eve = startEve(app, env, port, () => {});
     await waitForHealth(port, eve);
-    // На парковке канал ставит сессии пометку свёртки штатным роутом — без захвата чата;
-    // саму свёртку сделает следующий шаг (scripts/fixtures/restart-hang-channel.ts).
-    await writeFile(join(app, "data/compact-on-waiting"), "");
+    // Барьер держит только ответ провайдера пересказу. Обработчики событий его
+    // игнорируют: под новой схемой сам пересказ — фоновая работа между ходами.
+    await writeFile(join(app, "data/restart-hang-barrier"), "hold-provider");
     const started = await post(port, bearer, "/restart-hang/send", {
       address: "1::",
-      message: "remember the word aubergine",
+      message: `remember the word aubergine ${"detail ".repeat(12_000)}`,
     });
     assert.equal(started.status, 200);
     await replies(1, "the first turn did not complete");
 
-    // Пометка принята и чат свободен — занятия записью running под свёртку больше нет.
-    const compactFile = join(app, "data/restart-hang-compact.jsonl");
+    // Первый ход уже выше порога: eve завершает его и сразу отправляет
+    // пересказ в фоновый вызов. Барьер держит только ответ провайдера.
+    const summaryCount = () =>
+      provider.requests.filter((body) => body.includes(SUMMARY_PROMPT)).length;
     {
       const deadline = Date.now() + 30_000;
-      for (;;) {
-        const content = await readFile(compactFile, "utf8").catch(() => "");
-        if (content.trim().length > 0) break;
-        if (Date.now() >= deadline)
-          assert.fail("the parked session did not take the /compact mark");
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      while (summaryCount() < 1 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
     }
-    const asked = JSON.parse(
-      (await readFile(compactFile, "utf8")).trim().split("\n")[0] ?? "{}",
-    ) as { outcome?: string };
-    assert.equal(asked.outcome, "true", "eve приняла пометку свёртки");
-    await queue.enqueueTelegramQueueUpdate("1:", {
-      update_id: 2,
-      message: {
-        message_id: 2,
-        date: 1,
-        chat: { id: 1, type: "private" },
-        from: { id: 42, is_bot: false, first_name: "Owner" },
-        text: "answer after restart",
-      },
-    });
+    assert.equal(summaryCount(), 1, "пересказ ушёл в фоновый вызов провайдера");
 
-    // Следующее сообщение поднимает проход свёртки по пометке: emit
-    // compaction.requested ждёт обработчик, а барьер внутри него подвешивает
-    // проход посередине — запись running, тело прохода ещё не закончено.
-    await writeFile(join(app, "data/restart-hang-barrier"), "before-summary");
-    const second = await post(port, bearer, "/restart-hang/send", {
-      address: "1::",
-      message: "compact the word now",
-    });
-    assert.equal(second.status, 200);
-    {
-      const blockedFile = join(app, "data/restart-hang-blocked");
-      const deadline = Date.now() + 30_000;
-      for (;;) {
-        const blocked = await readFile(blockedFile, "utf8").catch(() => "");
-        if (blocked.trim() === "before-summary") break;
-        if (Date.now() >= deadline)
-          assert.fail("the marked step did not reach compaction.requested");
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
-
-    // Обрыв посередине прохода: восстановление видит running, убирает мёртвый
-    // workflow-стор и помечает ход прерванным — застрявшей свёртки не остаётся.
+    // Процесс умирает именно посередине фонового вызова. Активного
+    // пользовательского хода при этом нет — новая схема не держит чат ради свёртки.
     await killEve(eve);
     await rm(join(app, "data/restart-hang-barrier"), { force: true });
     await runNode(
@@ -214,58 +202,49 @@ void test(
     eve = startEve(app, env, port, () => {});
     await waitForHealth(port, eve);
 
-    // Прерванный проход — честное прерывание хода с вопросом человека: жнец
-    // просит повторить, молча проигранных записей не остаётся.
-    const notices: string[] = [];
-    assert.equal(
-      await queue.reapStaleRuns({
-        sendImpl: (_key, text) => {
-          notices.push(text);
-          return Promise.resolve();
-        },
-        logImpl: () => {},
-      }),
-      1,
-    );
-    assert.equal(notices.length, 1);
+    assert.equal(status.getChatStatus("1:")?.status, "idle", "фоновая свёртка не оставляет активный пользовательский ход");
 
-    const remaining = await routing.drainReadyQueueHeads({
-      deliverImpl: async (update) => {
-        const response = await post(port, bearer, "/restart-hang/send", {
-          address: "1::",
-          message: update.message?.text,
-        });
-        return response.ok;
-      },
-      settleUntil: new Map(),
-      inFlight: new Map(),
-      pins: new Map(),
+    const second = await post(port, bearer, "/restart-hang/send", {
+      address: "1::",
+      message: "answer after restart",
     });
-    assert.equal(remaining, 0);
-    await replies(2, "the queued message did not complete after restart");
+    assert.equal(second.status, 200);
+    await replies(2, "the post-restart message did not complete");
 
-    // Проход начался по пометке и был убит до вызова пересказа: журнал ровно из
-    // одной точки, вызова модели-пересказчика не было.
-    const compactions = (
-      await readFile(join(app, "data/restart-hang-compactions.jsonl"), "utf8")
-    )
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => (JSON.parse(line) as { point: string }).point);
-    assert.deepEqual(
-      compactions,
-      ["requested"],
-      "проход начался по пометке и убит до вызова пересказа",
-    );
-    const summaries = provider.requests.filter((body) =>
-      body.includes(SUMMARY_PROMPT),
-    ).length;
-    assert.equal(summaries, 0, "вызов пересказа убит барьером — провайдер его не видел");
-    // replies(2) ждёт message.completed, который eve эмитит внутри emitStreamContent
-    // до финализации шага и emitTurnEpilogue (turn.completed → setChatStatus("idle")).
-    // Между этими событиями есть окно ~6–10 мс на обеих ветках Node (24 и 26), поэтому
-    // освобождение чата ждём явно, а не читаем синхронно сразу за replies(2).
+    // Перезапуск потерял in-memory снимок, а порог истории всё ещё превышен:
+    // следующий ход повторяет фоновый вызов. Когда он готов, ещё один ход
+    // применяет пересказ и пишет compaction.completed.
+    {
+      const deadline = Date.now() + 30_000;
+      while (summaryCount() < 2 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    assert.equal(summaryCount(), 2, "после перезапуска свёртка повторилась");
+    const third = await post(port, bearer, "/restart-hang/send", {
+      address: "1::",
+      message: "apply the finished compaction",
+    });
+    assert.equal(third.status, 200);
+    await replies(3, "the compaction application turn did not complete");
+    const compactionLog = join(app, "data/restart-hang-compactions.jsonl");
+    {
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const points = (await readFile(compactionLog, "utf8").catch(() => ""))
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => (JSON.parse(line) as { point: string }).point);
+        if (points.includes("completed")) break;
+        if (Date.now() >= deadline)
+          assert.fail("the retried compaction was not applied");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+
+    // Освобождение чата ждём явно: message.completed и turn.completed разнесены
+    // финализацией шага на несколько миллисекунд.
     {
       const deadline = Date.now() + 30_000;
       while (
