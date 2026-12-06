@@ -18,11 +18,7 @@ import {
 } from "./lib/eve-app.ts";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-import {
-  envFor,
-  killEve,
-  post,
-} from "./fixtures/restart-app.ts";
+import { envFor, killEve, post } from "./fixtures/restart-app.ts";
 
 const SUMMARY_PROMPT = "CONTEXT CHECKPOINT COMPACTION";
 const SUMMARY_ANSWER = "RESTARTED_SUMMARY";
@@ -62,7 +58,11 @@ async function startLoggingProvider(holdFile?: string): Promise<{
                   finish_reason: "stop",
                 },
               ],
-              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+              },
             }),
           );
           return;
@@ -74,10 +74,20 @@ async function startLoggingProvider(holdFile?: string): Promise<{
             object: "chat.completion.chunk",
             created: 1,
             model: "iva-restart",
-            choices: [{ index: 0, delta: { content: "RECOVERED" }, finish_reason: null }],
+            choices: [
+              {
+                index: 0,
+                delta: { content: "RECOVERED" },
+                finish_reason: null,
+              },
+            ],
           })}\n\ndata: ${JSON.stringify({
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            usage: {
+              prompt_tokens: 10,
+              completion_tokens: 5,
+              total_tokens: 15,
+            },
           })}\n\ndata: [DONE]\n\n`,
         );
       })();
@@ -112,7 +122,9 @@ void test(
     const sandbox = await mkdtemp(
       join(tmpdir(), "iva-restart-mid-compaction-"),
     );
-    const provider = await startLoggingProvider(join(sandbox, "app/data/restart-hang-barrier"));
+    const provider = await startLoggingProvider(
+      join(sandbox, "app/data/restart-hang-barrier"),
+    );
     const eveLog = join(sandbox, "eve.log");
     const commandLog = join(sandbox, "commands.log");
     const noteEve = (line: string) =>
@@ -120,10 +132,11 @@ void test(
     const noteCommand = (line: string) =>
       appendFileSync(commandLog, `${new Date().toISOString()} ${line}\n`);
     let eve: EveProcess | null = null;
+    let completed = false;
     t.after(async () => {
       await stopEve(eve);
       await provider.close();
-      if (t.passed) await rm(sandbox, { recursive: true, force: true });
+      if (completed) await rm(sandbox, { recursive: true, force: true });
       else console.log(`failure sandbox kept at ${sandbox}`);
     });
 
@@ -249,5 +262,6 @@ void test(
       ((await reset.json()) as { status?: unknown }).status,
       "reset",
     );
+    completed = true;
   },
 );
