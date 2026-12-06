@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,11 +18,7 @@ import {
 } from "./lib/eve-app.ts";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-import {
-  envFor,
-  killEve,
-  post,
-} from "./fixtures/restart-app.ts";
+import { envFor, killEve, post } from "./fixtures/restart-app.ts";
 
 const SUMMARY_PROMPT = "CONTEXT CHECKPOINT COMPACTION";
 const SUMMARY_ANSWER = "RESTARTED_SUMMARY";
@@ -62,7 +58,11 @@ async function startLoggingProvider(holdFile?: string): Promise<{
                   finish_reason: "stop",
                 },
               ],
-              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+              },
             }),
           );
           return;
@@ -74,10 +74,20 @@ async function startLoggingProvider(holdFile?: string): Promise<{
             object: "chat.completion.chunk",
             created: 1,
             model: "iva-restart",
-            choices: [{ index: 0, delta: { content: "RECOVERED" }, finish_reason: null }],
+            choices: [
+              {
+                index: 0,
+                delta: { content: "RECOVERED" },
+                finish_reason: null,
+              },
+            ],
           })}\n\ndata: ${JSON.stringify({
             choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            usage: {
+              prompt_tokens: 10,
+              completion_tokens: 5,
+              total_tokens: 15,
+            },
           })}\n\ndata: [DONE]\n\n`,
         );
       })();
@@ -112,12 +122,22 @@ void test(
     const sandbox = await mkdtemp(
       join(tmpdir(), "iva-restart-mid-compaction-"),
     );
-    const provider = await startLoggingProvider(join(sandbox, "app/data/restart-hang-barrier"));
+    const provider = await startLoggingProvider(
+      join(sandbox, "app/data/restart-hang-barrier"),
+    );
+    const eveLog = join(sandbox, "eve.log");
+    const commandLog = join(sandbox, "commands.log");
+    const noteEve = (line: string) =>
+      appendFileSync(eveLog, `${new Date().toISOString()} ${line}\n`);
+    const noteCommand = (line: string) =>
+      appendFileSync(commandLog, `${new Date().toISOString()} ${line}\n`);
     let eve: EveProcess | null = null;
+    let completed = false;
     t.after(async () => {
       await stopEve(eve);
       await provider.close();
-      await rm(sandbox, { recursive: true, force: true });
+      if (completed) await rm(sandbox, { recursive: true, force: true });
+      else console.log(`failure sandbox kept at ${sandbox}`);
     });
 
     const app = await prepareApp(sandbox);
@@ -145,12 +165,12 @@ void test(
     await writeFile(join(app, ".env"), `ASSISTANT_BEARER=${bearer}\n`, {
       mode: 0o600,
     });
-    await runNode([join(app, "scripts/init-vault.mjs")], app, env, () => {});
+    await runNode([join(app, "scripts/init-vault.mjs")], app, env, noteCommand);
     await runNode(
       [join(app, "node_modules/eve/bin/eve.js"), "build"],
       app,
       env,
-      () => {},
+      noteCommand,
     );
     const replyFile = join(app, "data/restart-hang-replies.jsonl");
     const replies = async (count: number, what: string) => {
@@ -165,7 +185,8 @@ void test(
       }
     };
 
-    eve = startEve(app, env, port, () => {});
+    noteEve(`--- first eve start port ${port} ---`);
+    eve = startEve(app, env, port, noteEve);
     await waitForHealth(port, eve);
     // Барьер держит только ответ провайдера пересказу. Обработчики событий его
     // игнорируют: под новой схемой сам пересказ — фоновая работа между ходами.
@@ -197,9 +218,10 @@ void test(
       [join(app, "scripts/recover-interrupted-turns.ts")],
       app,
       env,
-      () => {},
+      noteCommand,
     );
-    eve = startEve(app, env, port, () => {});
+    noteEve(`--- second eve start port ${port} ---`);
+    eve = startEve(app, env, port, noteEve);
     await waitForHealth(port, eve);
 
     const second = await post(port, bearer, "/restart-hang/send", {
@@ -240,5 +262,6 @@ void test(
       ((await reset.json()) as { status?: unknown }).status,
       "reset",
     );
+    completed = true;
   },
 );
