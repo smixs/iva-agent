@@ -619,8 +619,8 @@ export interface CompactionRequestedStreamEvent {
 }
 
 /**
- * Stream event emitted after one compaction checkpoint message has been
- * appended to the durable session history.
+ * Stream event emitted when one detached compaction pass has prepared its
+ * checkpoint. A later step can apply that checkpoint to durable history.
  */
 export interface CompactionCompletedStreamEvent {
   data: {
@@ -1629,7 +1629,7 @@ export function createCompactionRequestedEvent(input: {
 }
 
 /**
- * Creates the `compaction.completed` event for one appended checkpoint.
+ * Creates the `compaction.completed` event for one prepared checkpoint.
  */
 export function createCompactionCompletedEvent(input: {
   readonly modelId: string;

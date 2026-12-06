@@ -1962,10 +1962,16 @@ async function runAcpTurn(params: {
   const hasLogicalSession =
     normalizedSessionId.length > 0 &&
     callOptions.responseFormat?.type !== "json";
-  let isCompactionCheckpoint: boolean;
-  let isDurable: boolean;
+  const extracted = extractPromptParts(callOptions.prompt);
+  const isCompactionCheckpoint =
+    hasLogicalSession && isEveCompactionCheckpoint(extracted);
+  const isDurable = hasLogicalSession && !isCompactionCheckpoint;
 
-  const releaseLock = hasLogicalSession
+  // Only durable turns share one ACP session and therefore need serialization.
+  // A checkpoint compaction always creates its own ephemeral ACP session; putting
+  // it behind the durable turn would reintroduce the user-visible wait this
+  // queue exists to avoid.
+  const releaseLock = isDurable
     ? await acquireSessionTurnLock(normalizedSessionId, signal)
     : undefined;
 
@@ -1991,10 +1997,6 @@ async function runAcpTurn(params: {
       resolvedBinary.extraPathEntries,
     );
     const cwd = ensureDirectory(modelOptions.cwd ?? process.cwd());
-    const extracted = extractPromptParts(callOptions.prompt);
-    isCompactionCheckpoint =
-      hasLogicalSession && isEveCompactionCheckpoint(extracted);
-    isDurable = hasLogicalSession && !isCompactionCheckpoint;
     const mcpServers = await resolveMcpServers(modelOptions.mcpServers);
 
     if (signal.aborted) throw abortReasonOf(signal);
@@ -2120,18 +2122,27 @@ async function runAcpTurn(params: {
         extracted.conversationEntries,
         pendingCompaction.summary,
       );
+    const pendingCompactionCheckpointIndex =
+      pendingCompaction === undefined
+        ? -1
+        : compactionCheckpointIndex(
+            extracted.conversationEntries,
+            pendingCompaction.summary,
+          );
     const rotateForAppliedCompaction =
       pendingCompaction !== undefined &&
-      compactionCheckpointIndex(
-        extracted.conversationEntries,
-        pendingCompaction.summary,
-      ) >= 0 &&
+      pendingCompactionCheckpointIndex >= 0 &&
       (!isRepeatedAppliedCompaction || !repeatedCompactionInputRemains);
     if (
       pendingCompactionKey !== undefined &&
       pendingCompaction !== undefined &&
-      !rotateForAppliedCompaction
+      !rotateForAppliedCompaction &&
+      pendingCompactionCheckpointIndex >= 0
     ) {
+      // A checkpoint visible in the prompt but rejected for rotation is spent.
+      // When the checkpoint is absent, this is an intervening old-history turn
+      // racing the background pass: keep the prepared summary so the next turn,
+      // where Eve applies that checkpoint, can still rotate the ACP session.
       pendingCompactionCheckpoints.delete(pendingCompactionKey);
     }
     const savedSession =

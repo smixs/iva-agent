@@ -467,6 +467,22 @@ async function collectStream(
   return parts;
 }
 
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForLogEvents(
+  harness: TestHarness,
+  event: string,
+  count: number,
+): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (harness.readLogs().filter((entry) => entry.event === event).length < count) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${count} ${event} events`);
+    await sleep(20);
+  }
+}
+
 function eveCompactionPrompt(): LanguageModelV4Prompt {
   return [
     {
@@ -1120,6 +1136,162 @@ test("compaction doGenerate does not resume the live session; an Eve-applied che
       "acp-sess-3",
       "later ordinary steps resume the rotated checkpoint session",
     );
+  } finally {
+    harness.cleanup();
+  }
+});
+
+
+test("an ephemeral compaction prompt overlaps an in-flight durable ACP turn", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["Slow ordinary reply"],
+    promptDelayMs: 2_000,
+  });
+
+  try {
+    const model = makeAntigravityAcpModel("gemini-2.5-pro", {
+      sessionId: "eve-compaction-concurrency",
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+    });
+
+    const ordinary = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        { role: "user", content: [{ type: "text", text: "Answer slowly" }] },
+      ],
+    });
+    const ordinaryParts = collectStream(ordinary.stream);
+    await waitForLogEvents(harness, "prompt_start", 1);
+
+    harness.updateConfig({
+      promptDelayMs: 0,
+      textChunks: ["Checkpoint summary: concurrent compaction."],
+    });
+    await model.doGenerate({ prompt: eveCompactionPrompt() });
+    assert.equal(
+      harness.readState().maxActivePrompts,
+      2,
+      "the ephemeral checkpoint call must not queue behind the durable user turn",
+    );
+    await ordinaryParts;
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("an old-history turn during compaction keeps the pending checkpoint until Eve applies it", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["Normal reply"],
+  });
+
+  try {
+    const store = new AcpSessionStore(
+      join(harness.dataDir, ACP_SESSIONS_FILENAME),
+    );
+    const eveSessionId = "eve-compaction-race-keeps-pending";
+    const model = makeAntigravityAcpModel("gemini-2.5-pro", {
+      sessionId: eveSessionId,
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+    });
+
+    const first = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        { role: "user", content: [{ type: "text", text: "Hello" }] },
+      ],
+    });
+    await collectStream(first.stream);
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-1");
+
+    harness.updateConfig({
+      textChunks: ["Checkpoint summary: survive the intervening turn."],
+    });
+    const conversation: ModelMessage[] = [
+      { role: "user", content: `OLD_QUESTION ${"x".repeat(30_000)}` },
+      { role: "assistant", content: `OLD_ANSWER ${"y".repeat(30_000)}` },
+      { role: "user", content: `Remember cobalt-417. ${"tail ".repeat(500)}` },
+      { role: "assistant", content: "Cobalt-417 saved." },
+      { role: "user", content: "Repeat the fact?" },
+    ];
+    const compacted = await compactMessages(conversation, model, {
+      threshold: 10_000,
+      recentWindowTokens: 8_000,
+      summaryMaxOutputTokens: 100,
+    });
+    assert.ok(compacted !== null, "Eve accepts the checkpoint summary");
+
+    // The race window: the user wrote before the background summary became
+    // ready, so this turn correctly goes to the pre-compaction ACP session and
+    // its prompt does not contain the checkpoint yet.
+    harness.updateConfig({ textChunks: ["Intervening old-history reply"] });
+    const intervening = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        ...compactionResultPrompt([
+          ...conversation,
+          { role: "user", content: "New message while compacting" },
+        ]),
+      ],
+    });
+    await collectStream(intervening.stream);
+    assert.equal(
+      store.get(eveSessionId)?.acpSessionId,
+      "acp-sess-1",
+      "the intervening turn stays on the old durable session",
+    );
+
+    harness.updateConfig({ textChunks: ["Post-compaction reply"] });
+    const appliedInput: ModelMessage[] = [
+      ...compacted,
+      { role: "user", content: "New message while compacting" },
+      { role: "assistant", content: "Intervening old-history reply" },
+      { role: "user", content: "Continue after the checkpoint" },
+    ];
+    const applied = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        ...compactionResultPrompt(appliedInput),
+      ],
+    });
+    await collectStream(applied.stream);
+
+    const requests = harness
+      .readLogs()
+      .filter((entry) => entry.event === "request");
+    assert.equal(
+      requests.filter((entry) => entry.method === "session/new").length,
+      3,
+      "applying the checkpoint rotates exactly once after the intervening turn",
+    );
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-3");
+
+    harness.updateConfig({ textChunks: ["Ordinary post-rotation reply"] });
+    const later = await model.doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        { role: "user", content: [{ type: "text", text: "Keep going" }] },
+      ],
+    });
+    await collectStream(later.stream);
+    const resumes = harness
+      .readLogs()
+      .filter(
+        (entry) => entry.event === "request" && entry.method === "session/resume",
+      );
+    assert.equal(
+      (resumes.at(-1)?.params as Record<string, unknown>).sessionId,
+      "acp-sess-3",
+      "the next ordinary turn resumes the rotated session instead of rotating twice",
+    );
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-3");
   } finally {
     harness.cleanup();
   }
