@@ -89,6 +89,25 @@ export function dropBackgroundCompaction(sessionId: string): void {
   backgroundCompactions.delete(sessionId);
 }
 
+/**
+ * Gives an already running detached pass one short scheduler grace period to
+ * publish its result. A still-running summarizer loses this race immediately;
+ * the turn then proceeds on the old history as required.
+ */
+export async function settleBackgroundCompaction(
+  sessionId: string,
+  timeoutMs = 25,
+): Promise<void> {
+  const entry = backgroundCompactions.get(sessionId);
+  if (entry?.status !== "pending") return;
+  await Promise.race([
+    entry.promise,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+}
+
 function gatewayAttributionHeaders(
   model: LanguageModel,
   runtimeIdentity: ToolLoopHarnessConfig["runtimeIdentity"],
@@ -120,6 +139,9 @@ export function startBackgroundCompaction(input: {
   readonly manualRequested: boolean;
   readonly messages: readonly ModelMessage[];
   readonly model: LanguageModel;
+  readonly onReady?: (
+    outcome: Readonly<BackgroundCompactionOutcome>,
+  ) => Promise<void>;
   readonly resolveModel: ToolLoopHarnessConfig["resolveModel"];
   readonly runtimeIdentity?: ToolLoopHarnessConfig["runtimeIdentity"];
   readonly session: HarnessSession;
@@ -184,6 +206,25 @@ export function startBackgroundCompaction(input: {
         entry.modelId = compactionModelReference.id;
       }
       entry.status = "ready";
+      if (input.onReady !== undefined) {
+        try {
+          await input.onReady({
+            compactedMessages: entry.compactedMessages,
+            inputTokenCount: entry.inputTokenCount,
+            manualRequested: entry.manualRequested,
+            modelId: entry.modelId,
+            rejected: entry.rejected,
+            sessionId: entry.sessionId,
+            snapshotHash: entry.snapshotHash,
+            snapshotLength: entry.snapshotLength,
+          });
+        } catch (error) {
+          log.error("Background compaction completion event failed.", {
+            error,
+            sessionId: input.session.sessionId,
+          });
+        }
+      }
     } catch (error) {
       entry.error = error;
       entry.status = "failed";

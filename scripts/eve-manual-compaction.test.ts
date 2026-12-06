@@ -209,9 +209,12 @@ test("гонка: новое сообщение во время фонового
 
   releaseSummary();
   await flushMicrotasks();
+  assert.ok(
+    events.includes("compaction.completed"),
+    "пересказ завершён даже если пользователь больше не пишет",
+  );
   const third = await run(() => harness(second.session, { message: "after" }));
   const history = third.session.history as Array<{ content: unknown }>;
-  assert.ok(events.includes("compaction.completed"));
   assert.ok(history.some((message) => message.content === SUMMARY), "пересказ применён");
   assert.ok(
     history.some((message) => message.content === "new while compacting"),
@@ -224,6 +227,31 @@ test("гонка: новое сообщение во время фонового
     1,
     "гонка не порождает второй параллельный пересказ",
   );
+  assert.equal(
+    events.filter((event) => event === "compaction.completed").length,
+    1,
+    "применение готового пересказа не пишет второе завершение",
+  );
+});
+
+test("завершение пересказа пишется без следующего сообщения пользователя", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const events: string[] = [];
+  const used = model();
+  const harness = harnessFor(used, events);
+  await run(() =>
+    harness(session(HISTORY, { threshold: 1_000 }), { message: "last" }),
+  );
+  await flushMicrotasks();
+  assert.equal(
+    events.filter((event) => event === "compaction.requested").length,
+    1,
+  );
+  assert.equal(
+    events.filter((event) => event === "compaction.completed").length,
+    1,
+    "ответ провайдера принят и записан сразу, без следующего хода",
+  );
 });
 
 test("отклонённый пересказ: история цела, повтор после роста, ручная пометка обходит ворота", async (t) => {
@@ -235,14 +263,10 @@ test("отклонённый пересказ: история цела, повт
   const harness = harnessFor(used, events);
   const first = await run(() => harness(start, { message: "hi" }));
   await flushMicrotasks();
-  // Если фоновый вызов начался в этом ходе и ещё не готов, применение — следующим.
-  const second = events.includes("compaction.completed")
-    ? first
-    : await run(() => harness(first.session, { message: "next" }));
+  assert.ok(events.includes("compaction.completed"), "ответ пересказа записан сразу");
+  // Применение всегда отдельное: готовый снимок видит следующий обычный ход.
+  const applied = await run(() => harness(first.session, { message: "next" }));
   await flushMicrotasks();
-  const applied = events.includes("compaction.completed")
-    ? second
-    : await run(() => harness(second.session, { message: "next again" }));
   const summaryCalls = () =>
     used.doGenerateCalls.filter((call) =>
       JSON.stringify(call.prompt).includes("CHECKPOINT"),

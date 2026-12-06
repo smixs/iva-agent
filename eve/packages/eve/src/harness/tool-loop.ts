@@ -109,6 +109,7 @@ import {
 import {
   dropBackgroundCompaction,
   fingerprintCompactionMessages,
+  settleBackgroundCompaction,
   startBackgroundCompaction,
   takeBackgroundCompaction,
 } from "#harness/background-compaction.js";
@@ -2525,18 +2526,37 @@ async function handleStepResult(input: {
   const { config, emit, promptMessages, result, runStep } = input;
   let { emissionState, session } = input;
   const scheduleTerminalCompaction = async (finishedSession: HarnessSession) => {
+    let compactedSession = finishedSession;
+    const projectedHistory =
+      config.historyProjector?.({
+        messages: finishedSession.history,
+        state: finishedSession.state,
+      }) ?? finishedSession.history;
+    await settleBackgroundCompaction(finishedSession.sessionId);
+    const readyApplication = consumeReadyBackgroundCompaction({
+      messages: [...projectedHistory],
+      onCompaction: config.onCompaction,
+      session: finishedSession,
+    });
+    if (readyApplication?.applied === true) {
+      compactedSession = {
+        ...readyApplication.session,
+        history: readyApplication.messages,
+      };
+    }
     await scheduleSessionCompaction({
       auth: contextStorage.getStore()?.get(AuthKey) ?? null,
       emit,
       emissionState,
       historyProjector: config.historyProjector,
-      messages: finishedSession.history,
+      messages: compactedSession.history,
       model: input.model,
-      promptMessages: finishedSession.history,
+      promptMessages: compactedSession.history,
       resolveModel: config.resolveModel,
       runtimeIdentity: config.runtimeIdentity,
-      session: finishedSession,
+      session: compactedSession,
     });
+    return compactedSession;
   };
 
   const resolvedStepOutput = resolveAssistantStepText(
@@ -3057,7 +3077,7 @@ async function finishTaskTurn(input: {
   readonly emit?: ToolLoopHarnessConfig["handleEvent"];
   readonly history: readonly ModelMessage[];
   readonly result: HarnessStepResult;
-  readonly scheduleCompaction?: (session: HarnessSession) => Promise<void>;
+  readonly scheduleCompaction?: (session: HarnessSession) => Promise<HarnessSession>;
   readonly schema: JsonObject | undefined;
   readonly session: HarnessSession;
   readonly stepOutput: string | null;
@@ -3070,7 +3090,7 @@ async function finishTaskTurn(input: {
   const failure = terminalTurnFailure(schema, structured, input.stepLimit, result, stepOutput, session);
 
   if (schema === undefined && failure === undefined) {
-    if (input.scheduleCompaction !== undefined) await input.scheduleCompaction(session);
+    if (input.scheduleCompaction !== undefined) session = await input.scheduleCompaction(session);
     if (emit) {
       emissionState = await emitTurnEpilogue(emit, emissionState, "task", input.stepLimit ? "step-limit" : undefined);
       session = setHarnessEmissionState(session, emissionState);
@@ -3098,7 +3118,7 @@ async function finishTaskTurn(input: {
   }
 
   session = persistStructuredAssistantTurn(session, history, structured!);
-  if (input.scheduleCompaction !== undefined) await input.scheduleCompaction(session);
+  if (input.scheduleCompaction !== undefined) session = await input.scheduleCompaction(session);
   if (emit) {
     emissionState = await emitStructuredResult(
       emit,
@@ -3121,7 +3141,7 @@ async function finishConversationTurn(input: {
   readonly emit?: ToolLoopHarnessConfig["handleEvent"];
   readonly history: readonly ModelMessage[];
   readonly result: HarnessStepResult;
-  readonly scheduleCompaction?: (session: HarnessSession) => Promise<void>;
+  readonly scheduleCompaction?: (session: HarnessSession) => Promise<HarnessSession>;
   readonly schema: JsonObject | undefined;
   readonly session: HarnessSession;
   readonly stepOutput: string | null;
@@ -3134,7 +3154,7 @@ async function finishConversationTurn(input: {
   const failure = terminalTurnFailure(schema, structured, input.stepLimit, result, stepOutput, session);
 
   if (schema === undefined && failure === undefined) {
-    if (input.scheduleCompaction !== undefined) await input.scheduleCompaction(session);
+    if (input.scheduleCompaction !== undefined) session = await input.scheduleCompaction(session);
     if (emit) {
       emissionState = await emitTurnEpilogue(
         emit,
@@ -3167,7 +3187,7 @@ async function finishConversationTurn(input: {
   }
 
   session = persistStructuredAssistantTurn(session, history, structured!);
-  if (input.scheduleCompaction !== undefined) await input.scheduleCompaction(session);
+  if (input.scheduleCompaction !== undefined) session = await input.scheduleCompaction(session);
   if (emit) {
     emissionState = await emitStructuredResult(
       emit,
@@ -3486,6 +3506,20 @@ async function scheduleSessionCompaction(input: {
     manualRequested: decision.manualRequested,
     messages: input.messages,
     model: input.model,
+    onReady:
+      input.emit === undefined
+        ? undefined
+        : async (ready) => {
+            await input.emit?.(
+              createCompactionCompletedEvent({
+                modelId: ready.modelId,
+                sequence: input.emissionState.sequence,
+                sessionId: input.session.sessionId,
+                turnId: input.emissionState.turnId,
+              }),
+              ready.compactedMessages ?? input.messages,
+            );
+          },
     resolveModel: input.resolveModel,
     runtimeIdentity: input.runtimeIdentity,
     session: input.session,
@@ -3512,6 +3546,59 @@ async function scheduleSessionCompaction(input: {
     );
   }
   return true;
+}
+
+function consumeReadyBackgroundCompaction(input: {
+  readonly messages: ModelMessage[];
+  readonly onCompaction?: ToolLoopHarnessConfig["onCompaction"];
+  readonly session: HarnessSession;
+}):
+  | {
+      readonly applied: boolean;
+      readonly messages: ModelMessage[];
+      readonly session: HarnessSession;
+    }
+  | undefined {
+  const ready = takeBackgroundCompaction(input.session.sessionId);
+  if (ready === undefined) return undefined;
+
+  const currentPrefix = input.messages.slice(0, ready.snapshotLength);
+  const prefixMatches =
+    currentPrefix.length === ready.snapshotLength &&
+    fingerprintCompactionMessages(currentPrefix) === ready.snapshotHash;
+  if (!prefixMatches) {
+    return { applied: false, messages: input.messages, session: input.session };
+  }
+
+  const replacementPrefix = ready.rejected
+    ? currentPrefix
+    : [...(ready.compactedMessages ?? currentPrefix)];
+  const messages = [
+    ...replacementPrefix,
+    ...input.messages.slice(ready.snapshotLength),
+  ];
+
+  // The mark is spent either way. A rejected summary leaves the history and
+  // records the input size; the next automatic attempt waits for growth.
+  const nextCompaction = { ...input.session.compaction };
+  delete nextCompaction.manualRequested;
+  if (ready.rejected) {
+    nextCompaction.failedAttemptInputTokens = ready.inputTokenCount;
+  } else {
+    delete nextCompaction.failedAttemptInputTokens;
+    // The checkpoint changes both the prompt size and the message index those
+    // cached counts refer to. Until the next model response reports fresh
+    // usage, fall back to estimating the compacted history rather than
+    // treating the pre-compaction size as still current.
+    delete nextCompaction.lastKnownInputTokens;
+    delete nextCompaction.lastKnownPromptMessageCount;
+  }
+  const session = { ...input.session, compaction: nextCompaction };
+
+  if (input.onCompaction) {
+    for (const msg of input.onCompaction()) messages.push(msg);
+  }
+  return { applied: true, messages, session };
 }
 
 /**
@@ -3547,71 +3634,21 @@ async function maybeCompact(input: {
     session,
   });
 
-  const ready = takeBackgroundCompaction(session.sessionId);
-  if (ready !== undefined) {
-    const currentPrefix = messages.slice(0, ready.snapshotLength);
-    const prefixMatches =
-      currentPrefix.length === ready.snapshotLength &&
-      fingerprintCompactionMessages(currentPrefix) === ready.snapshotHash;
-
-    if (prefixMatches) {
-      const replacementPrefix = ready.rejected
-        ? currentPrefix
-        : [...(ready.compactedMessages ?? currentPrefix)];
-      messages = [
-        ...replacementPrefix,
-        ...messages.slice(ready.snapshotLength),
-      ];
-
-      // The mark is spent either way. A rejected summary leaves the history
-      // and records the input size; the next automatic attempt waits for growth.
-      const nextCompaction = { ...session.compaction };
-      delete nextCompaction.manualRequested;
-      if (ready.rejected) {
-        nextCompaction.failedAttemptInputTokens = ready.inputTokenCount;
-      } else {
-        delete nextCompaction.failedAttemptInputTokens;
-      }
-      session = { ...session, compaction: nextCompaction };
-
-      if (input.onCompaction) {
-        for (const msg of input.onCompaction()) {
-          messages.push(msg);
-        }
-      }
-
-      if (emit) {
-        const ctx = contextStorage.getStore();
-        if (ctx !== undefined) {
-          prepareMemoryCompaction(ctx, {
-            history: messages,
-            state: session.state,
-          });
-        }
-        await emit(
-          createCompactionCompletedEvent({
-            modelId: ready.modelId,
-            sequence: emissionState.sequence,
-            sessionId: session.sessionId,
-            turnId: emissionState.turnId,
-          }),
-          input.historyProjector?.({ messages, state: session.state }) ??
-            messages,
-        );
-        if (ctx !== undefined) {
-          const commit = drainMemoryCommit(ctx);
-          if (commit !== undefined) {
-            messages = [...commit.history];
-            session = { ...session, state: commit.state };
-          }
-        }
-      }
-      return { compacted: true, messages, session };
-    }
-    // A memory rewrite or an explicit clear made the prepared snapshot stale.
-    // Drop it and fall through: a fresh snapshot can start below, still without
-    // blocking this step.
+  const readyApplication = consumeReadyBackgroundCompaction({
+    messages,
+    onCompaction: input.onCompaction,
+    session,
+  });
+  if (readyApplication?.applied === true) {
+    return {
+      compacted: true,
+      messages: readyApplication.messages,
+      session: readyApplication.session,
+    };
   }
+  // A memory rewrite or an explicit clear made the prepared snapshot stale.
+  // Drop it and fall through: a fresh snapshot can start below, still without
+  // blocking this step.
 
   await scheduleSessionCompaction({
     auth: input.auth,
