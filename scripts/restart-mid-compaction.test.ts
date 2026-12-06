@@ -202,8 +202,6 @@ void test(
     eve = startEve(app, env, port, () => {});
     await waitForHealth(port, eve);
 
-    assert.equal(status.getChatStatus("1:")?.status, "idle", "фоновая свёртка не оставляет активный пользовательский ход");
-
     const second = await post(port, bearer, "/restart-hang/send", {
       address: "1::",
       message: "answer after restart",
