@@ -108,7 +108,10 @@ class LocalParentDevelopmentWorkflowWorld implements ParentDevelopmentWorkflowWo
     }
     await this.#world.start?.();
     this.#started = true;
-    await retireInterruptedLocalWorkflowSteps(this.#world);
+    await retireInterruptedLocalWorkflowSteps(
+      this.#world,
+      resolveLocalWorkflowWorldDataDirectory(this.#appRoot),
+    );
     await reenqueueActiveDevelopmentRuns({
       enqueue: this.#queue.bind(this),
       prefix: deriveEveWorkflowQueuePrefix(this.#agentName),

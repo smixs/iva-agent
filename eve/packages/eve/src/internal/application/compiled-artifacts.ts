@@ -367,10 +367,11 @@ import { resolveLocalWorkflowWorldDataDirectory } from ${dataDirectoryImportSpec
 import { retireInterruptedLocalWorkflowSteps } from ${retireInterruptedStepsImportSpecifier};`.trimStart();
     const createWorldSource = `
 applyLocalWorkflowWorldDeliveryTimeoutDefaults();
+const workflowWorldDataDir = resolveLocalWorkflowWorldDataDirectory(process.cwd());
 const workflowWorld = await workflowWorldModule.createWorld({
-  dataDir: resolveLocalWorkflowWorldDataDirectory(process.cwd()),
+  dataDir: workflowWorldDataDir,
 });
-await retireInterruptedLocalWorkflowSteps(workflowWorld);`.trimStart();
+await retireInterruptedLocalWorkflowSteps(workflowWorld, workflowWorldDataDir);`.trimStart();
     return {
       moduleImportSpecifier,
       extraImportLines: importLines.split("\n"),
