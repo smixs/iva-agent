@@ -306,6 +306,148 @@ test("a stale per-chat lock is reclaimed after a crashed writer", () => {
   );
 });
 
+void test("a fresh per-chat lock of a killed writer is reclaimed by owner proof", async (t) => {
+  const isolated = tempDir("iva-run-status-killed-owner-");
+  const key = "killed-owner:";
+  const encoded = Buffer.from(key, "utf8").toString("base64url");
+  const file = join(isolated, "run-status.d", `${encoded}.json`);
+  const moduleUrl = pathToFileURL(modulePath).href;
+  const env = {
+    ...process.env,
+    ASSISTANT_DATA_DIR: isolated,
+    IVA_RUN_STATUS_LOCK_STALE_MS: "30000",
+    IVA_RUN_STATUS_LOCK_TIMEOUT_MS: "5000",
+  };
+  const holder = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+      const m = await import(${JSON.stringify(moduleUrl)});
+      m.acquireChatLock(${JSON.stringify(file)});
+      process.stdout.write("HELD\\n");
+      setInterval(() => {}, 1000);
+    `,
+    ],
+    { env, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const holderExited = new Promise<void>((resolve) =>
+    holder.once("exit", () => resolve()),
+  );
+  t.after(() => {
+    if (holder.exitCode === null) holder.kill("SIGKILL");
+  });
+  await new Promise<void>((resolve, reject) => {
+    holder.once("error", reject);
+    holder.stdout.once("data", () => resolve());
+  });
+  holder.kill("SIGKILL");
+  await holderExited;
+
+  const writer = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+      const m = await import(${JSON.stringify(moduleUrl)});
+      const started = performance.now();
+      m.setChatStatus(${JSON.stringify(key)}, { status: "running", sessionId: "successor" });
+      console.log(JSON.stringify({ elapsed: performance.now() - started }));
+    `,
+    ],
+    { env, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let stdout = "";
+  let stderr = "";
+  writer.stdout.setEncoding("utf8");
+  writer.stderr.setEncoding("utf8");
+  writer.stdout.on("data", (chunk) => (stdout += chunk));
+  writer.stderr.on("data", (chunk) => (stderr += chunk));
+  const code = await new Promise<number | null>((resolve) =>
+    writer.once("exit", resolve),
+  );
+  assert.equal(code, 0, stderr);
+  const result = JSON.parse(stdout) as { elapsed: number };
+  assert.ok(
+    result.elapsed < 1_500,
+    `dead owner's fresh lock held the writer for ${result.elapsed} ms`,
+  );
+});
+
+void test("owner proof does not evict a live lock holder", async (t) => {
+  const isolated = tempDir("iva-run-status-live-owner-");
+  const key = "live-owner-proof:";
+  const encoded = Buffer.from(key, "utf8").toString("base64url");
+  const file = join(isolated, "run-status.d", `${encoded}.json`);
+  const moduleUrl = pathToFileURL(modulePath).href;
+  const holder = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+      const m = await import(${JSON.stringify(moduleUrl)});
+      m.acquireChatLock(${JSON.stringify(file)});
+      process.stdout.write("HELD\\n");
+      setInterval(() => {}, 1000);
+    `,
+    ],
+    {
+      env: {
+        ...process.env,
+        ASSISTANT_DATA_DIR: isolated,
+        IVA_RUN_STATUS_LOCK_STALE_MS: "30000",
+        IVA_RUN_STATUS_LOCK_TIMEOUT_MS: "5000",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  t.after(() => {
+    if (holder.exitCode === null) holder.kill("SIGKILL");
+  });
+  await new Promise<void>((resolve, reject) => {
+    holder.once("error", reject);
+    holder.stdout.once("data", () => resolve());
+  });
+
+  const writer = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `
+      const m = await import(${JSON.stringify(moduleUrl)});
+      try {
+        m.setChatStatus(${JSON.stringify(key)}, { status: "running", sessionId: "thief" });
+        console.log("written");
+      } catch (error) {
+        console.log(String(error).includes("run-status lock timeout") ? "timeout" : "error");
+      }
+    `,
+    ],
+    {
+      env: {
+        ...process.env,
+        ASSISTANT_DATA_DIR: isolated,
+        IVA_RUN_STATUS_LOCK_STALE_MS: "30000",
+        IVA_RUN_STATUS_LOCK_TIMEOUT_MS: "200",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let stdout = "";
+  writer.stdout.setEncoding("utf8");
+  writer.stdout.on("data", (chunk) => (stdout += chunk));
+  const code = await new Promise<number | null>((resolve) =>
+    writer.once("exit", resolve),
+  );
+  assert.equal(code, 0);
+  assert.equal(stdout.trim(), "timeout");
+  assert.equal(existsSync(`${file}.lock`), true);
+});
+
 test("a fresh orphan lock fails within a bounded timeout", () => {
   const key = "fresh-lock:";
   const encoded = Buffer.from(key, "utf8").toString("base64url");
