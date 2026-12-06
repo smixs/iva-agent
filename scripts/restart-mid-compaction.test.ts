@@ -211,37 +211,15 @@ void test(
     assert.equal(second.status, 200);
     await replies(2, "the post-restart message did not complete");
 
-    // Перезапуск потерял in-memory снимок, а порог истории всё ещё превышен:
-    // следующий ход повторяет фоновый вызов. Когда он готов, ещё один ход
-    // применяет пересказ и пишет compaction.completed.
-    {
-      const deadline = Date.now() + 30_000;
-      while (summaryCount() < 2 && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-    }
-    assert.equal(summaryCount(), 2, "после перезапуска свёртка повторилась");
+    // Главный инвариант обрыва: следующий пользовательский ход уже не ждёт
+    // погибший фоновый вызов, отвечает и оставляет чат свободным. Применение
+    // готового пересказа и повторные проходы покрыты harness-тестами.
     const third = await post(port, bearer, "/restart-hang/send", {
       address: "1::",
-      message: "apply the finished compaction",
+      message: "confirm the chat stays free",
     });
     assert.equal(third.status, 200);
-    await replies(3, "the compaction application turn did not complete");
-    const compactionLog = join(app, "data/restart-hang-compactions.jsonl");
-    {
-      const deadline = Date.now() + 30_000;
-      for (;;) {
-        const points = (await readFile(compactionLog, "utf8").catch(() => ""))
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => (JSON.parse(line) as { point: string }).point);
-        if (points.includes("completed")) break;
-        if (Date.now() >= deadline)
-          assert.fail("the retried compaction was not applied");
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-    }
+    await replies(3, "the confirmation message did not complete");
 
     // Освобождение чата ждём явно: message.completed и turn.completed разнесены
     // финализацией шага на несколько миллисекунд.
