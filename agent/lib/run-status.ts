@@ -256,7 +256,7 @@ function linuxProcessIdentity(pid: number): ProcessIdentity | null {
     const state = fields[0];
     const started = fields[19];
     return typeof started === "string" && /^\d+$/u.test(started)
-      ? { started, zombie: state?.startsWith("Z") === true }
+      ? { started, zombie: /^[ZXx]/u.test(state ?? "") }
       : null;
   } catch {
     return null;
@@ -279,7 +279,7 @@ function psProcessIdentity(pid: number): ProcessIdentity | null {
     if (!match) return null;
     const startedMs = Date.parse(match[2]);
     return Number.isFinite(startedMs)
-      ? { started: String(startedMs), zombie: match[1].includes("Z") }
+      ? { started: String(startedMs), zombie: /^[ZXx]/u.test(match[1]) }
       : null;
   } catch {
     return null;
