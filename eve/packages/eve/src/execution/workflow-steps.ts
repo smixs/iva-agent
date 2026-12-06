@@ -108,6 +108,14 @@ function channelDeliveryErrorCode(error: unknown): string {
   return "CHANNEL_DELIVERY_FAILED";
 }
 
+function isDetachedWriterError(error: unknown): boolean {
+  return (
+    error instanceof TypeError &&
+    "code" in error &&
+    (error as { readonly code?: unknown }).code === "ERR_INVALID_STATE"
+  );
+}
+
 export type { TurnStepInput };
 
 /** Runs one atomic harness step inside a durable `"use step"` boundary. */
@@ -367,17 +375,40 @@ export async function turnStep(rawInput: TurnStepInput): Promise<DurableStepResu
   }
 
   const writer = input.parentWritable.getWriter();
+  let writerDetached = false;
+  const releaseWriter = (): void => {
+    if (writerDetached) return;
+    writerDetached = true;
+    writer.releaseLock();
+  };
+  const closeWriter = async (): Promise<void> => {
+    if (writerDetached) return;
+    writerDetached = true;
+    await writer.close();
+  };
 
   // Persisted chunks and hooks must agree on the stamped id.
+  // Detached events emitted after this step released or closed its writer
+  // (e.g. background compaction completion after `session.waiting`, or while
+  // the next step already holds `parentWritable`) skip stream writes while
+  // still running adapter, memory lifecycle, and trace hooks.
   const emit = async (event: UnstampedMessageStreamEvent): Promise<MessageStreamEvent> => {
     const toEmit = await callAdapterEventHandler(adapter, event, adapterCtx);
     setChannelContext(ctx, { ...adapter, state: { ...adapterCtx.state } });
     const stamped = stampMessageStreamEvent(toEmit);
-    await writer.write(encodeMessageStreamEvent(stamped));
+    if (!writerDetached) {
+      try {
+        await writer.write(encodeMessageStreamEvent(stamped));
+      } catch (error) {
+        if (!writerDetached || !isDetachedWriterError(error)) {
+          throw error;
+        }
+      }
+    }
     return stamped;
   };
 
-  const handleEvent = async (
+  const handleEventInContext = async (
     event: UnstampedMessageStreamEvent,
     messages?: readonly import("ai").ModelMessage[],
   ): Promise<void> => {
@@ -387,7 +418,7 @@ export async function turnStep(rawInput: TurnStepInput): Promise<DurableStepResu
     const forwardedToTaskParent = await forwardTaskEventToSessionCallback(ctx, event);
     const emitted = forwardedToTaskParent ? stampMessageStreamEvent(event) : await emit(event);
     const lifecycleMessages = await dispatchMemoryLifecycleEvent({
-      abortSignal: input.abortSignal,
+      abortSignal: writerDetached ? undefined : input.abortSignal,
       appRoot: effectiveNode.agent?.metadata?.appRoot ?? "",
       ctx,
       event,
@@ -434,6 +465,17 @@ export async function turnStep(rawInput: TurnStepInput): Promise<DurableStepResu
       event: emitted,
       messages: lifecycleMessages,
     });
+  };
+
+  const handleEvent = async (
+    event: UnstampedMessageStreamEvent,
+    messages?: readonly import("ai").ModelMessage[],
+  ): Promise<void> => {
+    if (contextStorage.getStore() === ctx) {
+      await handleEventInContext(event, messages);
+      return;
+    }
+    await contextStorage.run(ctx, () => handleEventInContext(event, messages));
   };
 
   const mode = ctx.require(ModeKey);
@@ -543,10 +585,11 @@ export async function turnStep(rawInput: TurnStepInput): Promise<DurableStepResu
     });
   } catch (error) {
     if (!isTurnCancellation(error)) {
+      writerDetached = true;
       await failChannelDeliveries(error);
       throw error;
     }
-    writer.releaseLock();
+    releaseWriter();
     // Trace and instrumentation state are needed by the cancellation
     // epilogue to close the operation the discarded step opened.
     // The session model is also kept because `session.started` is not emitted
@@ -598,10 +641,10 @@ export async function turnStep(rawInput: TurnStepInput): Promise<DurableStepResu
     "done" in stepResult.next
   ) {
     if (mode === "task" && hasPendingInputBatch(stepResult.session.state)) {
-      writer.releaseLock();
+      releaseWriter();
       throw new Error(TASK_DONE_WITH_PENDING_INPUT_ERROR_MESSAGE);
     }
-    await writer.close();
+    await closeWriter();
     const sessionTotals = getTurnUsageState(stepResult.session.state)?.session;
     return {
       action: "done",
@@ -616,7 +659,7 @@ export async function turnStep(rawInput: TurnStepInput): Promise<DurableStepResu
   }
 
   if (stepResult.next === null) {
-    writer.releaseLock();
+    releaseWriter();
 
     const workflowInterrupt = getPendingWorkflowInterrupt(stepResult.session.state);
     if (workflowInterrupt !== undefined && isWorkflowTaskInterrupt(workflowInterrupt.interrupt)) {
@@ -660,7 +703,7 @@ export async function turnStep(rawInput: TurnStepInput): Promise<DurableStepResu
     };
   }
 
-  writer.releaseLock();
+  releaseWriter();
   return {
     action: "continue",
     ...backgroundTransition,
