@@ -5,7 +5,6 @@ import {
   type ModelMessage,
   type ProviderMetadata,
   type SystemModelMessage,
-  type TelemetryOptions,
   ToolLoopAgent,
   type ToolSet,
   type TypedToolCall,
@@ -104,11 +103,15 @@ import {
   setPendingWorkflowInterrupt,
 } from "#harness/workflow-interrupt-state.js";
 import {
-  compactMessages,
   getInputTokenCount,
-  resolveCompactionModel,
   shouldCompact,
 } from "#harness/compaction.js";
+import {
+  dropBackgroundCompaction,
+  fingerprintCompactionMessages,
+  startBackgroundCompaction,
+  takeBackgroundCompaction,
+} from "#harness/background-compaction.js";
 import { createCurrentMessages } from "#harness/current-messages.js";
 import {
   accumulateTurnUsage,
@@ -239,7 +242,6 @@ import {
   emitStepActions,
   type HarnessStepResult,
 } from "#harness/step-hooks.js";
-import { mergeProviderSafetyIdentifier } from "#harness/provider-safety.js";
 import {
   buildToolApproval,
   buildToolSetFromDefinitions,
@@ -571,6 +573,7 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
     };
 
     if (config.clearOnly === true) {
+      dropBackgroundCompaction(session.sessionId);
       session = {
         ...session,
         compaction: {
@@ -594,13 +597,30 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
     }
 
     if (config.compactOnly === true) {
-      // A manual compaction request marks the session; the next step runs the
-      // same compaction pass as an automatic one, so /compact never needs the
-      // chat for itself.
+      // A manual request starts the detached pass while the session is idle;
+      // the durable mark survives a restart until the prepared pass is applied.
       session = {
         ...session,
         compaction: { ...session.compaction, manualRequested: true },
       };
+      try {
+        const resolved = await resolveActiveRuntimeModel({ config, ctx: store, session });
+        await scheduleSessionCompaction({
+          auth: store?.get(AuthKey) ?? null,
+          emit,
+          emissionState,
+          historyProjector: config.historyProjector,
+          messages: resolved.session.history,
+          model: resolved.model,
+          promptMessages: resolved.session.history,
+          resolveModel: config.resolveModel,
+          runtimeIdentity: config.runtimeIdentity,
+          session: resolved.session,
+        });
+        session = resolved.session;
+      } catch {
+        // The next ordinary step resolves the same model and starts the pass.
+      }
       await emit?.(createSessionWaitingEvent());
       return { next: null, session };
     }
@@ -1177,15 +1197,14 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
 
     // --- Compaction ---------------------------------------------------------
     //
-    // Runs before `agent.stream()` so the compacted messages flow through
-    // `messages` (which the harness uses to rebuild session history).
+    // Applies only an already prepared compaction before `agent.stream()`;
+    // a missing or unfinished pass is scheduled without blocking this step.
     const attributionHeaders = buildGatewayAttributionHeaders(
       model,
       config.runtimeIdentity,
     );
 
     const compaction = await maybeCompact({
-      abortSignal: config.abortSignal,
       auth: ctx?.get(AuthKey) ?? null,
       emit,
       emissionState,
@@ -1197,7 +1216,6 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
       resolveModel: config.resolveModel,
       runtimeIdentity: config.runtimeIdentity,
       session,
-      telemetry: stepInstrumentation?.telemetry(),
     });
     session = compaction.session;
     if (compaction.compacted) {
@@ -1952,6 +1970,7 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
       runStep,
       session,
       coordinationTools: modelCallCoordinationTools,
+      model,
     });
   }
 
@@ -2518,9 +2537,24 @@ async function handleStepResult(input: {
   readonly runStep: StepFn;
   readonly coordinationTools: HarnessToolMap;
   readonly session: HarnessSession;
+  readonly model: LanguageModel;
 }): Promise<StepResult> {
   const { config, emit, promptMessages, result, runStep } = input;
   let { emissionState, session } = input;
+  const scheduleTerminalCompaction = async (finishedSession: HarnessSession) => {
+    await scheduleSessionCompaction({
+      auth: contextStorage.getStore()?.get(AuthKey) ?? null,
+      emit,
+      emissionState,
+      historyProjector: config.historyProjector,
+      messages: finishedSession.history,
+      model: input.model,
+      promptMessages: finishedSession.history,
+      resolveModel: config.resolveModel,
+      runtimeIdentity: config.runtimeIdentity,
+      session: finishedSession,
+    });
+  };
 
   const resolvedStepOutput = resolveAssistantStepText(
     result.response.messages,
@@ -2936,6 +2970,7 @@ async function handleStepResult(input: {
       history: promptMessages,
       result,
       schema: nextSession.outputSchema,
+      scheduleCompaction: scheduleTerminalCompaction,
       session: nextSession,
       stepOutput,
     });
@@ -2947,6 +2982,7 @@ async function handleStepResult(input: {
     history: promptMessages,
     result,
     schema: nextSession.outputSchema,
+    scheduleCompaction: scheduleTerminalCompaction,
     session: nextSession,
     stepOutput,
   });
@@ -3038,6 +3074,7 @@ async function finishTaskTurn(input: {
   readonly emit?: ToolLoopHarnessConfig["handleEvent"];
   readonly history: readonly ModelMessage[];
   readonly result: HarnessStepResult;
+  readonly scheduleCompaction?: (session: HarnessSession) => Promise<void>;
   readonly schema: JsonObject | undefined;
   readonly session: HarnessSession;
   readonly stepOutput: string | null;
@@ -3050,6 +3087,7 @@ async function finishTaskTurn(input: {
   const failure = terminalTurnFailure(schema, structured, input.stepLimit, result, stepOutput, session);
 
   if (schema === undefined && failure === undefined) {
+    if (input.scheduleCompaction !== undefined) await input.scheduleCompaction(session);
     if (emit) {
       emissionState = await emitTurnEpilogue(emit, emissionState, "task", input.stepLimit ? "step-limit" : undefined);
       session = setHarnessEmissionState(session, emissionState);
@@ -3077,6 +3115,7 @@ async function finishTaskTurn(input: {
   }
 
   session = persistStructuredAssistantTurn(session, history, structured!);
+  if (input.scheduleCompaction !== undefined) await input.scheduleCompaction(session);
   if (emit) {
     emissionState = await emitStructuredResult(
       emit,
@@ -3099,6 +3138,7 @@ async function finishConversationTurn(input: {
   readonly emit?: ToolLoopHarnessConfig["handleEvent"];
   readonly history: readonly ModelMessage[];
   readonly result: HarnessStepResult;
+  readonly scheduleCompaction?: (session: HarnessSession) => Promise<void>;
   readonly schema: JsonObject | undefined;
   readonly session: HarnessSession;
   readonly stepOutput: string | null;
@@ -3111,6 +3151,7 @@ async function finishConversationTurn(input: {
   const failure = terminalTurnFailure(schema, structured, input.stepLimit, result, stepOutput, session);
 
   if (schema === undefined && failure === undefined) {
+    if (input.scheduleCompaction !== undefined) await input.scheduleCompaction(session);
     if (emit) {
       emissionState = await emitTurnEpilogue(
         emit,
@@ -3143,6 +3184,7 @@ async function finishConversationTurn(input: {
   }
 
   session = persistStructuredAssistantTurn(session, history, structured!);
+  if (input.scheduleCompaction !== undefined) await input.scheduleCompaction(session);
   if (emit) {
     emissionState = await emitStructuredResult(
       emit,
@@ -3386,16 +3428,115 @@ function createNextCompactionConfig(
 }
 
 /**
- * Runs the compaction pipeline once if the session's input-token estimate
- * is over the configured threshold. Mutates neither input; returns the new
- * messages array and (possibly updated) session.
- *
- * Kept in the tool-loop (rather than the AI SDK's `prepareStep` hook) so
- * the compacted messages flow through the same `messages` variable the
- * harness uses to rebuild `session.history` after the step.
+ * Decides whether the current visible history needs one compaction pass.
+ * The pass itself is detached: a turn never waits for the summarization call.
+ */
+function compactionDecision(input: {
+  readonly historyProjector?: HistoryViewProjector;
+  readonly messages: readonly ModelMessage[];
+  readonly promptMessages?: readonly ModelMessage[];
+  readonly session: HarnessSession;
+}): {
+  readonly gatedOut: boolean;
+  readonly inputTokenCount: number;
+  readonly manualRequested: boolean;
+  readonly needsMemoryCanonicalization: boolean;
+  readonly needsSummary: boolean;
+  readonly projectedPromptMessages: readonly ModelMessage[];
+} {
+  const promptMessages = input.promptMessages ?? input.messages;
+  const projectedPromptMessages =
+    input.historyProjector?.({
+      messages: promptMessages,
+      state: input.session.state,
+    }) ?? promptMessages;
+  const manualRequested = input.session.compaction.manualRequested === true;
+  const inputTokenCount = getInputTokenCount(
+    projectedPromptMessages,
+    input.session.compaction,
+  );
+  const gatedOut =
+    !manualRequested &&
+    input.session.compaction.failedAttemptInputTokens !== undefined &&
+    inputTokenCount <= input.session.compaction.failedAttemptInputTokens;
+  return {
+    gatedOut,
+    inputTokenCount,
+    manualRequested,
+    needsMemoryCanonicalization: shouldCanonicalizeMemory([...input.messages]),
+    needsSummary:
+      (manualRequested ||
+        shouldCompact(projectedPromptMessages, input.session.compaction)) &&
+      !gatedOut,
+    projectedPromptMessages,
+  };
+}
+
+/**
+ * Starts the detached compaction pass unless one is already pending or ready.
+ * Returns true only when this call emitted the pass's `compaction.requested`.
+ */
+async function scheduleSessionCompaction(input: {
+  readonly auth: SessionAuthContext | null;
+  readonly emit?: ToolLoopHarnessConfig["handleEvent"];
+  readonly emissionState: ReturnType<typeof getHarnessEmissionState>;
+  readonly historyProjector?: HistoryViewProjector;
+  readonly messages: readonly ModelMessage[];
+  readonly model: LanguageModel;
+  readonly promptMessages?: readonly ModelMessage[];
+  readonly resolveModel: ToolLoopHarnessConfig["resolveModel"];
+  readonly runtimeIdentity?: ToolLoopHarnessConfig["runtimeIdentity"];
+  readonly session: HarnessSession;
+}): Promise<boolean> {
+  const decision = compactionDecision({
+    historyProjector: input.historyProjector,
+    messages: input.messages,
+    promptMessages: input.promptMessages,
+    session: input.session,
+  });
+  if (!decision.needsSummary) return false;
+
+  const started = startBackgroundCompaction({
+    auth: input.auth,
+    historyProjector: input.historyProjector,
+    inputTokenCount: decision.inputTokenCount,
+    manualRequested: decision.manualRequested,
+    messages: input.messages,
+    model: input.model,
+    resolveModel: input.resolveModel,
+    runtimeIdentity: input.runtimeIdentity,
+    session: input.session,
+  });
+  if (started === undefined) return false;
+
+  if (input.emit) {
+    const ctx = contextStorage.getStore();
+    if (ctx !== undefined) {
+      prepareMemoryCompaction(ctx, {
+        history: input.messages,
+        state: input.session.state,
+      });
+    }
+    await input.emit(
+      createCompactionRequestedEvent({
+        modelId: started.modelId,
+        sequence: input.emissionState.sequence,
+        sessionId: input.session.sessionId,
+        turnId: input.emissionState.turnId,
+        usageInputTokens: decision.inputTokenCount,
+      }),
+      decision.projectedPromptMessages,
+    );
+  }
+  return true;
+}
+
+/**
+ * Applies an already prepared compaction without waiting for a model call.
+ * When no prepared pass exists, only schedules the next detached pass. The
+ * current step always continues with the history it already has.
  */
 async function maybeCompact(input: {
-  readonly abortSignal?: AbortSignal;
   readonly auth: SessionAuthContext | null;
   readonly emit?: ToolLoopHarnessConfig["handleEvent"];
   readonly emissionState: ReturnType<typeof getHarnessEmissionState>;
@@ -3408,7 +3549,6 @@ async function maybeCompact(input: {
   readonly resolveModel: ToolLoopHarnessConfig["resolveModel"];
   readonly runtimeIdentity?: ToolLoopHarnessConfig["runtimeIdentity"];
   readonly session: HarnessSession;
-  readonly telemetry?: TelemetryOptions;
 }): Promise<{
   readonly compacted: boolean;
   readonly messages: ModelMessage[];
@@ -3417,123 +3557,106 @@ async function maybeCompact(input: {
   const { emit, emissionState } = input;
   let messages = input.messages;
   let session = input.session;
-  const promptMessages = input.promptMessages ?? messages;
-  const projectedPromptMessages =
-    input.historyProjector?.({
-      messages: promptMessages,
-      state: session.state,
-    }) ?? promptMessages;
-  const manualRequested = session.compaction.manualRequested === true;
-  const inputTokenCount = getInputTokenCount(projectedPromptMessages, session.compaction);
-  // A rejected summary earns no retry until the input grows past the recorded
-  // size; a manual request bypasses the gate because the owner asked directly.
-  const gatedOut =
-    !manualRequested &&
-    session.compaction.failedAttemptInputTokens !== undefined &&
-    inputTokenCount <= session.compaction.failedAttemptInputTokens;
-  const needsSummary =
-    (manualRequested || shouldCompact(projectedPromptMessages, session.compaction)) &&
-    !gatedOut;
-  const needsMemoryCanonicalization = shouldCanonicalizeMemory(messages);
-
-  if (!needsSummary && !needsMemoryCanonicalization) {
-    return { compacted: false, messages, session };
-  }
-
-  const compaction = await resolveCompactionModel({
-    compactionModelReference: session.agent.compactionModelReference,
-    model: input.model,
-    modelReference: requireSessionModelReference(session),
-    resolveModel: input.resolveModel,
+  const decision = compactionDecision({
+    historyProjector: input.historyProjector,
+    messages,
+    promptMessages: input.promptMessages,
+    session,
   });
-  const compactionModelReference =
-    session.agent.compactionModelReference ??
-    requireSessionModelReference(session);
-  const providerOptions = mergeProviderSafetyIdentifier(
-    compactionModelReference,
-    compaction.providerOptions,
-    input.auth,
-  ) as Parameters<typeof compactMessages>[3];
 
-  if (emit) {
-    const ctx = contextStorage.getStore();
-    if (ctx !== undefined) {
-      prepareMemoryCompaction(ctx, { history: messages, state: session.state });
+  const ready = takeBackgroundCompaction(session.sessionId);
+  if (ready !== undefined) {
+    const currentPrefix = messages.slice(0, ready.snapshotLength);
+    const prefixMatches =
+      currentPrefix.length === ready.snapshotLength &&
+      fingerprintCompactionMessages(currentPrefix) === ready.snapshotHash;
+
+    if (prefixMatches) {
+      const replacementPrefix = ready.rejected
+        ? currentPrefix
+        : [...(ready.compactedMessages ?? currentPrefix)];
+      messages = [
+        ...replacementPrefix,
+        ...messages.slice(ready.snapshotLength),
+      ];
+
+      // The mark is spent either way. A rejected summary leaves the history
+      // and records the input size; the next automatic attempt waits for growth.
+      const nextCompaction = { ...session.compaction };
+      delete nextCompaction.manualRequested;
+      if (ready.rejected) {
+        nextCompaction.failedAttemptInputTokens = ready.inputTokenCount;
+      } else {
+        delete nextCompaction.failedAttemptInputTokens;
+      }
+      session = { ...session, compaction: nextCompaction };
+
+      if (input.onCompaction) {
+        for (const msg of input.onCompaction()) {
+          messages.push(msg);
+        }
+      }
+
+      if (emit) {
+        const ctx = contextStorage.getStore();
+        if (ctx !== undefined) {
+          prepareMemoryCompaction(ctx, {
+            history: messages,
+            state: session.state,
+          });
+        }
+        await emit(
+          createCompactionCompletedEvent({
+            modelId: ready.modelId,
+            sequence: emissionState.sequence,
+            sessionId: session.sessionId,
+            turnId: emissionState.turnId,
+          }),
+          input.historyProjector?.({ messages, state: session.state }) ??
+            messages,
+        );
+        if (ctx !== undefined) {
+          const commit = drainMemoryCommit(ctx);
+          if (commit !== undefined) {
+            messages = [...commit.history];
+            session = { ...session, state: commit.state };
+          }
+        }
+      }
+      return { compacted: true, messages, session };
     }
-    await emit(
-      createCompactionRequestedEvent({
-        modelId: formatLanguageModelGatewayId(compaction.model),
-        sequence: emissionState.sequence,
-        sessionId: session.sessionId,
-        turnId: emissionState.turnId,
-        usageInputTokens: inputTokenCount,
-      }),
-      projectedPromptMessages,
-    );
+    // A memory rewrite or an explicit clear made the prepared snapshot stale.
+    // Drop it and fall through: a fresh snapshot can start below, still without
+    // blocking this step.
   }
 
-  const canonical = canonicalizeMemoryRecords(messages);
-  const ordinary =
-    input.historyProjector?.({
-      messages: canonical.ordinary,
-      state: session.state,
-    }) ?? canonical.ordinary;
-  const compactedOrdinary = needsSummary
-    ? await compactMessages(
-        [...ordinary],
-        compaction.model,
-        session.compaction,
-        providerOptions,
-        input.telemetry,
-        buildGatewayAttributionHeaders(compaction.model, input.runtimeIdentity),
-        input.abortSignal,
-      )
-    : [...ordinary];
-  messages = [...canonical.memory, ...(compactedOrdinary ?? ordinary)];
+  await scheduleSessionCompaction({
+    auth: input.auth,
+    emit,
+    emissionState,
+    historyProjector: input.historyProjector,
+    messages,
+    model: input.model,
+    promptMessages: input.promptMessages,
+    resolveModel: input.resolveModel,
+    runtimeIdentity: input.runtimeIdentity,
+    session,
+  });
 
-  if (needsSummary) {
-    // The mark is spent either way. A rejected summary leaves the history and
-    // records the input size; the next automatic attempt waits for growth.
-    const nextCompaction = { ...session.compaction };
-    delete nextCompaction.manualRequested;
-    if (compactedOrdinary === null) {
-      nextCompaction.failedAttemptInputTokens = inputTokenCount;
-    } else {
-      delete nextCompaction.failedAttemptInputTokens;
-    }
-    session = { ...session, compaction: nextCompaction };
-  }
-
-  if (input.onCompaction) {
-    for (const msg of input.onCompaction()) {
-      messages.push(msg);
-    }
-  }
-
-  if (emit) {
-    const ctx = contextStorage.getStore();
-    if (ctx !== undefined) {
-      prepareMemoryCompaction(ctx, { history: messages, state: session.state });
-    }
-    await emit(
-      createCompactionCompletedEvent({
-        modelId: formatLanguageModelGatewayId(compaction.model),
-        sequence: emissionState.sequence,
-        sessionId: session.sessionId,
-        turnId: emissionState.turnId,
-      }),
-      input.historyProjector?.({ messages, state: session.state }) ?? messages,
-    );
-    if (ctx !== undefined) {
-      const commit = drainMemoryCommit(ctx);
-      if (commit !== undefined) {
-        messages = [...commit.history];
-        session = { ...session, state: commit.state };
+  // Memory-record canonicalization is local and cheap. Keep it synchronous;
+  // only the model-written checkpoint moved off the turn's critical path.
+  if (!decision.needsSummary && decision.needsMemoryCanonicalization) {
+    const canonical = canonicalizeMemoryRecords(messages);
+    messages = [...canonical.memory, ...canonical.ordinary];
+    if (input.onCompaction) {
+      for (const msg of input.onCompaction()) {
+        messages.push(msg);
       }
     }
+    return { compacted: true, messages, session };
   }
 
-  return { compacted: true, messages, session };
+  return { compacted: false, messages, session };
 }
 
 /**
