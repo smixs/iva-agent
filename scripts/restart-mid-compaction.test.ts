@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { appendFileSync, existsSync } from "node:fs";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,6 +39,10 @@ async function startLoggingProvider(holdFile?: string): Promise<{
 }> {
   const requests: string[] = [];
   const sockets = new Set<import("node:net").Socket>();
+  // После close() барьер больше не держит запрос: иначе цикл ожидания с таймером
+  // переживает упавший тест (барьер не снят) и держит node --test живым до внешнего
+  // таймаута.
+  let closed = false;
   const server: Server = createServer((request, response) => {
     let body = "";
     request.setEncoding("utf8");
@@ -40,9 +51,15 @@ async function startLoggingProvider(holdFile?: string): Promise<{
       void (async () => {
         requests.push(body);
         const summary = body.includes(SUMMARY_PROMPT);
-        while (summary && holdFile !== undefined && existsSync(holdFile)) {
+        while (
+          summary &&
+          !closed &&
+          holdFile !== undefined &&
+          existsSync(holdFile)
+        ) {
           await new Promise((resolve) => setTimeout(resolve, 25));
         }
+        if (closed) return;
         if (summary) {
           response.writeHead(200, { "content-type": "application/json" });
           response.end(
@@ -107,10 +124,35 @@ async function startLoggingProvider(holdFile?: string): Promise<{
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     requests,
     close: async () => {
+      closed = true;
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+// Хвост трассы eve и журналов канала: по нему видно, на каком событии встал ход.
+async function failureTrace(data: string): Promise<string> {
+  const lines: string[] = [];
+  const trace = await readdir(join(data, "trace")).catch(() => []);
+  for (const file of trace.sort()) {
+    for (const line of (await readFile(join(data, "trace", file), "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .slice(-30)) {
+      const row = JSON.parse(line) as Record<string, unknown>;
+      lines.push(`trace ${String(row.ts)} ${String(row.turn)} ${String(row.name)}`);
+    }
+  }
+  for (const file of [
+    "restart-hang-events.jsonl",
+    "restart-hang-compactions.jsonl",
+    "restart-hang-replies.jsonl",
+  ]) {
+    const text = await readFile(join(data, file), "utf8").catch(() => "(none)\n");
+    lines.push(`${file}: ${text.trim()}`);
+  }
+  return lines.join("\n");
 }
 
 void test(
@@ -136,8 +178,13 @@ void test(
     t.after(async () => {
       await stopEve(eve);
       await provider.close();
-      if (completed) await rm(sandbox, { recursive: true, force: true });
-      else console.log(`failure sandbox kept at ${sandbox}`);
+      if (completed) {
+        await rm(sandbox, { recursive: true, force: true });
+        return;
+      }
+      // Причина провала должна быть видна в выводе проверки, а не только в песочнице.
+      console.log(`failure sandbox kept at ${sandbox}`);
+      console.log(await failureTrace(join(sandbox, "app/data")));
     });
 
     const app = await prepareApp(sandbox);
