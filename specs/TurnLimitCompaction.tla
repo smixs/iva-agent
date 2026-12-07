@@ -31,6 +31,11 @@ ConsiderCompaction == /\ phase = "boundary"
                       /\ compactionAsked' = TRUE
                       /\ UNCHANGED <<granted, cancelled, usageKnown, hiddenBulk>>
 
+StartNextStep == /\ phase = "boundary"
+                 /\ (~hiddenBulk \/ ~usageKnown \/ compactionAsked \/ HideUsageWithEphemeral)
+                 /\ phase' = "running"
+                 /\ UNCHANGED <<granted, cancelled, usageKnown, hiddenBulk, compactionAsked>>
+
 HitLimit == /\ phase = "running" /\ ~granted /\ ~OwnerAuto
             /\ phase' = "parked"
             /\ UNCHANGED <<granted, cancelled, usageKnown, hiddenBulk, compactionAsked>>
@@ -57,7 +62,7 @@ ApplyCompaction == /\ compactionAsked /\ hiddenBulk
                    /\ hiddenBulk' = FALSE
                    /\ UNCHANGED <<phase, granted, cancelled, usageKnown, compactionAsked>>
 
-Next == FinishStep \/ ConsiderCompaction \/ HitLimit \/ AutoContinue
+Next == FinishStep \/ ConsiderCompaction \/ StartNextStep \/ HitLimit \/ AutoContinue
         \/ Continue \/ Cancel \/ NewMessage \/ ApplyCompaction
 Spec == Init /\ [][Next]_vars
 
