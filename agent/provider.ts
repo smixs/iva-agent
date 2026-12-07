@@ -53,6 +53,11 @@ import { repeatGuardMiddleware } from "./lib/repeat-guard.ts";
 import { generateViaStream } from "./lib/generate-via-stream.ts";
 import { compactionUsageMiddleware, type UsageLabel } from "./lib/usage-tap.ts";
 import { isRecord } from "../packages/guards/index.ts";
+import {
+  ACP_TURN_AUTH_ENV,
+  encodeAcpTurnAuth,
+  type AcpTurnAuth,
+} from "./lib/acp-turn-auth.ts";
 
 type WrappableModel = Parameters<typeof wrapLanguageModel>[0]["model"];
 type ModelStreamPart =
@@ -890,6 +895,8 @@ export function makeTextModel(options: {
   // Чей шаг ведёт модель: расход компактации eve уходит в usage.jsonl под этим ходом.
   usage?: UsageLabel;
   env?: NodeJS.ProcessEnv;
+  // auth хода: на пути antigravity по нему мост инструментов знает чат хода.
+  turnAuth?: AcpTurnAuth | null;
 }) {
   const targetProvider = options.provider ?? providerName;
   const targetModel = options.model ?? providerConfig.textModel;
@@ -900,6 +907,7 @@ export function makeTextModel(options: {
       options.usage,
       targetProvider,
       options.env,
+      options.turnAuth ?? null,
     ),
     middleware: [
       repeatGuardMiddleware,
@@ -974,8 +982,9 @@ function antigravityPermissions(env: NodeJS.ProcessEnv): AcpPermissionProfile {
   return "autonomous";
 }
 
-async function resolveAntigravityMcpServers(
+export async function resolveAntigravityMcpServers(
   env: NodeJS.ProcessEnv,
+  turnAuth: AcpTurnAuth | null = null,
 ): Promise<AcpMcpServer[]> {
   const specs: AcpMcpServer[] = [];
   const root = process.cwd();
@@ -993,6 +1002,12 @@ async function resolveAntigravityMcpServers(
       { name: "ASSISTANT_DATA_DIR", value: data },
       { name: "ASSISTANT_VAULT_DIR", value: vault },
     ];
+    // Чат хода: без него helper отказывает, а remind/send_file уходят в запасной чат.
+    if (turnAuth !== null)
+      bridgeEnv.push({
+        name: ACP_TURN_AUTH_ENV,
+        value: encodeAcpTurnAuth(turnAuth),
+      });
     specs.push({
       name: "iva-tools",
       command: process.execPath,
@@ -1052,6 +1067,7 @@ export function makeAntigravityModel(
     sessionId?: string;
     env?: NodeJS.ProcessEnv;
     withTools?: boolean;
+    turnAuth?: AcpTurnAuth | null;
   } = {},
 ) {
   const env = options.env ?? process.env;
@@ -1068,7 +1084,7 @@ export function makeAntigravityModel(
     mcpServers:
       options.withTools === false
         ? []
-        : () => resolveAntigravityMcpServers(env),
+        : () => resolveAntigravityMcpServers(env, options.turnAuth ?? null),
   });
 }
 
@@ -1078,6 +1094,7 @@ function makeBareTextModel(
   usage?: UsageLabel,
   targetProvider: ModelProviderName = providerName,
   env: NodeJS.ProcessEnv = process.env,
+  turnAuth: AcpTurnAuth | null = null,
 ) {
   // Codex-подписка говорит на Responses API — отдельная модель-фабрика (@ai-sdk/openai).
   // Claude-подписка — тоже своя модель: рукописная LanguageModelV4 поверх Claude Code CLI
@@ -1092,7 +1109,7 @@ function makeBareTextModel(
       attemptMiddleware: modelFirstChunkDeadlineMiddleware,
     });
   if (targetProvider === "antigravity")
-    return makeAntigravityModel(model, { sessionId, env });
+    return makeAntigravityModel(model, { sessionId, env, turnAuth });
   if (targetProvider === "opencode")
     return makeOpenCodeModel(
       model,
