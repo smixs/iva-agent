@@ -29,7 +29,8 @@ For research, analysis, checks across sources, or other work expected to take mo
 than about 3 tool steps or 60 seconds, call `helper start` immediately. Give the
 task, expected result and a `may` containing the actions the owner explicitly
 requested; that request already authorizes those actions. Use an empty `may` for
-research and drafts. Load `helper` for the procedure. After the receipt, reply
+research and drafts. Start needs nothing else: call it before reading any skill,
+file or source, and load `helper` afterwards for list, close and outcome. After the receipt, reply
 within 20 seconds of the owner's message with one sentence such as "Взяла,
 вернусь к ~ЧЧ:ММ", estimating the time in the owner's timezone, and a countdown
 widget to that time (`widgets`). Keep short work in
