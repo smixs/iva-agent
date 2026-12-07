@@ -116,6 +116,8 @@ import {
 import { createCurrentMessages } from "#harness/current-messages.js";
 import {
   accumulateTurnUsage,
+  bumpSessionRuntimeUsageLimits,
+  getSessionUsageLimitViolation,
   getTurnUsageState,
   setTurnUsageState,
   type TokenUsageDelta,
@@ -1658,6 +1660,41 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
       return pendingWorkflowInterrupt;
     }
 
+    // Iva's owner chats opt in through an auth attribute: the session guard
+    // still stops background/service turns, but the owner's conversation
+    // continues without an English HITL prompt. The grant is the same
+    // runtime bump a manual "continue" would apply; compaction starts now so
+    // the next step stops rereading the oversized history.
+    const autoContinuesSessionLimit =
+      ctx?.get(ParentSessionKey) === undefined &&
+      [ctx?.get(InitiatorAuthKey), ctx?.get(AuthKey)].some(
+        (auth) => auth?.attributes?.iva_session_limit_auto_continue === "1",
+      );
+    const sessionUsageViolation = getSessionUsageLimitViolation(session);
+    if (
+      autoContinuesSessionLimit &&
+      sessionUsageViolation?.kind === "input" &&
+      session.limits?.maxTokenCostUsdPerSession === undefined
+    ) {
+      session = bumpSessionRuntimeUsageLimits(session);
+      session = {
+        ...session,
+        compaction: { ...session.compaction, manualRequested: true },
+      };
+      await scheduleSessionCompaction({
+        auth: ctx?.get(AuthKey) ?? null,
+        emit,
+        emissionState,
+        historyProjector: config.historyProjector,
+        messages: [...messages],
+        model,
+        promptMessages: createModelMessages(messages),
+        resolveModel: config.resolveModel,
+        runtimeIdentity: config.runtimeIdentity,
+        session,
+      });
+    }
+
     const limitResult = await enforceSessionUsageLimit({
       config,
       emit,
@@ -1945,10 +1982,7 @@ export function createToolLoopHarness(config: ToolLoopHarnessConfig): StepFn {
       config,
       emit,
       emissionState,
-      durableModelPromptMessageCount:
-        ephemeralContextMessages.length === 0
-          ? projectedMessages.length
-          : undefined,
+      durableModelPromptMessageCount: messages.length,
       promptMessages: messages,
       result,
       runStep,
@@ -3454,8 +3488,13 @@ function compactionDecision(input: {
       state: input.session.state,
     }) ?? promptMessages;
   const manualRequested = input.session.compaction.manualRequested === true;
+  // The stored count is anchored to durable history positions. Measure the
+  // same series here: model-visible ephemeral context (clock, channel metadata)
+  // is not durable and its length may change between turns. The model-reported
+  // count still carries the fixed prompt/tools/ACP-resident bulk of the last
+  // step; only the newly appended durable tail is estimated.
   const inputTokenCount = getInputTokenCount(
-    projectedPromptMessages,
+    input.messages,
     input.session.compaction,
   );
   const gatedOut =

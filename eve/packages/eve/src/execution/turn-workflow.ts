@@ -43,6 +43,10 @@ import { TurnExecutionCursor } from "#execution/turn-execution-cursor.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import { turnStep } from "#execution/workflow-steps.js";
+import {
+  detectSessionLimitContinuationDecision,
+  type SessionLimitContinuationDecision,
+} from "#execution/session-limit-continuation-grant.js";
 import { activeTurnId } from "#harness/active-turn-id.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
@@ -97,6 +101,10 @@ async function runTurnOwnedWorkflow(input: TurnWorkflowInput): Promise<void> {
     `${inbox.token}:delivery:${String(deliveryRequestSeq++)}`;
   const bufferedDeliveries: DeliverHookPayload[] = [];
   let nextStepInput = input.stepInput.input;
+  const sessionLimitContinuation = detectSessionLimitContinuationDecision({
+    payload: input.stepInput.input,
+    sessionState: input.stepInput.sessionState,
+  });
   let ownsInbox = false;
   let workflowToolRunChannels: WorkflowToolRunOwnerChannels | undefined;
   let cancellation: TurnCancellationControl | undefined;
@@ -165,7 +173,12 @@ async function runTurnOwnedWorkflow(input: TurnWorkflowInput): Promise<void> {
           serializedContext: result.serializedContext,
           sessionState: result.backgroundTaskState ?? result.sessionState,
         });
-        await finishCancelledTurn({ bufferedDeliveries, cancellation, cursor });
+        await finishCancelledTurn({
+          bufferedDeliveries,
+          cancellation,
+          cursor,
+          sessionLimitContinuation,
+        });
         return;
       }
 
@@ -188,7 +201,12 @@ async function runTurnOwnedWorkflow(input: TurnWorkflowInput): Promise<void> {
         // stable ID after a cancelled turn. The epilogue runs in the driver
         // (`settleCancelledTurnStep`), not as a step in this run, where queued
         // cancel wakes could re-dispatch it.
-        await finishCancelledTurn({ bufferedDeliveries, cancellation, cursor });
+        await finishCancelledTurn({
+          bufferedDeliveries,
+          cancellation,
+          cursor,
+          sessionLimitContinuation,
+        });
         return;
       }
 
@@ -246,7 +264,12 @@ async function runTurnOwnedWorkflow(input: TurnWorkflowInput): Promise<void> {
           continue;
         }
         if (results === "cancel-turn") {
-          await finishCancelledTurn({ bufferedDeliveries, cancellation, cursor });
+          await finishCancelledTurn({
+            bufferedDeliveries,
+            cancellation,
+            cursor,
+            sessionLimitContinuation,
+          });
           return;
         }
         nextStepInput = { kind: "runtime-action-result", ...results };
@@ -302,6 +325,7 @@ async function finishCancelledTurn(input: {
   readonly bufferedDeliveries: readonly DeliverHookPayload[];
   readonly cancellation: TurnCancellationControl | undefined;
   readonly cursor: TurnExecutionCursor;
+  readonly sessionLimitContinuation?: SessionLimitContinuationDecision;
 }): Promise<void> {
   const cancellation =
     input.cancellation?.signal.aborted === true ? await input.cancellation.payload : undefined;
@@ -318,7 +342,13 @@ async function finishCancelledTurn(input: {
   await input.cancellation?.dispose();
   await input.cursor.finish(
     { sessionState: input.cursor.sessionState },
-    { cancelled: true, kind: "park" },
+    {
+      cancelled: true,
+      kind: "park",
+      ...(input.sessionLimitContinuation === undefined
+        ? {}
+        : { sessionLimitContinuation: input.sessionLimitContinuation }),
+    },
     input.bufferedDeliveries,
   );
 }
