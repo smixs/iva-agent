@@ -300,6 +300,9 @@ export function buildAcpChildEnv(
   if (pathEntries.length > 0) {
     out.PATH = pathEntries.join(delimiter);
   }
+  // agy runs the model's shell commands itself, past agent/tools/bash.ts: mark them
+  // as a model turn so the CLI keeps its turn rails (ADR-0009).
+  out.IVA_AGENT_TURN = "1";
   return out;
 }
 
