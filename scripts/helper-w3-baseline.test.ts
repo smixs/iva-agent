@@ -37,11 +37,40 @@ const projection = (v: unknown): unknown =>
         : value,
     ),
   ) as { tools: unknown[]; ruPrefix: unknown[] };
+// Since da29215e eve prepares compaction in the background and never blocks
+// the step on it, so the 91dd9bb6 golden `compaction.completed` now lands right
+// after `step.started` instead of right before it. Only that pair moves.
+// `compaction.requested` is emitted before the compaction model resolves, so it
+// names the session model reference (the one `step.started` reports).
+type Payload = { type?: unknown; data?: Record<string, unknown> };
+const detachedCompaction = <T>(events: T[], type: (e: T) => unknown): T[] => {
+  const at = events.findIndex((e) => type(e) === "compaction.completed");
+  if (at < 0 || type(events[at + 1]) !== "step.started") return events;
+  const out = [...events];
+  [out[at], out[at + 1]] = [out[at + 1], out[at]];
+  return out;
+};
+const detachedPayloads = (payloads: Payload[]): Payload[] => {
+  const step = payloads.find((p) => p.type === "step.started");
+  return detachedCompaction(payloads, (p) => p.type).map((p) =>
+    p.type === "compaction.requested" && step?.data?.modelId !== undefined
+      ? { ...p, data: { ...p.data, modelId: step.data.modelId } }
+      : p,
+  );
+};
 for (const mode of ["conversation", "task"] as const)
   for (const scenario of eventCases)
     test(`91dd9bb6 complete events/history/state/manifest/prefix ${mode}/${scenario}`, async (t) => {
       const expected = base.cases[`${mode}/${scenario}`];
-      const { clock, wireKey, ...rest } = expected;
+      const { clock, wireKey, ...golden } = expected;
+      const rest =
+        scenario === "compaction"
+          ? {
+              ...golden,
+              initial: detachedCompaction(golden.initial as string[], (e) => e),
+              payloads: detachedPayloads(golden.payloads as Payload[]),
+            }
+          : golden;
       t.mock.timers.enable({ apis: ["Date"], now: Number(clock) });
       assert.equal(typeof wireKey, "string");
       assert.deepEqual(
