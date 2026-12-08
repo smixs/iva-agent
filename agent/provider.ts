@@ -53,6 +53,8 @@ import { repeatGuardMiddleware } from "./lib/repeat-guard.ts";
 import { generateViaStream } from "./lib/generate-via-stream.ts";
 import { compactionUsageMiddleware, type UsageLabel } from "./lib/usage-tap.ts";
 import { isRecord } from "../packages/guards/index.ts";
+import { getActiveBrokerEnv } from "eve/core/tool-loop";
+import { compactionThreshold } from "./lib/compaction.ts";
 
 type WrappableModel = Parameters<typeof wrapLanguageModel>[0]["model"];
 type ModelStreamPart =
@@ -988,11 +990,19 @@ async function resolveAntigravityMcpServers(
     ["iva-acp-tools-mcp", "ts"].join("."),
   );
   if (existsSync(bridgeScript)) {
+    const activeBroker = getActiveBrokerEnv();
     const bridgeEnv: Array<{ name: string; value: string }> = [
       { name: "IVA_ROOT", value: root },
       { name: "ASSISTANT_DATA_DIR", value: data },
       { name: "ASSISTANT_VAULT_DIR", value: vault },
     ];
+    if (activeBroker !== undefined) {
+      // Server-owned Tool Broker: short-lived per-turn capability token, zero auth secrets in agy env.
+      bridgeEnv.push(
+        { name: "IVA_BROKER_URL", value: activeBroker.brokerUrl },
+        { name: "IVA_BROKER_TOKEN", value: activeBroker.brokerToken },
+      );
+    }
     specs.push({
       name: "iva-tools",
       command: process.execPath,
@@ -1058,6 +1068,7 @@ export function makeAntigravityModel(
   const root = process.cwd();
   const rawVault = (env.ASSISTANT_VAULT_DIR ?? "").trim();
   const vault = resolve(root, rawVault || "vault");
+  const activeBroker = getActiveBrokerEnv();
   return makeAntigravityAcpModel(model, {
     sessionId: options.sessionId,
     dataDir: resolve(root, dataDir()),
@@ -1065,6 +1076,9 @@ export function makeAntigravityModel(
     thinkingEffort: antigravityThinkingEffort(env),
     permissions: antigravityPermissions(env),
     env,
+    compactionEpoch: activeBroker?.compactionEpoch,
+    compactionThresholdTokens: compactionThreshold(providerConfig.contextWindow),
+    onProgress: activeBroker?.onProgress,
     mcpServers:
       options.withTools === false
         ? []

@@ -18,8 +18,7 @@ import type {
 } from "@ai-sdk/provider";
 import type { ModelMessage } from "ai";
 import fc from "fast-check";
-import { compactMessages } from "../../node_modules/eve/dist/src/harness/compaction.js";
-import { renderResumptionReplay } from "../../node_modules/eve/dist/src/harness/compaction-prompt.js";
+import { compactMessages, renderResumptionReplay } from "eve/core/compaction";
 import { MAX_ATTACHED_IMAGES } from "./attachment-ref.ts";
 import {
   ACP_SESSIONS_FILENAME,

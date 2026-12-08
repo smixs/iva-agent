@@ -460,9 +460,79 @@ function extractId(msg: Record<string, unknown>): {
  * Handle one newline-delimited JSON-RPC 2.0 message from `agy acp` / MCP client.
  * Returns a JSON-RPC response object for requests, or `null` for notifications and blank lines.
  */
+/**
+ * Thin MCP dispatcher forwarding `tools/list` and `tools/call` to Iva's in-server
+ * Tool Broker (Goal 2): exposes ALL 16+ Iva tools, `load_skill`, `todo`,
+ * `connection_search`, `telegram-userbot`, and plugins under server-side auth,
+ * unified trace events, spill-to-file capping, and `/stop` cancellation.
+ */
+export function createBrokerToolsDispatcher(
+  brokerUrl: string,
+  brokerToken: string,
+  fetchImpl: typeof fetch = fetch,
+): IvaToolsDispatcher {
+  const base = brokerUrl.replace(/\/$/u, "");
+  const headers = {
+    "content-type": "application/json",
+    authorization: `Bearer ${brokerToken}`,
+  };
+  return {
+    async listTools(): Promise<readonly McpToolDefinition[]> {
+      const res = await fetchImpl(`${base}/iva/v1/broker/tools/list`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ compact: true, excludeNativeHostTools: true }),
+      });
+      if (!res.ok) {
+        throw new Error(`Tool broker listTools failed HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as { tools?: readonly McpToolDefinition[] };
+      return data.tools ?? [];
+    },
+    async callTool(
+      name: string,
+      args: unknown,
+      signal?: AbortSignal,
+    ): Promise<McpToolResult> {
+      const res = await fetchImpl(`${base}/iva/v1/broker/tools/call`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name, arguments: args ?? {} }),
+        signal,
+      });
+      if (!res.ok) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                error: `Tool broker callTool failed HTTP ${res.status}`,
+              }),
+            },
+          ],
+        };
+      }
+      const data = (await res.json()) as {
+        readonly output?: unknown;
+        readonly isError?: boolean;
+      };
+      const text =
+        typeof data.output === "string"
+          ? data.output
+          : JSON.stringify(data.output ?? null);
+      return {
+        ...(data.isError ? { isError: true } : {}),
+        content: [{ type: "text", text }],
+      };
+    },
+  };
+}
+
 export async function handleMcpLine(
   line: string,
   dispatcher: IvaToolsDispatcher,
+  signal?: AbortSignal,
 ): Promise<JsonRpcResponse | null> {
   const trimmed = line.trim();
   if (!trimmed) return null;
@@ -544,7 +614,11 @@ export async function handleMcpLine(
           },
         };
       }
-      const result = await dispatcher.callTool(params.name, params.arguments);
+      const result = await dispatcher.callTool(
+        params.name,
+        params.arguments,
+        signal,
+      );
       return { jsonrpc: "2.0", id, result };
     }
 
@@ -714,18 +788,68 @@ export async function runStdioServer(): Promise<void> {
     }
   }
 
-  const dispatcher = createIvaToolsDispatcher();
+  const brokerUrl = process.env.IVA_BROKER_URL?.trim();
+  const brokerToken = process.env.IVA_BROKER_TOKEN?.trim();
+  const dispatcher =
+    brokerUrl && brokerToken
+      ? createBrokerToolsDispatcher(brokerUrl, brokerToken)
+      : createIvaToolsDispatcher();
   const rl = createInterface({
     input: process.stdin,
     crlfDelay: Infinity,
   });
 
+  const inFlight = new Map<string, AbortController>();
+  const pending: Promise<void>[] = [];
+
   for await (const line of rl) {
-    const response = await handleMcpLine(line, dispatcher);
-    if (response !== null) {
-      process.stdout.write(`${JSON.stringify(response)}\n`);
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      process.stdout.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`,
+      );
+      continue;
     }
+    if (
+      isRecord(parsed) &&
+      parsed.method === "notifications/cancelled" &&
+      isRecord(parsed.params) &&
+      parsed.params.requestId !== undefined
+    ) {
+      const rid = parsed.params.requestId;
+      const targetKey =
+        typeof rid === "string" || typeof rid === "number"
+          ? String(rid)
+          : JSON.stringify(rid);
+      inFlight.get(targetKey)?.abort(new Error("Cancelled by ACP client"));
+      inFlight.delete(targetKey);
+      continue;
+    }
+    const rawId = isRecord(parsed) ? parsed.id : undefined;
+    const idKey =
+      rawId === undefined
+        ? null
+        : typeof rawId === "string" || typeof rawId === "number"
+          ? String(rawId)
+          : JSON.stringify(rawId);
+    const ac = new AbortController();
+    if (idKey !== null) inFlight.set(idKey, ac);
+    const task = handleMcpLine(trimmed, dispatcher, ac.signal)
+      .then((response) => {
+        if (response !== null) {
+          process.stdout.write(`${JSON.stringify(response)}\n`);
+        }
+      })
+      .finally(() => {
+        if (idKey !== null) inFlight.delete(idKey);
+      });
+    pending.push(task);
   }
+  await Promise.allSettled(pending);
 }
 
 if (isExecutedAsMain(import.meta.url)) {

@@ -17,7 +17,7 @@
 //      короткой паузы (1500 мс) снимается вся detached-группа процесса (`SIGTERM -> SIGKILL`).
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -115,6 +115,10 @@ export type AcpSessionRecord = {
   readonly acpSessionId: string;
   readonly model: string;
   readonly thoughtLevel?: string;
+  readonly compactionEpoch?: number;
+  readonly pendingCheckpointSummary?: string;
+  readonly lastPeakInputTokens?: number;
+  readonly systemPromptHash?: string;
   readonly updatedAt: string;
 };
 
@@ -160,6 +164,15 @@ export type AntigravityAcpModelOptions = {
   readonly cancelGraceMs?: number;
   /** Grace period between SIGTERM and SIGKILL on process shutdown (default 1_000ms). */
   readonly exitGraceMs?: number;
+  /** Durable compaction epoch from Iva session store; forces fresh session/new when incremented. */
+  readonly compactionEpoch?: number;
+  /** Per-request input-token threshold above which the ACP session rotates cleanly (default 250_000). */
+  readonly compactionThresholdTokens?: number;
+  /** Structured side-channel callback for ACP tool_call/plan progress (T3 Code pattern). */
+  readonly onProgress?: (
+    label: string,
+    phase: "started" | "completed" | "failed",
+  ) => void;
 };
 
 const VALID_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -780,10 +793,20 @@ function parsePersistedSessions(
     const updatedAt = asString(entry.updatedAt);
     if (!acpSessionId || !model || !updatedAt) continue;
     const thoughtLevel = asString(entry.thoughtLevel);
+    const compactionEpoch = asNonNegativeInt(entry.compactionEpoch);
+    const pendingCheckpointSummary = asString(entry.pendingCheckpointSummary);
+    const lastPeakInputTokens = asNonNegativeInt(entry.lastPeakInputTokens);
+    const systemPromptHash = asString(entry.systemPromptHash);
     result[eveSessionId] = {
       acpSessionId,
       model,
       ...(thoughtLevel !== undefined ? { thoughtLevel } : {}),
+      ...(compactionEpoch !== undefined ? { compactionEpoch } : {}),
+      ...(pendingCheckpointSummary !== undefined
+        ? { pendingCheckpointSummary }
+        : {}),
+      ...(lastPeakInputTokens !== undefined ? { lastPeakInputTokens } : {}),
+      ...(systemPromptHash !== undefined ? { systemPromptHash } : {}),
       updatedAt,
     };
   }
@@ -864,6 +887,20 @@ export class AcpSessionStore {
       model: record.model,
       ...(record.thoughtLevel !== undefined && record.thoughtLevel.length > 0
         ? { thoughtLevel: record.thoughtLevel }
+        : {}),
+      ...(record.compactionEpoch !== undefined
+        ? { compactionEpoch: record.compactionEpoch }
+        : {}),
+      ...(record.pendingCheckpointSummary !== undefined &&
+      record.pendingCheckpointSummary.length > 0
+        ? { pendingCheckpointSummary: record.pendingCheckpointSummary }
+        : {}),
+      ...(record.lastPeakInputTokens !== undefined
+        ? { lastPeakInputTokens: record.lastPeakInputTokens }
+        : {}),
+      ...(record.systemPromptHash !== undefined &&
+      record.systemPromptHash.length > 0
+        ? { systemPromptHash: record.systemPromptHash }
         : {}),
       updatedAt: record.updatedAt ?? new Date().toISOString(),
     };
@@ -1476,6 +1513,35 @@ function extractChunkText(update: JsonRecord): string {
   return "";
 }
 
+export function friendlyAcpProgressLabel(
+  kind: "tool_call" | "tool_call_update" | "plan",
+  update: JsonRecord,
+): string {
+  if (kind === "plan") return "обновляю план";
+  const rawName = (
+    asString(update.toolName) ??
+    asString(update.title) ??
+    asString(update.kind) ??
+    ""
+  ).toLowerCase();
+  if (/update_steps|plan/u.test(rawName)) return "обновляю план";
+  if (/memory_search|write_card/u.test(rawName)) return "работаю с памятью";
+  if (/web_search|search_web|web_fetch/u.test(rawName)) return "ищу в интернете";
+  if (/helper|invoke_subagent|subagent/u.test(rawName)) return "работаю с помощником";
+  if (/remind|schedule/u.test(rawName)) return "настраиваю напоминание";
+  if (/send_file/u.test(rawName)) return "отправляю файл";
+  if (/load_skill/u.test(rawName)) return "читаю инструкцию";
+  if (/read_file|grep|glob/u.test(rawName)) return "читаю файлы";
+  if (/write_file|edit_file/u.test(rawName)) return "правлю файлы";
+  if (/run_command|bash|terminal/u.test(rawName)) return "выполняю команду";
+  if (/telegram/u.test(rawName)) return "проверяю Telegram";
+  return "работаю над задачей";
+}
+
+function hashSystemPrompt(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
 function formatAcpActivityProgress(
   kind: "tool_call" | "tool_call_update" | "plan",
   update: JsonRecord,
@@ -2031,6 +2097,7 @@ async function runAcpTurn(params: {
     const emitter = new AcpStreamEmitter(controller);
     let streamingActive = false;
     let streamedUsage: AcpUsage | undefined;
+    let peakUpdateInputTokens = 0;
     let assistantText = "";
 
     proc.setNotificationHandler((method, notificationParams) => {
@@ -2057,9 +2124,21 @@ async function runAcpTurn(params: {
       ) {
         const progress = formatAcpActivityProgress(kind, update);
         if (progress.length > 0) emitter.pushReasoning(progress);
+        const status = asString(update.status);
+        const phase =
+          status === "failed"
+            ? "failed"
+            : status === "completed"
+              ? "completed"
+              : "started";
+        modelOptions.onProgress?.(friendlyAcpProgressLabel(kind, update), phase);
       } else if (kind === "usage_update") {
         const parsed = parseAcpUsage(update.usage ?? update);
-        if (parsed !== undefined) streamedUsage = parsed;
+        if (parsed !== undefined) {
+          streamedUsage = parsed;
+          const stepIn = parsed.inputTokens ?? 0;
+          if (stepIn > peakUpdateInputTokens) peakUpdateInputTokens = stepIn;
+        }
       }
     });
 
@@ -2145,10 +2224,32 @@ async function runAcpTurn(params: {
       // where Eve applies that checkpoint, can still rotate the ACP session.
       pendingCompactionCheckpoints.delete(pendingCompactionKey);
     }
-    const savedSession =
-      isDurable && store !== undefined && !rotateForAppliedCompaction
-        ? store.get(normalizedSessionId)
+    const storedBefore =
+      isDurable && store !== undefined ? store.get(normalizedSessionId) : undefined;
+    const diskPendingSummary =
+      pendingCompactionSummary === undefined
+        ? storedBefore?.pendingCheckpointSummary?.trim()
         : undefined;
+    const epochChanged =
+      modelOptions.compactionEpoch !== undefined &&
+      storedBefore !== undefined &&
+      modelOptions.compactionEpoch > (storedBefore.compactionEpoch ?? 0);
+    const thresholdTokens = modelOptions.compactionThresholdTokens ?? 250_000;
+    const contextOverThreshold =
+      storedBefore !== undefined &&
+      (storedBefore.lastPeakInputTokens ?? 0) >= thresholdTokens;
+    const durablePendingSummary = pendingCompactionSummary ?? diskPendingSummary;
+    const rotateForDurableCompaction =
+      rotateForAppliedCompaction ||
+      epochChanged ||
+      contextOverThreshold ||
+      (diskPendingSummary !== undefined &&
+        compactionCheckpointIndex(extracted.conversationEntries, diskPendingSummary) >= 0);
+    const savedSession =
+      isDurable && store !== undefined && !rotateForDurableCompaction
+        ? storedBefore
+        : undefined;
+    const currentSystemPromptHash = hashSystemPrompt(extracted.systemPrompt);
 
     const createNewSession = async (
       systemPrompt = extracted.systemPrompt,
@@ -2196,10 +2297,10 @@ async function runAcpTurn(params: {
       }
     } else {
       acpSessionId = await createNewSession(
-        rotateForAppliedCompaction && pendingCompaction !== undefined
+        rotateForDurableCompaction && durablePendingSummary !== undefined
           ? buildCheckpointSessionSystemPrompt(
               extracted.systemPrompt,
-              pendingCompaction.summary,
+              durablePendingSummary,
             )
           : extracted.systemPrompt,
       );
@@ -2243,7 +2344,13 @@ async function runAcpTurn(params: {
 
     if (signal.aborted) throw abortReasonOf(signal);
 
-    const saveDurableRecord = (sessionIdToSave: string): void => {
+    const saveDurableRecord = (
+      sessionIdToSave: string,
+      extra?: {
+        readonly pendingCheckpointSummary?: string;
+        readonly lastPeakInputTokens?: number;
+      },
+    ): void => {
       if (store === undefined) return;
       store.set(normalizedSessionId, {
         acpSessionId: sessionIdToSave,
@@ -2251,21 +2358,35 @@ async function runAcpTurn(params: {
         ...(resolvedThoughtLevel !== undefined
           ? { thoughtLevel: resolvedThoughtLevel }
           : {}),
+        ...(modelOptions.compactionEpoch !== undefined
+          ? { compactionEpoch: modelOptions.compactionEpoch }
+          : storedBefore?.compactionEpoch !== undefined
+            ? { compactionEpoch: storedBefore.compactionEpoch }
+            : {}),
+        ...(extra?.pendingCheckpointSummary !== undefined
+          ? { pendingCheckpointSummary: extra.pendingCheckpointSummary }
+          : {}),
+        ...(extra?.lastPeakInputTokens !== undefined
+          ? { lastPeakInputTokens: extra.lastPeakInputTokens }
+          : {}),
+        systemPromptHash: currentSystemPromptHash,
       });
     };
 
-    if (isDurable && !rotateForAppliedCompaction) {
-      saveDurableRecord(acpSessionId);
+    if (isDurable && !rotateForDurableCompaction) {
+      saveDurableRecord(acpSessionId, {
+        lastPeakInputTokens: storedBefore?.lastPeakInputTokens,
+      });
     }
 
     const rotatedHistory =
-      rotateForAppliedCompaction && pendingCompaction !== undefined
+      rotateForDurableCompaction && durablePendingSummary !== undefined
         ? historyWithoutCompactionCheckpoint(
             extracted.history,
-            pendingCompaction.summary,
+            durablePendingSummary,
           )
         : undefined;
-    const promptBlocks = buildPromptBlocks(extracted, {
+    const rawPromptBlocks = buildPromptBlocks(extracted, {
       includeHistory: !didResume,
       ...(rotatedHistory !== undefined
         ? {
@@ -2278,6 +2399,21 @@ async function runAcpTurn(params: {
         : {}),
       responseFormat: callOptions.responseFormat,
     });
+    // On session/resume, if dynamic system instructions/skills changed since session/new,
+    // prepend a compact update header so resumed ACP sessions never run on stale rules/skills.
+    const promptBlocks: AcpPromptBlock[] =
+      didResume &&
+      storedBefore?.systemPromptHash !== undefined &&
+      storedBefore.systemPromptHash !== currentSystemPromptHash &&
+      extracted.systemPrompt.length > 0
+        ? [
+            {
+              type: "text",
+              text: `<updated_turn_context>\n${extracted.systemPrompt.slice(-6000)}\n</updated_turn_context>`,
+            },
+            ...rawPromptBlocks,
+          ]
+        : rawPromptBlocks;
 
     streamingActive = true;
     let rawPromptResult: unknown;
@@ -2335,19 +2471,42 @@ async function runAcpTurn(params: {
         preCompactionEntriesAfterCheckpointCount:
           preCompactionSnapshot?.entriesAfterCheckpointCount ?? 0,
       });
+      // Persist checkpoint summary durably on disk so a server restart before the next
+      // turn STILL rotates the ACP session instead of resuming an unbounded context.
+      const existingRec = store.get(normalizedSessionId);
+      if (existingRec !== undefined) {
+        store.set(normalizedSessionId, {
+          ...existingRec,
+          pendingCheckpointSummary: summary,
+        });
+      }
     }
 
-    if (rotateForAppliedCompaction) {
-      saveDurableRecord(acpSessionId);
+    const observedPeakTokens = Math.max(
+      peakUpdateInputTokens,
+      rotateForDurableCompaction ? 0 : (storedBefore?.lastPeakInputTokens ?? 0),
+      // If usage_update wasn't emitted, estimate conservatively from turn usage capped
+      // against total input so long single-request contexts still trigger rotation.
+      peakUpdateInputTokens === 0
+        ? Math.min(resultUsage?.inputTokens ?? streamedUsage?.inputTokens ?? 0, thresholdTokens)
+        : 0,
+    );
+
+    if (rotateForDurableCompaction) {
+      saveDurableRecord(acpSessionId, { lastPeakInputTokens: 0 });
       if (pendingCompactionKey !== undefined) {
-        if (pendingCompactionSummary !== undefined) {
+        if (durablePendingSummary !== undefined) {
           rememberAppliedCompactionCheckpoint(
             pendingCompactionKey,
-            pendingCompactionSummary,
+            durablePendingSummary,
           );
         }
         pendingCompactionCheckpoints.delete(pendingCompactionKey);
       }
+    } else if (isDurable) {
+      saveDurableRecord(acpSessionId, {
+        lastPeakInputTokens: observedPeakTokens,
+      });
     }
 
     if (isDurable && pendingCompactionKey !== undefined) {

@@ -33,7 +33,8 @@ import type {
   LanguageModelV4StreamResult,
   LanguageModelV4Usage,
 } from "@ai-sdk/provider";
-import { classifyModelCallError } from "../node_modules/eve/dist/src/harness/model-call-error.js";
+import { classifyModelCallError } from "eve/core/tool-loop";
+import { compactMessages } from "eve/core/compaction";
 import { CLAUDE_TOOL_NAME_MAX, ClaudeCliError } from "./lib/claude-cli.ts";
 import { writeAuth, type CodexAuth, TOKEN_URL } from "./lib/codex-auth.ts";
 import { MODEL_PROVIDERS, MODEL_PROVIDER_NAMES } from "./lib/model-provider.ts";
@@ -2085,20 +2086,7 @@ await test("codex без сессии: prompt_cache_key — один ID проц
 // generateText той же моделью, что ведёт ход; без стрима каждый пересказ получал 400 и сессия
 // росла до FatalError (отчёт 07.10.2026, Ива 0.4.12). Проверка на проводе: что уходит в
 // /responses и как SSE Responses API становится результатом generateText.
-const { compactMessages } = (await import(
-  new URL("../node_modules/eve/dist/src/harness/compaction.js", import.meta.url)
-    .href
-)) as {
-  compactMessages: (
-    messages: unknown[],
-    model: unknown,
-    config: Record<string, number>,
-    providerOptions?: unknown,
-    telemetry?: unknown,
-    headers?: unknown,
-    abortSignal?: unknown,
-  ) => Promise<unknown[] | null>;
-};
+// compactMessages imported from eve/core/compaction above.
 
 function codexSse(text: string): Response {
   const message = {
