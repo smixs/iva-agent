@@ -1,0 +1,902 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { basename, extname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Allow Node 24 native TS execution to resolve TS-convention `.js` relative specifiers to `.ts`.
+let tsResolveHookInstalled = false;
+function ensureTsResolveHook(): void {
+  if (tsResolveHookInstalled) return;
+  tsResolveHookInstalled = true;
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      try {
+        return nextResolve(specifier, context);
+      } catch (err) {
+        if (specifier.endsWith(".js") && context.parentURL?.startsWith("file:")) {
+          const tsSpecifier = `${specifier.slice(0, -3)}.ts`;
+          try {
+            const parentDir = resolve(fileURLToPath(context.parentURL), "..");
+            if (existsSync(resolve(parentDir, tsSpecifier))) {
+              return nextResolve(tsSpecifier, context);
+            }
+          } catch {
+            // fall through to original error
+          }
+        }
+        throw err;
+      }
+    },
+  });
+}
+import { Cron } from "croner";
+import type { LanguageModel, ModelMessage } from "ai";
+import { extractBearerToken, routeAuth } from "./auth.ts";
+import { createMcpConnectionClient } from "./mcp-client.ts";
+import { SessionManager, type StoredSessionRecord } from "./sessions.ts";
+import { ToolBroker } from "./tool-broker.ts";
+import { runToolLoop, type ToolLoopStepModel } from "./tool-loop.ts";
+import type {
+  AgentConfig,
+  AuthFn,
+  Channel,
+  DynamicResolver,
+  HookContext,
+  HttpRouteDefinition,
+  McpConnectionDefinition,
+  MessageStreamEvent,
+  RouteHandlerArgs,
+  ScheduleDefinition,
+  Session,
+  SessionAuthContext,
+  SessionSendOptions,
+  SkillDefinition,
+  ToolDefinition,
+} from "./types.ts";
+
+interface LoadedHook {
+  readonly events: Readonly<Record<string, (event: unknown, ctx: HookContext) => void | Promise<void>>>;
+}
+
+interface LoadedAgentApp {
+  readonly agentConfig: AgentConfig;
+  readonly staticInstructions: string[];
+  readonly dynamicInstructions: DynamicResolver<unknown>[];
+  readonly tools: Map<string, ToolDefinition>;
+  readonly hooks: LoadedHook[];
+  readonly channels: Map<string, Channel>;
+  readonly eveChannelAuth: AuthFn<Request>[];
+  readonly schedules: ScheduleDefinition[];
+  readonly staticSkills: Map<string, SkillDefinition>;
+  readonly dynamicSkills: DynamicResolver<unknown>[];
+  readonly mcpConnections: Map<string, McpConnectionDefinition>;
+  readonly instrumentationSetup?: () => void | Promise<void>;
+}
+
+function parseFrontmatterSkill(raw: string, fallbackName: string): SkillDefinition {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/u.exec(raw);
+  if (!match) return { name: fallbackName, description: fallbackName, content: raw.trim() };
+  const header = match[1];
+  const body = match[2].trim();
+  const descMatch = /^description:\s*(.+)$/mu.exec(header);
+  const nameMatch = /^name:\s*(.+)$/mu.exec(header);
+  const unquote = (s: string) => s.trim().replace(/^["']|["']$/gu, "");
+  return {
+    name: nameMatch ? unquote(nameMatch[1]) : fallbackName,
+    description: descMatch ? unquote(descMatch[1]) : fallbackName,
+    content: body,
+  };
+}
+
+function listCodeFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => /\.(?:ts|mts|mjs|js)$/u.test(f) && !f.endsWith(".test.ts") && !f.endsWith(".d.ts"))
+    .sort()
+    .map((f) => join(dir, f));
+}
+
+async function importDefault(filePath: string): Promise<unknown> {
+  const mod = (await import(pathToFileURL(filePath).href)) as { default?: unknown };
+  return mod.default;
+}
+
+export async function loadAgentApp(rootDir: string): Promise<LoadedAgentApp> {
+  ensureTsResolveHook();
+  const agentDir = join(rootDir, "agent");
+  const agentConfig = (await importDefault(join(agentDir, "agent.ts"))) as AgentConfig;
+
+  const staticInstructions: string[] = [];
+  const dynamicInstructions: DynamicResolver<unknown>[] = [];
+  const rootMd = join(agentDir, "instructions.md");
+  if (existsSync(rootMd)) staticInstructions.push(readFileSync(rootMd, "utf8").trim());
+  const instrDir = join(agentDir, "instructions");
+  if (existsSync(instrDir)) {
+    for (const file of readdirSync(instrDir).sort()) {
+      const full = join(instrDir, file);
+      if (file.endsWith(".md")) {
+        staticInstructions.push(readFileSync(full, "utf8").trim());
+      } else if (/\.(?:ts|js)$/u.test(file) && !file.endsWith(".test.ts")) {
+        const val = await importDefault(full);
+        if (typeof val === "string") staticInstructions.push(val);
+        else if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "dynamic") {
+          dynamicInstructions.push(val as DynamicResolver<unknown>);
+        }
+      }
+    }
+  }
+
+  const tools = new Map<string, ToolDefinition>();
+  for (const file of listCodeFiles(join(agentDir, "tools"))) {
+    const val = await importDefault(file);
+    if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "tool") {
+      tools.set(basename(file, extname(file)), val as ToolDefinition);
+    }
+  }
+
+  const hooks: LoadedHook[] = [];
+  for (const file of listCodeFiles(join(agentDir, "hooks"))) {
+    const val = await importDefault(file);
+    if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "hook") {
+      hooks.push(val as LoadedHook);
+    }
+  }
+
+  const channels = new Map<string, Channel>();
+  let eveChannelAuth: AuthFn<Request>[] = [];
+  for (const file of listCodeFiles(join(agentDir, "channels"))) {
+    const val = await importDefault(file);
+    if (!val || typeof val !== "object") continue;
+    const kind = (val as { __eveKind?: string }).__eveKind;
+    if (kind === "eve-channel") {
+      eveChannelAuth = [...((val as { auth?: AuthFn<Request>[] }).auth ?? [])];
+    } else if (kind === "channel") {
+      channels.set(basename(file, extname(file)), val as Channel);
+    }
+  }
+
+  const schedules: ScheduleDefinition[] = [];
+  for (const file of listCodeFiles(join(agentDir, "schedules"))) {
+    const val = await importDefault(file);
+    if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "schedule") {
+      schedules.push(val as ScheduleDefinition);
+    }
+  }
+
+  const staticSkills = new Map<string, SkillDefinition>();
+  const dynamicSkills: DynamicResolver<unknown>[] = [];
+  const skillsDir = join(agentDir, "skills");
+  if (existsSync(skillsDir)) {
+    for (const entry of readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = join(skillsDir, entry.name);
+      if (entry.isDirectory()) {
+        const skillMd = join(full, "SKILL.md");
+        if (existsSync(skillMd)) {
+          const parsed = parseFrontmatterSkill(readFileSync(skillMd, "utf8"), entry.name);
+          staticSkills.set(entry.name, parsed);
+        }
+      } else if (entry.name.endsWith(".md")) {
+        const name = basename(entry.name, ".md");
+        staticSkills.set(name, parseFrontmatterSkill(readFileSync(full, "utf8"), name));
+      } else if (/\.(?:ts|js)$/u.test(entry.name) && !entry.name.endsWith(".test.ts")) {
+        const val = await importDefault(full);
+        if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "dynamic") {
+          dynamicSkills.push(val as DynamicResolver<unknown>);
+        }
+      }
+    }
+  }
+
+  const mcpConnections = new Map<string, McpConnectionDefinition>();
+  for (const file of listCodeFiles(join(agentDir, "connections"))) {
+    const val = await importDefault(file);
+    if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "mcp-connection") {
+      mcpConnections.set(basename(file, extname(file)), val as McpConnectionDefinition);
+    }
+  }
+
+  let instrumentationSetup: (() => void | Promise<void>) | undefined;
+  const instrFile = join(agentDir, "instrumentation.ts");
+  if (existsSync(instrFile)) {
+    const inst = (await importDefault(instrFile)) as { setup?: () => void | Promise<void> } | undefined;
+    instrumentationSetup = inst?.setup;
+  }
+
+  return {
+    agentConfig,
+    staticInstructions,
+    dynamicInstructions,
+    tools,
+    hooks,
+    channels,
+    eveChannelAuth,
+    schedules,
+    staticSkills,
+    dynamicSkills,
+    mcpConnections,
+    instrumentationSetup,
+  };
+}
+
+async function nodeReqToWebRequest(req: IncomingMessage, baseUrl: string): Promise<Request> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(
+      Buffer.isBuffer(chunk)
+        ? chunk
+        : typeof chunk === "string"
+          ? Buffer.from(chunk)
+          : Buffer.from(chunk as Uint8Array),
+    );
+  }
+  const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (typeof v === "string") headers.set(k, v);
+    else if (Array.isArray(v)) for (const item of v) headers.append(k, item);
+  }
+  const method = req.method ?? "GET";
+  return new Request(new URL(req.url ?? "/", baseUrl), {
+    method,
+    headers,
+    body: method === "GET" || method === "HEAD" ? undefined : body,
+  });
+}
+
+async function sendWebResponse(res: ServerResponse, webRes: Response): Promise<void> {
+  res.statusCode = webRes.status;
+  webRes.headers.forEach((value, key) => res.setHeader(key, value));
+  if (!webRes.body) {
+    res.end();
+    return;
+  }
+  const reader = webRes.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) res.write(value);
+    }
+  } finally {
+    res.end();
+  }
+}
+
+export interface StartServerOptions {
+  readonly rootDir?: string;
+  readonly host?: string;
+  readonly port?: number;
+}
+
+export async function startIvaServer(options: StartServerOptions = {}) {
+  const rootDir = resolve(options.rootDir ?? process.cwd());
+  const host = options.host ?? process.env.HOST ?? "127.0.0.1";
+  const port = options.port ?? Number(process.env.IVA_PORT ?? process.env.PORT ?? "8723");
+  const dataDir = resolve(rootDir, process.env.ASSISTANT_DATA_DIR || "data");
+
+  const app = await loadAgentApp(rootDir);
+  if (app.instrumentationSetup) {
+    await Promise.resolve(app.instrumentationSetup()).catch((err) =>
+      console.error("[iva-core] instrumentation setup error:", err),
+    );
+  }
+
+  const sessions = new SessionManager(join(dataDir, "sessions"));
+  const broker = new ToolBroker({ spillDir: join(dataDir, "tool-outputs") });
+  for (const [name, tool] of app.tools.entries()) broker.registerTool(name, tool);
+  for (const [name, def] of app.mcpConnections.entries()) {
+    broker.registerMcpServer(createMcpConnectionClient(name, def));
+  }
+
+  let actualPort = port;
+  const brokerUrl = () => `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${actualPort}`;
+
+  const dispatchHooks = async (event: MessageStreamEvent, ctx: HookContext): Promise<void> => {
+    for (const hook of app.hooks) {
+      for (const key of [event.type, "*"]) {
+        const fn = hook.events[key];
+        if (!fn) continue;
+        try {
+          await fn(event, ctx);
+        } catch (err) {
+          console.error(`[iva-core] hook error on ${event.type}:`, err);
+        }
+      }
+    }
+  };
+
+  const dispatchChannelEvent = async (
+    channelName: string,
+    record: StoredSessionRecord,
+    event: MessageStreamEvent,
+    turnId: string,
+  ): Promise<void> => {
+    const channel = app.channels.get(channelName);
+    const eventsRecord = channel?.events;
+    const handler = eventsRecord?.[event.type];
+    if (!channel || typeof handler !== "function") return;
+    const sessionHandle = {
+      id: record.id,
+      auth: record.auth ?? undefined,
+      continuation: {
+        rekey: (token: string) => sessions.rekeyContinuation(record.id, token),
+      },
+    };
+    const channelCtx = channel.adapter.createAdapterContext({
+      state: record.channelState,
+      session: sessionHandle,
+    });
+    const ctx = {
+      session: {
+        id: record.id,
+        turn: { id: turnId },
+        auth: record.auth ?? { initiator: null, current: null },
+      },
+      channel: { kind: record.channelKind },
+    };
+    try {
+      await (handler as (data: unknown, ch: unknown, c: unknown) => Promise<void>)(
+        event.data,
+        { ...(channelCtx as Record<string, unknown>), continuation: sessionHandle.continuation },
+        ctx,
+      );
+      sessions.save(record);
+    } catch (err) {
+      console.error(`[iva-core] channel event ${event.type} failed:`, err);
+    }
+  };
+
+  const runSessionTurn = async (
+    record: StoredSessionRecord,
+    userMessage: string | ModelMessage,
+    opts: SessionSendOptions = {},
+  ): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
+    if (opts.auth) {
+      record.auth =
+        "initiator" in opts.auth
+          ? opts.auth
+          : { initiator: opts.auth, current: opts.auth };
+    }
+    if (opts.state && typeof opts.state === "object") {
+      record.channelState = { ...record.channelState, ...(opts.state as Record<string, unknown>) };
+    }
+    const abortController = new AbortController();
+    let brokerToken = "";
+    const turnId = sessions.beginTurn(record.id, abortController, () => {
+      if (brokerToken) broker.revokeGrant(brokerToken);
+    });
+
+    const msgObj: ModelMessage =
+      typeof userMessage === "string"
+        ? {
+            role: "user",
+            content: [
+              ...(opts.context ?? []),
+              userMessage,
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+          }
+        : userMessage;
+    record.messages.push(msgObj);
+    sessions.save(record);
+
+    const hookCtx: HookContext = {
+      session: { id: record.id, turn: { id: turnId }, auth: record.auth ?? undefined },
+      channel: { kind: record.channelKind },
+      getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
+    };
+
+    const emit = (event: MessageStreamEvent) => {
+      sessions.emitEvent(record.id, event);
+      void dispatchHooks(event, hookCtx);
+      if (record.channelKind.startsWith("channel:")) {
+        void dispatchChannelEvent(record.channelKind.slice("channel:".length), record, event, turnId);
+      }
+    };
+
+    const startEvent: MessageStreamEvent = {
+      type: "turn.started",
+      timestamp: new Date().toISOString(),
+      data: { turnId, sessionId: record.id },
+    };
+    emit(startEvent);
+
+    // Resolve dynamic skills on turn.started
+    const skills = new Map(app.staticSkills);
+    for (const dyn of app.dynamicSkills) {
+      const fn = dyn.events["turn.started"];
+      if (!fn) continue;
+      const added = await Promise.resolve(fn(startEvent, hookCtx)).catch(() => null);
+      if (added && typeof added === "object") {
+        for (const [k, v] of Object.entries(added as Record<string, SkillDefinition>)) {
+          skills.set(k, v);
+        }
+      }
+    }
+
+    // Resolve dynamic instructions on turn.started
+    const instructionParts = [...app.staticInstructions];
+    for (const dyn of app.dynamicInstructions) {
+      const fn = dyn.events["turn.started"] ?? dyn.events["step.started"];
+      if (!fn) continue;
+      const piece = await Promise.resolve(fn(startEvent, hookCtx)).catch(() => null);
+      if (typeof piece === "string" && piece.trim()) instructionParts.push(piece.trim());
+    }
+    if (skills.size > 0) {
+      const catalog = [...skills.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, s]) => `- ${name}: ${s.description}`)
+        .join("\n");
+      instructionParts.push(`## Available skills (call load_skill before applying)\n${catalog}`);
+    }
+    const systemPrompt = instructionParts.join("\n\n");
+
+    const grant = broker.issueGrant({
+      sessionId: record.id,
+      turnId,
+      auth: record.auth,
+      channelKind: record.channelKind,
+      abortController,
+      skills,
+      emit,
+    });
+    brokerToken = grant.token;
+
+    const maxStepsAttr = Number(record.auth?.current?.attributes?.iva_max_steps ?? record.auth?.initiator?.attributes?.iva_max_steps ?? 0);
+    const maxSteps =
+      Number.isFinite(maxStepsAttr) && maxStepsAttr > 0
+        ? maxStepsAttr
+        : (app.agentConfig.limits?.maxStepsPerTurn ?? 60);
+
+    const resolveStepModel = async (stepIndex: number): Promise<ToolLoopStepModel> => {
+      const m = app.agentConfig.model;
+      if (m && typeof m === "object" && (m as DynamicResolver).__eveKind === "dynamic") {
+        const fn = (m as DynamicResolver).events["step.started"];
+        if (fn) {
+          const resolved = (await fn(
+            { type: "step.started", data: { turnId, stepIndex } },
+            hookCtx,
+          )) as {
+            model: LanguageModel;
+            modelContextWindowTokens?: number;
+            modelCompactionThresholdPercent?: number;
+          };
+          const windowTokens = resolved.modelContextWindowTokens ?? 200_000;
+          const rawPct = resolved.modelCompactionThresholdPercent ?? 80;
+          const ratio = rawPct > 1 ? rawPct / 100 : rawPct;
+          return {
+            model: resolved.model,
+            contextWindowTokens: windowTokens,
+            compactionThresholdTokens: Math.min(300_000, Math.floor(windowTokens * ratio)),
+            providerModelId: typeof resolved.model === "object" && resolved.model !== null && "modelId" in resolved.model
+              ? String((resolved.model as { modelId?: string }).modelId ?? "")
+              : undefined,
+          };
+        }
+      }
+      return {
+        model: m as LanguageModel,
+        contextWindowTokens: 200_000,
+        compactionThresholdTokens: 160_000,
+      };
+    };
+
+    try {
+      const result = await runToolLoop({
+        sessionId: record.id,
+        turnId,
+        messages: record.messages,
+        systemPrompt,
+        broker,
+        grant,
+        brokerUrl: brokerUrl(),
+        compaction: record.compaction,
+        resolveStepModel,
+        maxSteps,
+        emit,
+        onSaveState: () => sessions.save(record),
+        onProgress: (label, phase) => {
+          emit({
+            type: "action.partial",
+            timestamp: new Date().toISOString(),
+            data: { turnId, sessionId: record.id, label, phase },
+          });
+        },
+      });
+      record.messages = result.messages;
+      sessions.save(record);
+      if (result.cancelled) {
+        emit({
+          type: "turn.cancelled",
+          timestamp: new Date().toISOString(),
+          data: { turnId, sessionId: record.id },
+        });
+      } else {
+        emit({
+          type: "turn.completed",
+          timestamp: new Date().toISOString(),
+          data: { turnId, sessionId: record.id, finishReason: result.finishReason, steps: result.steps },
+        });
+        emit({
+          type: "session.waiting",
+          timestamp: new Date().toISOString(),
+          data: { sessionId: record.id, turnId },
+        });
+      }
+    } catch (error) {
+      const cancelled = abortController.signal.aborted;
+      const errMsg = error instanceof Error ? error.message : String(error);
+      if (cancelled) {
+        emit({
+          type: "turn.cancelled",
+          timestamp: new Date().toISOString(),
+          data: { turnId, sessionId: record.id, reason: errMsg },
+        });
+      } else {
+        emit({
+          type: "turn.failed",
+          timestamp: new Date().toISOString(),
+          data: {
+            turnId,
+            sessionId: record.id,
+            message: errMsg,
+            error: errMsg,
+          },
+        });
+      }
+    } finally {
+      broker.revokeGrant(grant.token);
+      sessions.endTurn(record.id, turnId);
+    }
+
+    return { sessionId: record.id, turnId };
+  };
+
+  const sessionQueues = new Map<string, Promise<unknown>>();
+  const enqueueSessionTurn = (
+    record: StoredSessionRecord,
+    userMessage: string | ModelMessage,
+    opts: SessionSendOptions = {},
+  ): void => {
+    if (opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
+      sessions.cancelTurn(record.id);
+    }
+    const prev = sessionQueues.get(record.id) ?? Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(() => runSessionTurn(record, userMessage, opts))
+      .catch((err) => {
+        console.error(`[iva-core] background turn failed for ${record.id}:`, err);
+      });
+    sessionQueues.set(record.id, next);
+    void next.finally(() => {
+      if (sessionQueues.get(record.id) === next) {
+        sessionQueues.delete(record.id);
+      }
+    });
+  };
+
+  const makeSessionApi = (sessionId: string): Session => ({
+    id: sessionId,
+    send: (msg, opts) => {
+      const rec = sessions.get(sessionId);
+      if (!rec) return Promise.resolve({ status: "no_active_session" });
+      enqueueSessionTurn(rec, msg as string | ModelMessage, opts);
+      return Promise.resolve({ status: "accepted", sessionId: rec.id });
+    },
+    respond: () => Promise.resolve({ status: "accepted", sessionId }),
+    cancel: (opts) => Promise.resolve(sessions.cancelTurn(sessionId, opts?.turnId)),
+    clear: () => Promise.resolve({ status: "cleared" }),
+    reset: () => Promise.resolve(sessions.reset(sessionId)),
+    compact: () => Promise.resolve(sessions.requestCompaction(sessionId)),
+    snapshot: () => {
+      const rec = sessions.get(sessionId);
+      return Promise.resolve({ events: rec?.events ?? [], status: rec?.status ?? "idle" });
+    },
+  });
+
+  const makeRouteArgs = (channelName: string): RouteHandlerArgs => ({
+    from: (token) => ({
+      send: (msg, opts) => {
+        const normalizedAuth: SessionAuthContext | null =
+          opts?.auth == null
+            ? null
+            : "initiator" in opts.auth
+              ? opts.auth
+              : { initiator: opts.auth, current: opts.auth };
+        const rec =
+          sessions.resolveByToken(token) ??
+          sessions.create({
+            channelKind: `channel:${channelName}`,
+            auth: normalizedAuth,
+            channelState: (opts?.state as Record<string, unknown>) ?? {},
+            continuationToken: token,
+          });
+        enqueueSessionTurn(rec, msg as string | ModelMessage, opts);
+        return Promise.resolve(makeSessionApi(rec.id));
+      },
+      respond: (_responses, opts) => {
+        const existing = sessions.resolveByToken(token);
+        if (existing) return Promise.resolve(makeSessionApi(existing.id));
+        const rec = sessions.create({
+          channelKind: `channel:${channelName}`,
+          channelState: (opts?.state as Record<string, unknown>) ?? {},
+          continuationToken: token,
+        });
+        return Promise.resolve(makeSessionApi(rec.id));
+      },
+      clear: () => Promise.resolve({ status: "cleared" }),
+      compact: () => {
+        const rec = sessions.resolveByToken(token);
+        return Promise.resolve(rec ? sessions.requestCompaction(rec.id) : { status: "no_active_session" });
+      },
+      reset: () => {
+        const rec = sessions.resolveByToken(token);
+        return Promise.resolve(rec ? sessions.reset(rec.id) : { status: "no_active_session" });
+      },
+      cancel: (opts) => {
+        const rec = sessions.resolveByToken(token);
+        return Promise.resolve(rec ? sessions.cancelTurn(rec.id, opts?.turnId) : { status: "no_active_session" });
+      },
+    }),
+    resolveSession: (token) => {
+      const rec = sessions.resolveByToken(token);
+      return Promise.resolve(rec ? makeSessionApi(rec.id) : undefined);
+    },
+    attachSession: (sessionId) => makeSessionApi(sessionId),
+    waitUntil: (p) => {
+      void p.catch((err) => console.error("[iva-core] waitUntil error:", err));
+    },
+  });
+
+  // Collect all channel HTTP routes
+  const channelRoutes: Array<{ channelName: string; route: HttpRouteDefinition }> = [];
+  for (const [channelName, channel] of app.channels.entries()) {
+    for (const r of channel.routes) {
+      if (r.transport !== "websocket") channelRoutes.push({ channelName, route: r });
+    }
+  }
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const base = brokerUrl();
+    const url = new URL(req.url ?? "/", base);
+    const pathname = url.pathname;
+    const method = (req.method ?? "GET").toUpperCase();
+
+    if (method === "GET" && (pathname === "/" || pathname === "/eve/v1/health")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, runtime: "iva-core" }));
+      return;
+    }
+
+    const webReq = await nodeReqToWebRequest(req, base);
+
+    // 1. In-server Tool Broker endpoints (for ACP/MCP bridge)
+    if (pathname.startsWith("/iva/v1/broker/")) {
+      const token = extractBearerToken(webReq.headers.get("authorization"));
+      const grant = broker.verifyGrant(token);
+      if (!grant) {
+        await sendWebResponse(res, new Response("unauthorized", { status: 401 }));
+        return;
+      }
+      if (method === "POST" && pathname === "/iva/v1/broker/tools/list") {
+        const body = (await webReq.json().catch(() => ({}))) as { compact?: boolean; excludeNativeHostTools?: boolean };
+        const tools = await broker.listTools({
+          compact: body.compact ?? true,
+          excludeNativeHostTools: body.excludeNativeHostTools ?? true,
+        });
+        await sendWebResponse(res, Response.json({ tools }));
+        return;
+      }
+      if (method === "POST" && pathname === "/iva/v1/broker/tools/call") {
+        const body = (await webReq.json().catch(() => ({}))) as { name?: string; arguments?: unknown; callId?: string };
+        if (!body.name) {
+          await sendWebResponse(res, Response.json({ error: "name required" }, { status: 400 }));
+          return;
+        }
+        const result = await broker.executeTool(grant, body.name, body.arguments ?? {}, body.callId);
+        await sendWebResponse(res, Response.json(result));
+        return;
+      }
+      await sendWebResponse(res, new Response("not found", { status: 404 }));
+      return;
+    }
+
+    // 2. Authored channel routes (Telegram webhook, acceptance, cancel, compact, reset)
+    for (const { channelName, route } of channelRoutes) {
+      if (route.method.toUpperCase() === method && route.path === pathname) {
+        const webRes = await route.handler(webReq, makeRouteArgs(channelName));
+        await sendWebResponse(res, webRes);
+        return;
+      }
+    }
+
+    // 3. Eve HTTP API routes (/eve/v1/session*)
+    if (pathname === "/eve/v1/session" || pathname.startsWith("/eve/v1/session/")) {
+      const authResult = await routeAuth(webReq, app.eveChannelAuth);
+      if (authResult instanceof Response) {
+        await sendWebResponse(res, authResult);
+        return;
+      }
+      const sessionAuth: SessionAuthContext = { initiator: authResult, current: authResult };
+
+      if (method === "POST" && pathname === "/eve/v1/session") {
+        const body = (await webReq.json().catch(() => ({}))) as { message?: string };
+        const rec = sessions.create({ channelKind: "http", auth: sessionAuth });
+        void runSessionTurn(rec, body.message ?? "", { auth: sessionAuth }).catch((err) =>
+          console.error("[iva-core] background session turn failed:", err),
+        );
+        await sendWebResponse(
+          res,
+          Response.json(
+            { sessionId: rec.id },
+            { headers: { "x-eve-session-id": rec.id } },
+          ),
+        );
+        return;
+      }
+
+      const directSession = /^\/eve\/v1\/session\/([^/]+)$/u.exec(pathname);
+      if (directSession && method === "POST") {
+        const sessionId = decodeURIComponent(directSession[1]);
+        const rec = sessions.get(sessionId);
+        if (!rec) {
+          await sendWebResponse(res, new Response("not found", { status: 404 }));
+          return;
+        }
+        const body = (await webReq.json().catch(() => ({}))) as { message?: string; turnPolicy?: "cancel" | "queue" | "steer" | "reject" };
+        enqueueSessionTurn(rec, body.message ?? "", { auth: sessionAuth, turnPolicy: body.turnPolicy });
+        await sendWebResponse(
+          res,
+          Response.json(
+            { status: "accepted", sessionId: rec.id },
+            { status: 202, headers: { "x-eve-session-id": rec.id } },
+          ),
+        );
+        return;
+      }
+
+      const m = /^\/eve\/v1\/session\/([^/]+)\/(send|cancel|reset|compact|snapshot|stream)$/u.exec(pathname);
+      if (m) {
+        const sessionId = decodeURIComponent(m[1]);
+        const action = m[2];
+        if (action === "stream" && method === "GET") {
+          const rec = sessions.get(sessionId);
+          if (!rec) {
+            await sendWebResponse(res, new Response("not found", { status: 404 }));
+            return;
+          }
+          if (url.searchParams.get("includeTailIndex") === "1") {
+            const payload = rec.events.map((e) => JSON.stringify(e)).join("\n") + (rec.events.length ? "\n" : "");
+            res.writeHead(200, {
+              "content-type": "application/x-ndjson; charset=utf-8",
+              "x-eve-stream-version": "25",
+              "x-eve-stream-tail-index": String(Math.max(0, rec.events.length - 1)),
+            });
+            res.end(payload);
+            return;
+          }
+          res.writeHead(200, {
+            "content-type": "application/x-ndjson; charset=utf-8",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          });
+          for (const ev of rec.events) {
+            res.write(`${JSON.stringify(ev)}\n`);
+          }
+          const isTerminal = (t: string) =>
+            t === "turn.completed" || t === "turn.failed" || t === "turn.cancelled" || t === "session.completed" || t === "session.failed";
+          if (rec.status !== "running" && rec.events.some((e) => isTerminal(e.type))) {
+            res.end();
+            return;
+          }
+          await new Promise<void>((resolveStream) => {
+            const unsub = sessions.subscribe(rec.id, (ev) => {
+              res.write(`${JSON.stringify(ev)}\n`);
+              if (isTerminal(ev.type)) {
+                unsub();
+                res.end();
+                resolveStream();
+              }
+            });
+            req.on("close", () => {
+              unsub();
+              resolveStream();
+            });
+          });
+          return;
+        }
+        if (action === "snapshot" && method === "GET") {
+          const rec = sessions.get(sessionId);
+          await sendWebResponse(
+            res,
+            rec
+              ? Response.json({ id: rec.id, status: rec.status, events: rec.events })
+              : new Response("not found", { status: 404 }),
+          );
+          return;
+        }
+        if (action === "cancel" && method === "POST") {
+          const body = (await webReq.json().catch(() => ({}))) as { turnId?: string };
+          await sendWebResponse(res, Response.json(sessions.cancelTurn(sessionId, body.turnId)));
+          return;
+        }
+        if (action === "reset" && method === "POST") {
+          await sendWebResponse(res, Response.json(sessions.reset(sessionId)));
+          return;
+        }
+        if (action === "compact" && method === "POST") {
+          const result = sessions.requestCompaction(sessionId);
+          await sendWebResponse(
+            res,
+            Response.json(result, { status: result.status === "accepted" ? 202 : 200 }),
+          );
+          return;
+        }
+        if (action === "send" && method === "POST") {
+          const rec = sessions.get(sessionId);
+          if (!rec) {
+            await sendWebResponse(res, new Response("not found", { status: 404 }));
+            return;
+          }
+          const body = (await webReq.json().catch(() => ({}))) as { message?: string };
+          void runSessionTurn(rec, body.message ?? "", { auth: sessionAuth }).catch((err) =>
+            console.error("[iva-core] background send turn failed:", err),
+          );
+          await sendWebResponse(res, Response.json({ sessionId: rec.id, status: "accepted" }));
+          return;
+        }
+      }
+    }
+
+    await sendWebResponse(res, new Response("not found", { status: 404 }));
+  };
+
+  const server = createServer((req, res) => {
+    void handleRequest(req, res).catch((err) => {
+      console.error("[iva-core] request error:", err);
+      if (!res.headersSent) res.writeHead(500);
+      res.end("internal error");
+    });
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(port, host, () => {
+      const addr = server.address();
+      if (addr && typeof addr === "object") actualPort = addr.port;
+      resolveListen();
+    });
+  });
+
+  // Start schedules via croner (skip during update health probes)
+  const jobs: Cron[] = [];
+  if (!process.env.IVA_HEALTH_PROBE) {
+    for (const sched of app.schedules) {
+      const job = new Cron(sched.cron, () => {
+        try {
+          void sched.run({
+            waitUntil: (p) => {
+              void p.catch((e) => console.error("[iva-core] schedule waitUntil error:", e));
+            },
+          });
+        } catch (err) {
+          console.error("[iva-core] schedule run error:", err);
+        }
+      });
+      jobs.push(job);
+    }
+  }
+
+  const close = async () => {
+    for (const job of jobs) job.stop();
+    await new Promise<void>((r) => {
+      server.close(() => r());
+      server.closeAllConnections();
+    });
+  };
+
+  return { server, port: actualPort, host, broker, sessions, app, close };
+}

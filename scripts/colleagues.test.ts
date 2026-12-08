@@ -863,7 +863,7 @@ test("п.4: each colleague has its own private conversation isolated from Iva's 
 
   // Assistant replies through transcript hook: Iva writes to daily/, colleague does NOT pollute Iva's daily/.
   const onMessageCompleted = (
-    transcriptHookModule.default as {
+    transcriptHookModule.default as unknown as {
       events: {
         "message.completed": (
           event: { data: { finishReason: string; message: string } },

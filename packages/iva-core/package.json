@@ -1,0 +1,36 @@
+{
+  "name": "eve",
+  "version": "1.0.0-iva.core",
+  "private": true,
+  "type": "module",
+  "description": "Lean in-repo runtime core for Iva (replaces vendored eve framework)",
+  "bin": {
+    "eve": "./bin/eve.js"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts",
+    "./tools": "./src/tools.ts",
+    "./tools/web_fetch": "./src/web-fetch.ts",
+    "./channels": "./src/channels.ts",
+    "./channels/eve": "./src/channels-eve.ts",
+    "./channels/auth": "./src/auth.ts",
+    "./channels/telegram": "./src/telegram.ts",
+    "./connections": "./src/connections.ts",
+    "./extension": "./src/extension.ts",
+    "./hooks": "./src/hooks.ts",
+    "./instructions": "./src/instructions.ts",
+    "./instrumentation": "./src/instrumentation.ts",
+    "./sandbox": "./src/sandbox.ts",
+    "./sandbox/just-bash": "./src/sandbox-just-bash.ts",
+    "./schedules": "./src/schedules.ts",
+    "./skills": "./src/skills.ts",
+    "./core/compaction": "./src/compaction.ts",
+    "./core/context": "./src/context.ts",
+    "./core/mcp-client": "./src/mcp-client.ts",
+    "./core/tool-broker": "./src/tool-broker.ts",
+    "./core/tool-loop": "./src/tool-loop.ts",
+    "./core/server": "./src/server.ts",
+    "./package.json": "./package.json"
+  }
+}

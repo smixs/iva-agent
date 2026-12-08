@@ -24,10 +24,7 @@ const { runProactiveTick } = await import("./proactive/tick.ts");
 const { PROACTIVE_DEFAULTS } = await import("#lib/proactive-config.ts");
 const { initialState } = await import("./proactive/state.ts");
 // Use the installed core's actual failure emitter; only the external client is replaced.
-const { emitRecoverableFailedTurn } = (await import(
-  new URL("../node_modules/eve/dist/src/harness/emission.js", import.meta.url)
-    .href
-)) as typeof import("../node_modules/eve/dist/src/harness/emission.js");
+import { emitRecoverableFailedTurn } from "eve/core/tool-loop";
 const now = Date.UTC(2026, 9, 14, 12);
 const intermediate = "Сначала проверю источник";
 const failure = "fixture provider rejected the second request";

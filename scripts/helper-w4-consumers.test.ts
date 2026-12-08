@@ -25,9 +25,9 @@ const { createHelperOutcomeScan } =
   await import("../scripts/poller/helper-outcomes.ts");
 const { default: channel } = await import("../agent/channels/telegram.ts");
 const { ContextContainer, contextStorage } =
-  await import("../node_modules/eve/dist/src/context/container.js");
+  await import("eve/core/context");
 const { SessionKey } =
-  await import("../node_modules/eve/dist/src/context/keys.js");
+  await import("eve/core/context");
 const chat = { id: "41", threadId: null };
 const auth = {
   authenticator: "telegram-webhook",
@@ -170,7 +170,7 @@ for (const ending of ["empty", "failed", "cancelled", "send-failed"])
       assert.equal((await s.getHelper(row.id))?.deliveredAt, null);
       assert.match(
         JSON.stringify(
-          await instruction.events["turn.started"]!({}, ctx() as never),
+          await instruction.events["turn.started"]({}, ctx() as never),
         ),
         new RegExp(row.id),
       );
@@ -192,7 +192,7 @@ test("dynamic instruction is chat-only and preserves broken table; unread turn t
     "alert",
   ])
     assert.equal(
-      await instruction.events["turn.started"]!(
+      await instruction.events["turn.started"](
         {},
         ctx("owner", kind) as never,
       ),
@@ -201,7 +201,7 @@ test("dynamic instruction is chat-only and preserves broken table; unread turn t
   await writeFile(join(dir, "helpers.json"), "broken");
   assert.match(
     JSON.stringify(
-      await instruction.events["turn.started"]!({}, ctx() as never),
+      await instruction.events["turn.started"]({}, ctx() as never),
     ),
     /таблица помощников повреждена/,
   );
@@ -222,7 +222,7 @@ test("R4 invalid Date in a finished row logs the fault and keeps the Telegram tu
   await writeFile(join(dir, "helpers.json"), JSON.stringify(state));
   const logged: unknown[][] = [];
   t.mock.method(console, "error", (...args: unknown[]) => logged.push(args));
-  const result = await instruction.events["turn.started"]!({}, ctx() as never);
+  const result = await instruction.events["turn.started"]({}, ctx() as never);
   assert.match(JSON.stringify(result), /таблица помощников повреждена/);
   assert.ok(
     logged.some((parts) => parts.some((value) => value instanceof RangeError)),
@@ -290,7 +290,7 @@ test("Bridge attempts one ordinary ingress per newly finished id and keeps lost 
   );
   assert.match(
     JSON.stringify(
-      await instruction.events["turn.started"]!({}, ctx() as never),
+      await instruction.events["turn.started"]({}, ctx() as never),
     ),
     new RegExp(row.id),
   );
@@ -390,7 +390,7 @@ test("restart after real tool read loses process memory and leaves the outcome v
   assert.equal((await s.getHelper(row.id))?.deliveredAt, null);
   assert.match(
     JSON.stringify(
-      await instruction.events["turn.started"]!({}, ctx() as never),
+      await instruction.events["turn.started"]({}, ctx() as never),
     ),
     new RegExp(row.id),
   );

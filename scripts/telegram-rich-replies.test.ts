@@ -280,8 +280,8 @@ void test("канал отдаёт режим в транспорт: при auto
   const adapter = (channel as unknown as { adapter: WiringAdapter }).adapter;
   const [{ ContextContainer, contextStorage }, { SessionKey }] =
     await Promise.all([
-      import("../node_modules/eve/dist/src/context/container.js"),
-      import("../node_modules/eve/dist/src/context/keys.js"),
+      import("eve/core/context"),
+      import("eve/core/context"),
     ]);
 
   const chatId = "77";

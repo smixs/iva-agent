@@ -1,8 +1,6 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pathToFileURL } from "node:url";
-import { join } from "node:path";
 
 type ErrorClassifierModule = {
   classifyModelCallError(error: unknown): string;
@@ -19,14 +17,7 @@ function isErrorClassifierModule(
   );
 }
 
-const errorModule: unknown = await import(
-  pathToFileURL(
-    join(
-      process.cwd(),
-      "node_modules/eve/dist/src/harness/model-call-error.js",
-    ),
-  ).href
-);
+const errorModule: unknown = await import("eve/core/tool-loop");
 assert.ok(isErrorClassifierModule(errorModule));
 
 test("deterministic AI SDK prompt and tool errors terminate the Eve session", () => {

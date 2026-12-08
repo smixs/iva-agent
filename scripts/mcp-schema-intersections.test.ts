@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asSchema, generateText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { toInputSchema } from "../node_modules/eve/dist/src/tools/schema.js";
+import { toInputSchema } from "eve/tools";
 
 void test("MCP allOf input schemas survive conversion on successive model steps", async () => {
   const sources = [

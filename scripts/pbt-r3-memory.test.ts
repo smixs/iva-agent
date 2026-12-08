@@ -44,7 +44,7 @@ const search = async (input: {
   query: string;
   limit?: number;
   scope?: string[];
-}): Promise<Answer> => (await memoryTool.execute(input, {} as never)) as Answer;
+}): Promise<Answer> => (await memoryTool.execute(input, {} as never));
 
 // Прогрев: индекс FTS собирается один раз на набор файлов, в замер он входить не должен.
 await search({ query: "word0" });

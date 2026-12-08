@@ -83,8 +83,8 @@ const [
     typeof import("../agent/channels/telegram.ts")
   >,
   import("#lib/run-status.ts"),
-  import("../node_modules/eve/dist/src/context/container.js"),
-  import("../node_modules/eve/dist/src/context/keys.js"),
+  import("eve/core/context"),
+  import("eve/core/context"),
 ]);
 const adapter = (channel as unknown as { adapter: Adapter }).adapter;
 const trace = await import("#lib/trace.ts");

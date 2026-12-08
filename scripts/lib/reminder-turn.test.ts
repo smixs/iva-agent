@@ -157,12 +157,7 @@ for (const mode of [
   "reset-hanging",
 ] as const) {
   void test(`TurnLifecycle CancelBeforeStart, ResetReached: silence-before-turn-start cancels the known session: ${mode}`, async (t) => {
-    const { MessageResponse } = (await import(
-      new URL(
-        "../../node_modules/eve/dist/src/client/message-response.js",
-        import.meta.url,
-      ).href
-    )) as typeof import("../../node_modules/eve/dist/src/client/message-response.js");
+    const { MessageResponse } = await import("eve/client");
     let release = () => {};
     let releaseReset = () => {};
     const gate = new Promise<void>((resolve) => {

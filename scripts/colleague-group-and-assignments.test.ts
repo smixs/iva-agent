@@ -166,8 +166,8 @@ const [
   import("./lib/telegram-queue.ts"),
   import("./lib/telegram-collect.ts"),
   import("#lib/run-status.ts"),
-  import("../node_modules/eve/dist/src/context/container.js"),
-  import("../node_modules/eve/dist/src/context/keys.js"),
+  import("eve/core/context"),
+  import("eve/core/context"),
 ]);
 
 const settingsFile = join(dataPath, "settings.json");
@@ -304,7 +304,8 @@ function makeHarness() {
     update: Record<string, unknown>,
     botId?: string,
   ): Promise<Response> {
-    const res = await acceptanceRoute!.handler(
+    assert.ok(acceptanceRoute && acceptanceRoute.transport !== "websocket");
+    const res = await acceptanceRoute.handler(
       new Request(`http://localhost${TELEGRAM_ACCEPTANCE_ROUTE}`, {
         method: "POST",
         headers: {
@@ -316,7 +317,7 @@ function makeHarness() {
       }),
       args,
     );
-    return res as Response;
+    return res;
   }
 
   async function completeTurn(

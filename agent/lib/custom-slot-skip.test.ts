@@ -70,18 +70,8 @@ test("a record defineSkill throws on is skipped by name, the rest stay", () => {
 // и на все записи сразу (normalizeSkillPackage в dynamic-skill-lifecycle): одна запись,
 // которую оно отвергнет, уносит из хода все живые скиллы. Канарейка гонит каждую запись
 // слота через НАСТОЯЩИЙ normalizeSkillPackage (путь вне exports eve — только в тесте).
-const eveSkillPackage = (await import(
-  pathToFileURL(
-    fileURLToPath(
-      new URL(
-        "../../node_modules/eve/dist/src/shared/skill-package.js",
-        import.meta.url,
-      ),
-    ),
-  ).href
-)) as {
-  normalizeSkillPackage: (input: Record<string, unknown>) => unknown;
-};
+import { normalizeSkillPackage } from "eve/skills";
+const eveSkillPackage = { normalizeSkillPackage };
 
 test("every record the slot hands eve passes eve's own name and path check; a name with .. is skipped", async () => {
   skill("v1..2", "description: Two dots\n");

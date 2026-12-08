@@ -722,7 +722,7 @@ export async function handleAcceptedTelegramWebhook<TState>(
                 return send(reroute.message, {
                   ...options,
                   state: stateWithBot(reroute.state as TState),
-                } as Parameters<ChannelSource<TState>["send"]>[1]);
+                });
               }
             }
 
@@ -747,7 +747,7 @@ export async function handleAcceptedTelegramWebhook<TState>(
               return send(reroute.message, {
                 ...options,
                 state: stateWithBot(reroute.state as TState),
-              } as Parameters<ChannelSource<TState>["send"]>[1]);
+              });
             }
             if (result.status === "accepted") {
               accepted = true;
@@ -765,7 +765,7 @@ export async function handleAcceptedTelegramWebhook<TState>(
           return send(reroute.message, {
             ...options,
             state: stateWithBot(reroute.state as TState),
-          } as Parameters<ChannelSource<TState>["send"]>[1]);
+          });
         };
         return {
           cancel: source.cancel.bind(source),

@@ -14,7 +14,7 @@ import test, { type TestContext } from "node:test";
 import type { ToolContext } from "eve/tools";
 import fc from "fast-check";
 import { asSchema } from "ai";
-import { toInputSchema } from "../../node_modules/eve/dist/src/tools/schema.js";
+import { toInputSchema } from "eve/tools";
 import "../lib/ts-esm-hooks.ts";
 
 const writeCard = (await import("../../agent/tools/write_card.ts")).default;

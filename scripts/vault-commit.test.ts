@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { asSchema } from "ai";
-import { toInputSchema } from "../node_modules/eve/dist/src/tools/schema.js";
+import { toInputSchema } from "eve/tools";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const SCHEMA = join(REPO, "vault-template", "schema.json");

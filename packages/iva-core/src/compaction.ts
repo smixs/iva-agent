@@ -1,0 +1,456 @@
+import { generateText, type LanguageModel, type ModelMessage } from "ai";
+
+export const COMPACTION_CHECKPOINT_MARKER =
+  "Summary of our conversation so far:";
+export const COMPACTION_RESUMPTION_MESSAGE =
+  "Understood. I have the conversation checkpoint and will continue seamlessly.";
+
+const COMPACTION_SYSTEM_PROMPT = [
+  "You are performing a CONTEXT CHECKPOINT COMPACTION.",
+  "Compress the conversation into a high-signal checkpoint so the assistant can continue seamlessly without losing any facts, decisions, user preferences, active goals, file paths, pending tasks, or commitments.",
+  "Rules:",
+  "- Preserve exact names, IDs, dates, paths, numbers, decisions, and open commitments.",
+  "- Do NOT invent facts. Keep it structured and concise (under 1500 words).",
+  "- Full historical details remain searchable in Vault daily logs via memory_search.",
+].join("\n");
+
+const TAIL_TARGET_TOKENS = 20_000;
+const MAX_TRANSCRIPT_CHARS = 180_000;
+const PRUNED_TOOL_OUTPUT = "[tool output pruned during compaction]";
+
+export interface CompactionConfig {
+  readonly threshold: number;
+  readonly recentWindowTokens?: number;
+  readonly summaryMaxOutputTokens?: number;
+  readonly lastKnownInputTokens?: number;
+  readonly lastKnownPromptMessageCount?: number;
+  readonly manualRequested?: boolean;
+}
+
+export interface CompactionResult {
+  readonly summary: string;
+  readonly messages: ModelMessage[];
+  readonly compactedMessageCount: number;
+  readonly retainedMessageCount: number;
+  readonly usedFallback: boolean;
+}
+
+export function estimateMessageText(message: ModelMessage): string {
+  const content = message.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const part of content) {
+    if (typeof part !== "object" || part === null) continue;
+    const p = part as Record<string, unknown>;
+    if (typeof p.text === "string") parts.push(p.text);
+    else if (p.type === "tool-call") {
+      const name = typeof p.toolName === "string" ? p.toolName : "";
+      parts.push(`[tool:${name} ${JSON.stringify(p.input ?? p.args ?? {})}]`);
+    } else if (p.type === "tool-result") {
+      const name = typeof p.toolName === "string" ? p.toolName : "";
+      parts.push(`[result:${name} ${JSON.stringify(p.output ?? p.result ?? "")}]`);
+    } else if (p.type === "image") {
+      const mediaType = typeof p.mediaType === "string" && p.mediaType ? p.mediaType : "image";
+      parts.push(`[image: ${mediaType}]`);
+    } else if (p.type === "file") {
+      const mediaType = typeof p.mediaType === "string" && p.mediaType ? p.mediaType : "file";
+      parts.push(`[file: ${mediaType}]`);
+    }
+  }
+  return parts.join("\n");
+}
+
+function estimatePayloadChars(message: ModelMessage): number {
+  const content = message.content;
+  if (typeof content === "string") return content.length;
+  if (!Array.isArray(content)) return 0;
+  let chars = 0;
+  for (const part of content) {
+    if (typeof part !== "object" || part === null) continue;
+    const p = part as Record<string, unknown>;
+    if (typeof p.text === "string") chars += p.text.length;
+    else if (p.type === "tool-call") {
+      const name = typeof p.toolName === "string" ? p.toolName : "";
+      chars += JSON.stringify(p.input ?? p.args ?? {}).length + name.length + 12;
+    } else if (p.type === "tool-result") {
+      const name = typeof p.toolName === "string" ? p.toolName : "";
+      chars += JSON.stringify(p.output ?? p.result ?? "").length + name.length + 12;
+    } else if (p.type === "image") {
+      const raw = p.image;
+      if (typeof raw === "string") chars += raw.length;
+      else if (raw instanceof Uint8Array) chars += raw.byteLength;
+      else chars += JSON.stringify(p).length;
+    } else if (p.type === "file") {
+      const raw = p.data;
+      if (typeof raw === "string") chars += raw.length;
+      else if (raw instanceof Uint8Array) chars += raw.byteLength;
+      else if (typeof raw === "object" && raw !== null && typeof (raw as { data?: unknown }).data === "string") {
+        chars += ((raw as { data: string }).data).length;
+      } else {
+        chars += JSON.stringify(p).length;
+      }
+    }
+  }
+  return chars;
+}
+
+export function estimateTokens(messages: readonly ModelMessage[]): number {
+  let tokens = 0;
+  for (const msg of messages) {
+    tokens += 4 + Math.ceil(estimatePayloadChars(msg) / 4);
+  }
+  return tokens;
+}
+
+export function getInputTokenCount(
+  messages: readonly ModelMessage[],
+  config: CompactionConfig,
+): number {
+  const estimated = estimateTokens(messages);
+  const prior = config.lastKnownInputTokens;
+  const priorCount = config.lastKnownPromptMessageCount;
+  if (
+    prior === undefined ||
+    priorCount === undefined ||
+    !Number.isInteger(priorCount) ||
+    priorCount < 0 ||
+    priorCount > messages.length
+  ) {
+    return estimated;
+  }
+  return Math.max(estimated, prior + estimateTokens(messages.slice(priorCount)));
+}
+
+export function shouldCompact(
+  messages: readonly ModelMessage[],
+  config: CompactionConfig,
+): boolean {
+  if (messages.length === 0) return false;
+  if (config.manualRequested === true) return true;
+  return getInputTokenCount(messages, config) >= config.threshold;
+}
+
+function pruneToolResults(
+  messages: readonly ModelMessage[],
+): { pruned: ModelMessage[]; changed: boolean } {
+  let changed = false;
+  const pruned = messages.map((msg) => {
+    if (msg.role !== "tool" || !Array.isArray(msg.content)) return msg;
+    let msgChanged = false;
+    const nextContent = msg.content.map((part) => {
+      if (typeof part !== "object" || part === null) return part;
+      const p = part as Record<string, unknown>;
+      if (p.type !== "tool-result") return part;
+      const rawLen = JSON.stringify(p.output ?? p.result ?? "").length;
+      if (rawLen <= 256) return part;
+      msgChanged = true;
+      changed = true;
+      return {
+        ...p,
+        output: { type: "text", value: PRUNED_TOOL_OUTPUT },
+      };
+    });
+    if (!msgChanged) return msg;
+    return { ...msg, content: nextContent } as ModelMessage;
+  });
+  return { pruned, changed };
+}
+
+function splitOlderAndTail(
+  messages: readonly ModelMessage[],
+  tailBudgetTokens = TAIL_TARGET_TOKENS,
+): { older: ModelMessage[]; tail: ModelMessage[] } {
+  if (messages.length <= 1) {
+    return { older: [...messages], tail: [] };
+  }
+  let tailTokens = 0;
+  let splitIdx = messages.length;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msgTokens = estimateTokens([messages[i]]);
+    if (tailTokens + msgTokens > tailBudgetTokens) {
+      break;
+    }
+    tailTokens += msgTokens;
+    splitIdx = i;
+  }
+  while (splitIdx > 0 && messages[splitIdx]?.role === "tool") {
+    splitIdx--;
+  }
+  if (splitIdx === 0 && messages.length > 2) {
+    splitIdx = Math.max(1, Math.floor(messages.length / 2));
+    while (splitIdx < messages.length - 1 && messages[splitIdx]?.role === "tool") {
+      splitIdx++;
+    }
+  }
+  return {
+    older: messages.slice(0, splitIdx),
+    tail: messages.slice(splitIdx),
+  };
+}
+
+function formatTranscriptForSummary(messages: readonly ModelMessage[]): string {
+  const lines: string[] = [];
+  let total = 0;
+  for (const msg of messages) {
+    const raw = estimateMessageText(msg).trim();
+    if (!raw) continue;
+    const clipped = raw.length > 4_000 ? `${raw.slice(0, 3_200)}\n…[truncated]…\n${raw.slice(-600)}` : raw;
+    const line = `${msg.role.toUpperCase()}: ${clipped}`;
+    if (total + line.length > MAX_TRANSCRIPT_CHARS) {
+      lines.push("…[earlier transcript truncated to fit compaction budget]…");
+      break;
+    }
+    lines.push(line);
+    total += line.length;
+  }
+  return lines.join("\n\n");
+}
+
+function deterministicFallbackSummary(messages: readonly ModelMessage[]): string {
+  const bullets: string[] = [];
+  let chars = 0;
+  for (const msg of messages) {
+    const text = estimateMessageText(msg).replace(/\s+/gu, " ").trim();
+    if (!text) continue;
+    const snippet = text.length > 260 ? `${text.slice(0, 257)}...` : text;
+    const line = `- [${msg.role}] ${snippet}`;
+    if (chars + line.length > 8_000) break;
+    bullets.push(line);
+    chars += line.length;
+  }
+  return [
+    "Compacted conversation checkpoint (deterministic summary; full history remains searchable in Vault daily logs via memory_search):",
+    ...bullets,
+  ].join("\n");
+}
+
+const REPLAY_TEXT_LIMIT = 4_000;
+
+export function renderResumptionReplay(summary: string | ModelMessage): string {
+  const raw = typeof summary === "string" ? summary : estimateMessageText(summary);
+  const normalized = raw.replace(/\s+/gu, " ").trim();
+  if (normalized.length === 0) return COMPACTION_RESUMPTION_MESSAGE;
+  if (normalized.length <= REPLAY_TEXT_LIMIT) return normalized;
+  return `${normalized.slice(0, REPLAY_TEXT_LIMIT).trimEnd()}…`;
+}
+
+export function buildCheckpointMessages(summary: string): [ModelMessage, ModelMessage] {
+  return [
+    { role: "user", content: COMPACTION_CHECKPOINT_MARKER },
+    { role: "assistant", content: summary },
+  ];
+}
+
+export async function compactMessages(input: {
+  readonly messages: readonly ModelMessage[];
+  readonly model?: LanguageModel;
+  readonly abortSignal?: AbortSignal;
+  readonly tailBudgetTokens?: number;
+  readonly allowFallback?: boolean;
+  readonly threshold?: number;
+  readonly lastKnownInputTokens?: number;
+  readonly lastKnownPromptMessageCount?: number;
+}): Promise<CompactionResult>;
+export async function compactMessages(
+  messages: readonly ModelMessage[] | readonly { readonly role: string; readonly content: unknown }[],
+  model: LanguageModel,
+  config?: {
+    readonly threshold?: number;
+    readonly thresholdPercent?: number;
+    readonly recentWindowTokens?: number;
+    readonly summaryMaxOutputTokens?: number;
+    readonly lastKnownInputTokens?: number;
+    readonly lastKnownPromptMessageCount?: number;
+  },
+): Promise<ModelMessage[] | null>;
+export async function compactMessages(
+  first:
+    | {
+        readonly messages: readonly ModelMessage[];
+        readonly model?: LanguageModel;
+        readonly abortSignal?: AbortSignal;
+        readonly tailBudgetTokens?: number;
+        readonly allowFallback?: boolean;
+        readonly threshold?: number;
+        readonly lastKnownInputTokens?: number;
+        readonly lastKnownPromptMessageCount?: number;
+      }
+    | readonly ModelMessage[]
+    | readonly { readonly role: string; readonly content: unknown }[],
+  legacyModel?: LanguageModel,
+  legacyConfig?: {
+    readonly threshold?: number;
+    readonly thresholdPercent?: number;
+    readonly recentWindowTokens?: number;
+    readonly summaryMaxOutputTokens?: number;
+    readonly lastKnownInputTokens?: number;
+    readonly lastKnownPromptMessageCount?: number;
+  },
+): Promise<CompactionResult | ModelMessage[] | null> {
+  if (Array.isArray(first)) {
+    const res = await compactMessages({
+      messages: first as readonly ModelMessage[],
+      model: legacyModel,
+      tailBudgetTokens: legacyConfig?.recentWindowTokens,
+      threshold: legacyConfig?.threshold,
+      lastKnownInputTokens: legacyConfig?.lastKnownInputTokens,
+      lastKnownPromptMessageCount: legacyConfig?.lastKnownPromptMessageCount,
+      allowFallback: false,
+    });
+    return res.compactedMessageCount > 0 ? res.messages : null;
+  }
+  const input = first as {
+    readonly messages: readonly ModelMessage[];
+    readonly model?: LanguageModel;
+    readonly abortSignal?: AbortSignal;
+    readonly tailBudgetTokens?: number;
+    readonly allowFallback?: boolean;
+    readonly threshold?: number;
+    readonly lastKnownInputTokens?: number;
+    readonly lastKnownPromptMessageCount?: number;
+  };
+  const allowFallback = input.allowFallback ?? true;
+
+  // Stage 1: cheap tool-result pruning without LLM call if it brings prompt under threshold
+  if (input.threshold !== undefined && input.threshold > 0) {
+    const { pruned, changed } = pruneToolResults(input.messages);
+    if (changed) {
+      const estBefore = estimateTokens(input.messages);
+      const estAfter = estimateTokens(pruned);
+      const saved = Math.max(0, estBefore - estAfter);
+      let adjustedCount = estAfter;
+      if (
+        input.lastKnownInputTokens !== undefined &&
+        input.lastKnownPromptMessageCount !== undefined &&
+        Number.isInteger(input.lastKnownPromptMessageCount) &&
+        input.lastKnownPromptMessageCount >= 0 &&
+        input.lastKnownPromptMessageCount <= input.messages.length
+      ) {
+        const afterPrefixCount =
+          input.lastKnownInputTokens -
+          saved +
+          estimateTokens(pruned.slice(input.lastKnownPromptMessageCount));
+        adjustedCount = Math.max(estAfter, afterPrefixCount);
+      }
+      if (adjustedCount < input.threshold) {
+        return {
+          summary: "",
+          messages: pruned,
+          compactedMessageCount: 1,
+          retainedMessageCount: pruned.length,
+          usedFallback: false,
+        };
+      }
+    }
+  }
+
+  const { older, tail } = splitOlderAndTail(input.messages, input.tailBudgetTokens);
+  if (older.length === 0) {
+    return {
+      summary: "",
+      messages: [...input.messages],
+      compactedMessageCount: 0,
+      retainedMessageCount: input.messages.length,
+      usedFallback: false,
+    };
+  }
+
+  const transcript = formatTranscriptForSummary(older);
+  let summary = "";
+  let usedFallback = false;
+
+  if (input.model) {
+    try {
+      const result = await generateText({
+        model: input.model,
+        abortSignal: input.abortSignal,
+        system: COMPACTION_SYSTEM_PROMPT,
+        prompt: [
+          "<previous-checkpoint>",
+          "(none)",
+          "</previous-checkpoint>",
+          "<conversation>",
+          transcript,
+          "</conversation>",
+        ].join("\n"),
+      });
+      summary = result.text.trim().length > 0 ? result.text : "";
+      if (!summary && !allowFallback) {
+        throw new Error("Compaction model returned an empty checkpoint summary");
+      }
+    } catch (error) {
+      if (!allowFallback) throw error;
+      summary = "";
+    }
+  }
+
+  if (!summary) {
+    summary = deterministicFallbackSummary(older);
+    usedFallback = true;
+  }
+
+  const [checkpointUser, checkpointAssistant] = buildCheckpointMessages(summary);
+  const summaryHead: ModelMessage[] = [checkpointUser, checkpointAssistant];
+
+  // If summary isn't shorter than what it replaces, reject in strict mode
+  if (!allowFallback && estimateTokens(summaryHead) >= estimateTokens(older)) {
+    return {
+      summary: "",
+      messages: [...input.messages],
+      compactedMessageCount: 0,
+      retainedMessageCount: input.messages.length,
+      usedFallback: false,
+    };
+  }
+
+  const withResumptionGuard = (candidate: ModelMessage[]): ModelMessage[] => {
+    const lastRole = candidate.at(-1)?.role;
+    if (lastRole !== undefined && lastRole !== "assistant") {
+      return candidate;
+    }
+    let lastUser: ModelMessage | undefined;
+    for (let i = input.messages.length - 1; i >= 0; i--) {
+      const m = input.messages[i];
+      if (
+        m?.role === "user" &&
+        !(typeof m.content === "string" && m.content.trim() === COMPACTION_CHECKPOINT_MARKER)
+      ) {
+        lastUser = m;
+        break;
+      }
+    }
+    const alreadyKept = lastUser !== undefined && candidate.includes(lastUser);
+    return [
+      ...candidate,
+      lastUser === undefined || alreadyKept
+        ? { role: "user", content: COMPACTION_RESUMPTION_MESSAGE }
+        : { role: "user", content: renderResumptionReplay(lastUser) },
+    ];
+  };
+
+  let kept = [...tail];
+  let nextMessages = withResumptionGuard([...summaryHead, ...kept]);
+  if (!allowFallback && input.threshold !== undefined) {
+    while (estimateTokens(nextMessages) > input.threshold) {
+      if (kept.length === 0 || kept[0]?.role === "user") {
+        return {
+          summary: "",
+          messages: [...input.messages],
+          compactedMessageCount: 0,
+          retainedMessageCount: input.messages.length,
+          usedFallback: false,
+        };
+      }
+      kept = kept.slice(1);
+      nextMessages = withResumptionGuard([...summaryHead, ...kept]);
+    }
+  }
+  return {
+    summary,
+    messages: nextMessages,
+    compactedMessageCount: older.length,
+    retainedMessageCount: nextMessages.length - summaryHead.length,
+    usedFallback,
+  };
+}

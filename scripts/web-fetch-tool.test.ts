@@ -387,7 +387,7 @@ test("обычный Content-Type доезжает как есть и без п�
 });
 
 test("схема входа взята у фреймворка целиком", () => {
-  const schema = webFetchTool.inputSchema as unknown as {
+  const schema = webFetchTool.inputSchema as {
     shape?: Record<string, unknown>;
   };
   assert.deepEqual(Object.keys(schema.shape ?? {}).sort(), [

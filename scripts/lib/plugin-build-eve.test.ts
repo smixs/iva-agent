@@ -28,7 +28,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { codePlugins, buildPluginExtension } from "./plugin-build.ts";
 import { commandRunner, type Runner } from "./version-update.ts";
 
@@ -201,10 +201,7 @@ test(
   "plugin names use the exact eve 0.51.1 extension and connection grammar",
   { skip: existsSync(EVE) ? false : "eve is not installed in node_modules" },
   async () => {
-    const grammar = (await import(
-      pathToFileURL(join(ROOT, "node_modules/eve/dist/src/discover/grammar.js"))
-        .href
-    )) as {
+    const grammar = (await import("eve/extension")) as {
       EXTENSION_SLUG_PATTERN: RegExp;
       CONNECTION_SLUG_PATTERN: RegExp;
     };

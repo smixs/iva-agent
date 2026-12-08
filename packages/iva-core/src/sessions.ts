@@ -1,0 +1,245 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ModelMessage } from "ai";
+import type { SessionCompactionState } from "./tool-loop.ts";
+import type {
+  CancelTurnResult,
+  CompactSessionResult,
+  MessageStreamEvent,
+  ResetSessionResult,
+  SessionAuthContext,
+} from "./types.ts";
+
+export interface StoredSessionRecord {
+  readonly id: string;
+  readonly channelKind: string;
+  readonly createdAt: string;
+  updatedAt: string;
+  status: "idle" | "running" | "waiting" | "reset";
+  turnSeq: number;
+  auth: SessionAuthContext | null;
+  channelState: Record<string, unknown>;
+  messages: ModelMessage[];
+  events: MessageStreamEvent[];
+  compaction: SessionCompactionState;
+}
+
+interface ActiveTurnRuntime {
+  readonly turnId: string;
+  readonly abortController: AbortController;
+  readonly revokeBrokerToken?: () => void;
+}
+
+const MAX_STORED_EVENTS = 400;
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+  renameSync(tmp, filePath);
+}
+
+export class SessionManager {
+  private readonly dir: string;
+  private readonly continuationsFile: string;
+  private readonly cache = new Map<string, StoredSessionRecord>();
+  private readonly activeTurns = new Map<string, ActiveTurnRuntime>();
+  private readonly subscribers = new Map<string, Set<(ev: MessageStreamEvent) => void>>();
+  private continuations: Record<string, string> = {};
+
+  constructor(sessionsDir: string) {
+    this.dir = sessionsDir;
+    this.continuationsFile = join(sessionsDir, "continuations.json");
+    mkdirSync(this.dir, { recursive: true });
+    this.loadContinuations();
+  }
+
+  private loadContinuations(): void {
+    try {
+      if (existsSync(this.continuationsFile)) {
+        this.continuations = JSON.parse(readFileSync(this.continuationsFile, "utf8")) as Record<string, string>;
+      }
+    } catch {
+      this.continuations = {};
+    }
+  }
+
+  private saveContinuations(): void {
+    writeJsonAtomic(this.continuationsFile, this.continuations);
+  }
+
+  private sessionFile(sessionId: string): string {
+    const safe = sessionId.replace(/[^a-zA-Z0-9_-]/gu, "_");
+    return join(this.dir, `${safe}.json`);
+  }
+
+  get(sessionId: string): StoredSessionRecord | null {
+    const cached = this.cache.get(sessionId);
+    if (cached) return cached;
+    const file = this.sessionFile(sessionId);
+    if (!existsSync(file)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as StoredSessionRecord;
+      if (parsed.status === "reset") return null;
+      this.cache.set(sessionId, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  create(input: {
+    readonly channelKind: string;
+    readonly auth?: SessionAuthContext | null;
+    readonly channelState?: Record<string, unknown>;
+    readonly continuationToken?: string;
+  }): StoredSessionRecord {
+    const id = `iva_${randomUUID().replace(/-/gu, "")}`;
+    const now = new Date().toISOString();
+    const record: StoredSessionRecord = {
+      id,
+      channelKind: input.channelKind,
+      createdAt: now,
+      updatedAt: now,
+      status: "idle",
+      turnSeq: 0,
+      auth: input.auth ?? null,
+      channelState: { ...(input.channelState ?? {}) },
+      messages: [],
+      events: [],
+      compaction: { compactionEpoch: 0 },
+    };
+    this.cache.set(id, record);
+    this.save(record);
+    if (input.continuationToken) {
+      this.continuations[input.continuationToken] = id;
+      this.saveContinuations();
+    }
+    return record;
+  }
+
+  resolveByToken(token: string): StoredSessionRecord | null {
+    const id = this.continuations[token];
+    if (!id) return null;
+    const record = this.get(id);
+    if (!record) {
+      delete this.continuations[token];
+      this.saveContinuations();
+      return null;
+    }
+    return record;
+  }
+
+  rekeyContinuation(sessionId: string, newToken: string): void {
+    this.continuations[newToken] = sessionId;
+    this.saveContinuations();
+  }
+
+  save(record: StoredSessionRecord): void {
+    record.updatedAt = new Date().toISOString();
+    if (record.events.length > MAX_STORED_EVENTS) {
+      record.events = record.events.slice(-MAX_STORED_EVENTS);
+    }
+    writeJsonAtomic(this.sessionFile(record.id), record);
+  }
+
+  emitEvent(sessionId: string, event: MessageStreamEvent): void {
+    const rec = this.get(sessionId);
+    if (rec) {
+      if (
+        event.type !== "message.appended" &&
+        event.type !== "reasoning.appended"
+      ) {
+        rec.events.push(event);
+      }
+    }
+    const listeners = this.subscribers.get(sessionId);
+    if (listeners) {
+      for (const fn of listeners) {
+        try {
+          fn(event);
+        } catch {
+          // isolate subscriber failures
+        }
+      }
+    }
+  }
+
+  subscribe(sessionId: string, fn: (ev: MessageStreamEvent) => void): () => void {
+    let set = this.subscribers.get(sessionId);
+    if (!set) {
+      set = new Set();
+      this.subscribers.set(sessionId, set);
+    }
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+      if (set.size === 0) this.subscribers.delete(sessionId);
+    };
+  }
+
+  beginTurn(
+    sessionId: string,
+    abortController: AbortController,
+    revokeBrokerToken?: () => void,
+  ): string {
+    const rec = this.get(sessionId);
+    if (!rec) throw new Error(`Session ${sessionId} not found`);
+    const turnId = `turn_${rec.turnSeq++}`;
+    rec.status = "running";
+    this.activeTurns.set(sessionId, { turnId, abortController, revokeBrokerToken });
+    this.save(rec);
+    return turnId;
+  }
+
+  endTurn(sessionId: string, turnId: string): void {
+    const active = this.activeTurns.get(sessionId);
+    if (active?.turnId === turnId) {
+      this.activeTurns.delete(sessionId);
+    }
+    const rec = this.get(sessionId);
+    if (rec && rec.status === "running") {
+      rec.status = "idle";
+      this.save(rec);
+    }
+  }
+
+  cancelTurn(sessionId: string, expectedTurnId?: string): CancelTurnResult {
+    const rec = this.get(sessionId);
+    if (!rec) return { status: "no_active_session" };
+    const active = this.activeTurns.get(sessionId);
+    if (!active) return { status: "no_active_turn" };
+    if (expectedTurnId && active.turnId !== expectedTurnId) {
+      return { status: "already_settled", turnId: active.turnId };
+    }
+    active.revokeBrokerToken?.();
+    active.abortController.abort(new Error("Turn cancelled by user"));
+    return { status: "cancelling", turnId: active.turnId };
+  }
+
+  requestCompaction(sessionId: string): CompactSessionResult {
+    const rec = this.get(sessionId);
+    if (!rec) return { status: "no_active_session" };
+    rec.compaction.manualRequested = true;
+    this.save(rec);
+    return { status: "accepted" };
+  }
+
+  reset(sessionId: string): ResetSessionResult {
+    const rec = this.get(sessionId);
+    if (!rec) return { status: "no_active_session" };
+    this.cancelTurn(sessionId);
+    rec.status = "reset";
+    this.cache.delete(sessionId);
+    try {
+      unlinkSync(this.sessionFile(sessionId));
+    } catch {
+      // already gone
+    }
+    for (const [token, mappedId] of Object.entries(this.continuations)) {
+      if (mappedId === sessionId) delete this.continuations[token];
+    }
+    this.saveContinuations();
+    return { status: "reset" };
+  }
+}

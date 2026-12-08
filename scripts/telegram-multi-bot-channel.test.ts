@@ -53,8 +53,8 @@ const [
   import("../agent/tools/send_file.ts"),
   import("#lib/telegram-acceptance.ts"),
   import("#lib/run-status.ts"),
-  import("../node_modules/eve/dist/src/context/container.js"),
-  import("../node_modules/eve/dist/src/context/keys.js"),
+  import("eve/core/context"),
+  import("eve/core/context"),
 ]);
 
 function runChannelEvent(

@@ -34,7 +34,9 @@ export async function assertInstalledEve(root = ROOT): Promise<void> {
   const lock = JSON.parse(
     await readFile(join(root, "package-lock.json"), "utf8"),
   ) as { packages?: Record<string, { version?: string }> };
-  const pinned = lock.packages?.["node_modules/eve"]?.version;
+  const pinned =
+    lock.packages?.["packages/iva-core"]?.version ??
+    lock.packages?.["node_modules/eve"]?.version;
   const installed = (
     JSON.parse(
       await readFile(join(root, "node_modules/eve/package.json"), "utf8"),

@@ -14,11 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const COMBINATORS = ["oneOf", "anyOf", "allOf", "not", "$ref"];
 
-// Сериализатор eve не экспортирован публично; берём его из того же пакета, что и рантайм.
-const eveTools = import.meta.resolve("eve/tools");
-const { serializeInputSchema } = (await import(
-  new URL("../../tools/schema.js", eveTools).href
-)) as { serializeInputSchema: (schema: unknown) => Record<string, unknown> };
+import { serializeInputSchema } from "eve/tools";
 
 function toolFiles(): string[] {
   const dirs = [join(ROOT, "agent/tools")];

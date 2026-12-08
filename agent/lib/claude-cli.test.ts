@@ -41,8 +41,7 @@ import {
   tool,
 } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { classifyModelCallError } from "../../node_modules/eve/dist/src/harness/model-call-error.js";
-import { createToolLoopHarness } from "../../node_modules/eve/dist/src/harness/tool-loop.js";
+import { classifyModelCallError, createToolLoopHarness } from "eve/core/tool-loop";
 
 // Свой TMPDIR на файл: тест «временная папка уходит раньше» считает папки iva-claude-* в
 // tmpdir(), а pre-push гоняет файлы параллельно — чужой ход с тем же префиксом в общем /tmp

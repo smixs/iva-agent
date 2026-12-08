@@ -1,0 +1,540 @@
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ConnectedMcpServer, McpToolMetadata } from "./mcp-client.ts";
+import { rankConnectionTools } from "./mcp-client.ts";
+import type {
+  MessageStreamEvent,
+  SessionAuthContext,
+  SkillDefinition,
+  ToolContext,
+  ToolDefinition,
+} from "./types.ts";
+
+const MAX_INLINE_TOOL_OUTPUT_BYTES = 24 * 1024;
+const SPILL_HEAD_CHARS = 8_000;
+const SPILL_TAIL_CHARS = 3_000;
+
+export interface CompactToolSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+}
+
+export interface BrokerProgressEvent {
+  readonly toolName: string;
+  readonly callId: string;
+  readonly phase: "started" | "completed" | "failed";
+  readonly isError?: boolean;
+}
+
+export interface TurnBrokerGrant {
+  readonly token: string;
+  readonly sessionId: string;
+  readonly turnId: string;
+  readonly auth: SessionAuthContext | null;
+  readonly channelKind: string;
+  readonly abortController: AbortController;
+  readonly skills: ReadonlyMap<string, SkillDefinition>;
+  readonly emit: (event: MessageStreamEvent) => void;
+  readonly onProgress?: (progress: BrokerProgressEvent) => void;
+  readonly onAskQuestion?: (input: {
+    readonly prompt: string;
+    readonly options?: readonly { readonly id: string; readonly label: string }[];
+  }) => Promise<unknown>;
+  readonly todos: Array<{ id: string; text: string; status: string }>;
+  readonly expiresAt: number;
+}
+
+const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  memory_search:
+    "Search Iva Vault cards and summaries (put spelling variants in one query; history=true for past facts).",
+  write_card:
+    "Write or update a Vault Card: fact (add fact), truth (replace Compiled Truth with reason), merge (confirmed_by_owner=true).",
+  remind:
+    "Manage reminders: add (content text|task, text, at or cron), list, remove (id).",
+  schedule:
+    "Manage scheduled jobs: add, move, remove, list, run_now (content text|task or command, at or cron).",
+  send_file:
+    "Send a file or image from Vault or tmp to the current Telegram chat (optional caption, as='document').",
+  web_search: "Search the web (query, optional count 1..10).",
+  web_fetch: "Fetch an https:// URL and return markdown/text/html (read-only).",
+  helper:
+    "Hand long work (>3 steps or >60s) to a background helper: start (task, may), list, close (id), outcome (id).",
+  load_skill:
+    "Load the full instructions of an available skill by exact name before executing a matching task.",
+  tasks: "List, create, update, or complete user tasks in Vault.",
+  goal: "Manage long-running autonomous goals (add, list, pause, resume, remove, check_now).",
+  colleague: "Manage or message configured Telegram colleague bots.",
+  todo: "Maintain a session checklist surviving compaction (list, set, add, done).",
+  connection_search:
+    "Search connected MCP integrations (like telegram-userbot or plugins) by query to discover available tools.",
+  ask_question:
+    "Ask the user a structured question with optional buttons and wait for their reply.",
+  bash: "Run a shell command on the host machine.",
+  read_file: "Read a file (text or image) with optional line range.",
+  write_file: "Create or overwrite a file.",
+  glob: "Find files matching a glob pattern.",
+  grep: "Search text across files with regex.",
+};
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function compactSchemaNode(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(compactSchemaNode);
+  if (!isRecord(node)) return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (k === "$schema" || k === "description") continue;
+    out[k] = compactSchemaNode(v);
+  }
+  return out;
+}
+
+export function extractJsonSchema(schema: unknown, compact = false): Record<string, unknown> {
+  let raw: Record<string, unknown> = { type: "object", properties: {} };
+  if (isRecord(schema)) {
+    const std = schema["~standard"];
+    if (isRecord(std) && isRecord(std.jsonSchema) && typeof std.jsonSchema.input === "function") {
+      raw = (std.jsonSchema.input as (opts: { target: string }) => Record<string, unknown>)({
+        target: "draft-2020-12",
+      });
+    } else if (typeof schema.type === "string" || isRecord(schema.properties)) {
+      raw = schema;
+    }
+  }
+  return compact ? (compactSchemaNode(raw) as Record<string, unknown>) : raw;
+}
+
+async function validateToolInput(schema: unknown, input: unknown): Promise<unknown> {
+  if (isRecord(schema)) {
+    const std = schema["~standard"];
+    if (isRecord(std) && typeof std.validate === "function") {
+      const res = (await (std.validate as (v: unknown) => Promise<{ value?: unknown; issues?: readonly { message: string }[] }>)(
+        input,
+      ));
+      if (res.issues && res.issues.length > 0) {
+        throw new Error(res.issues.map((i) => i.message).join("; "));
+      }
+      return res.value;
+    }
+  }
+  return input;
+}
+
+/**
+ * Cap oversized tool outputs by spilling the full payload to disk and returning a
+ * compact head+tail slice with the file path (W976: compress & search, never discard).
+ */
+export function capToolOutputWithSpill(
+  value: unknown,
+  options: { readonly spillDir: string; readonly toolName: string; readonly maxBytes?: number },
+): unknown {
+  const maxBytes = options.maxBytes ?? MAX_INLINE_TOOL_OUTPUT_BYTES;
+  const serialized = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  if (serialized === undefined) return value;
+  const bytes = Buffer.byteLength(serialized, "utf8");
+  if (bytes <= maxBytes) return value;
+
+  try {
+    mkdirSync(options.spillDir, { recursive: true });
+    const safeTool = options.toolName.replace(/[^a-zA-Z0-9_-]/gu, "_");
+    const filePath = join(options.spillDir, `${safeTool}-${Date.now()}-${randomBytes(4).toString("hex")}.txt`);
+    writeFileSync(filePath, serialized, "utf8");
+    const head = serialized.slice(0, SPILL_HEAD_CHARS);
+    const tail = serialized.slice(-SPILL_TAIL_CHARS);
+    return {
+      truncated: true,
+      originalBytes: bytes,
+      fullOutputFile: filePath,
+      hint: "Full tool output was saved to fullOutputFile. Use read_file or grep on that path to inspect specific sections.",
+      head,
+      tail,
+    };
+  } catch {
+    return serialized.slice(0, maxBytes) + "\n…[truncated]";
+  }
+}
+
+export function createActionResultEvent(input: {
+  readonly result: Record<string, unknown>;
+  readonly sequence: number;
+  readonly stepIndex: number;
+  readonly turnId: string;
+  readonly rejected?: boolean;
+}) {
+  const out = input.result.output;
+  const outObj =
+    isRecord(out)
+      ? out
+      : typeof out === "string" && out.trimStart().startsWith("{")
+        ? (() => {
+            try {
+              const p = JSON.parse(out) as unknown;
+              return isRecord(p) ? p : null;
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+  const hasCodeAndMsg =
+    outObj !== null &&
+    typeof outObj.code === "string" &&
+    outObj.code.length > 0 &&
+    typeof outObj.message === "string" &&
+    outObj.message.length > 0;
+  const isErr = input.result.isError === true || hasCodeAndMsg;
+  const status = input.rejected ? "rejected" : isErr ? "failed" : "completed";
+  return {
+    type: "action.result",
+    timestamp: new Date().toISOString(),
+    data: {
+      turnId: input.turnId,
+      sequence: input.sequence,
+      stepIndex: input.stepIndex,
+      callId: input.result.callId,
+      toolName: input.result.toolName,
+      status,
+      result: input.result,
+      ...(isErr
+        ? {
+            error: {
+              code:
+                outObj && typeof outObj.code === "string"
+                  ? outObj.code
+                  : "ACTION_RESULT_FAILED",
+              message:
+                outObj && typeof outObj.message === "string"
+                  ? outObj.message
+                  : typeof out === "string"
+                    ? out
+                    : (() => {
+                        try {
+                          return JSON.stringify(out);
+                        } catch {
+                          return "Tool execution failed";
+                        }
+                      })(),
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+export class ToolBroker {
+  readonly tools = new Map<string, ToolDefinition>();
+  readonly mcpServers = new Map<string, ConnectedMcpServer>();
+  private readonly grants = new Map<string, TurnBrokerGrant>();
+  private readonly spillDir: string;
+
+  constructor(options: { readonly spillDir: string }) {
+    this.spillDir = options.spillDir;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  registerTool(name: string, tool: ToolDefinition<any, any>): void {
+    this.tools.set(name, tool as ToolDefinition);
+  }
+
+  registerMcpServer(server: ConnectedMcpServer): void {
+    this.mcpServers.set(server.name, server);
+  }
+
+  issueGrant(input: Omit<TurnBrokerGrant, "token" | "todos" | "expiresAt"> & { readonly ttlMs?: number }): TurnBrokerGrant {
+    const token = randomBytes(24).toString("base64url");
+    const grant: TurnBrokerGrant = {
+      ...input,
+      token,
+      todos: [],
+      expiresAt: Date.now() + (input.ttlMs ?? 30 * 60_000),
+    };
+    this.grants.set(token, grant);
+    return grant;
+  }
+
+  revokeGrant(token: string): void {
+    const grant = this.grants.get(token);
+    if (grant) {
+      grant.abortController.abort(new Error("Turn cancelled or ended"));
+      this.grants.delete(token);
+    }
+  }
+
+  verifyGrant(token: string | null | undefined): TurnBrokerGrant | null {
+    if (!token) return null;
+    const now = Date.now();
+    for (const [key, grant] of this.grants.entries()) {
+      if (grant.expiresAt < now) {
+        this.grants.delete(key);
+        continue;
+      }
+      const a = Buffer.from(key);
+      const b = Buffer.from(token);
+      if (a.length === b.length && timingSafeEqual(a, b)) {
+        return grant;
+      }
+    }
+    return null;
+  }
+
+  async listTools(options: { readonly compact?: boolean; readonly excludeNativeHostTools?: boolean } = {}): Promise<CompactToolSpec[]> {
+    const compact = options.compact === true;
+    const nativeSkip = options.excludeNativeHostTools
+      ? new Set(["bash", "read_file", "write_file", "glob", "grep"])
+      : new Set<string>();
+    const specs: CompactToolSpec[] = [];
+
+    for (const [name, tool] of this.tools.entries()) {
+      if (nativeSkip.has(name)) continue;
+      specs.push({
+        name,
+        description: compact
+          ? (COMPACT_DESCRIPTIONS[name] ?? (tool.description ?? "").slice(0, 180))
+          : (tool.description ?? ""),
+        inputSchema: extractJsonSchema(tool.inputSchema, compact),
+      });
+    }
+
+    // Built-in universal Iva tools always available on ALL providers (including agy!)
+    specs.push(
+      {
+        name: "load_skill",
+        description: COMPACT_DESCRIPTIONS.load_skill,
+        inputSchema: {
+          type: "object",
+          properties: { name: { type: "string" } },
+          required: ["name"],
+        },
+      },
+      {
+        name: "todo",
+        description: COMPACT_DESCRIPTIONS.todo,
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: ["list", "set", "add", "done"] },
+            items: { type: "array", items: { type: "object", properties: { id: { type: "string" }, text: { type: "string" }, status: { type: "string" } } } },
+            text: { type: "string" },
+            id: { type: "string" },
+          },
+          required: ["action"],
+        },
+      },
+      {
+        name: "connection_search",
+        description: COMPACT_DESCRIPTIONS.connection_search,
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string" },
+            limit: { type: "number" },
+          },
+          required: ["query"],
+        },
+      },
+    );
+
+    // Connected MCP tools (telegram-userbot, remote HTTP plugins, etc.)
+    for (const server of this.mcpServers.values()) {
+      const mcpTools = await server.listTools();
+      for (const mt of mcpTools) {
+        specs.push({
+          name: mt.qualifiedName,
+          description: compact ? mt.description.slice(0, 180) : mt.description,
+          inputSchema: compact ? (compactSchemaNode(mt.inputSchema) as Record<string, unknown>) : mt.inputSchema,
+        });
+      }
+    }
+
+    return specs;
+  }
+
+  async executeTool(
+    grant: TurnBrokerGrant,
+    toolName: string,
+    rawArgs: unknown,
+    callId: string = randomUUID(),
+  ): Promise<{ readonly output: unknown; readonly isError: boolean }> {
+    if (grant.abortController.signal.aborted) {
+      return { output: { error: "Turn was cancelled" }, isError: true };
+    }
+
+    grant.emit({
+      type: "actions.requested",
+      timestamp: new Date().toISOString(),
+      data: {
+        turnId: grant.turnId,
+        stepIndex: 0,
+        actions: [
+          {
+            kind: "tool-call",
+            callId,
+            name: toolName,
+            toolName,
+            input:
+              typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
+                ? (rawArgs as Record<string, unknown>)
+                : { value: rawArgs },
+          },
+        ],
+      },
+    });
+    grant.onProgress?.({ toolName, callId, phase: "started" });
+
+    let output: unknown;
+    let isError = false;
+    try {
+      output = await this.dispatchTool(grant, toolName, rawArgs, callId);
+    } catch (error) {
+      isError = true;
+      output = { error: error instanceof Error ? error.message : String(error) };
+    }
+
+    const boundedOutput = capToolOutputWithSpill(output, {
+      spillDir: this.spillDir,
+      toolName,
+    });
+
+    grant.emit({
+      type: "action.result",
+      timestamp: new Date().toISOString(),
+      data: {
+        turnId: grant.turnId,
+        callId,
+        toolName,
+        status: isError ? "failed" : "completed",
+        result: {
+          callId,
+          name: toolName,
+          toolName,
+          status: isError ? "failed" : "completed",
+          output: boundedOutput,
+        },
+        output: boundedOutput,
+      },
+    });
+    grant.onProgress?.({
+      toolName,
+      callId,
+      phase: isError ? "failed" : "completed",
+      isError,
+    });
+
+    return { output: boundedOutput, isError };
+  }
+
+  private async dispatchTool(
+    grant: TurnBrokerGrant,
+    toolName: string,
+    rawArgs: unknown,
+    callId: string,
+  ): Promise<unknown> {
+    if (toolName === "load_skill") {
+      const args = isRecord(rawArgs) ? rawArgs : {};
+      const name = typeof args.name === "string" ? args.name.trim() : "";
+      const skill = grant.skills.get(name);
+      if (!skill) {
+        return {
+          error: `Skill "${name}" not found`,
+          availableSkills: [...grant.skills.keys()].sort(),
+        };
+      }
+      return {
+        name,
+        description: skill.description,
+        content: skill.content,
+        ...(skill.files ? { files: Object.keys(skill.files) } : {}),
+      };
+    }
+
+    if (toolName === "todo") {
+      const args = isRecord(rawArgs) ? rawArgs : {};
+      const action = typeof args.action === "string" ? args.action : "list";
+      if (action === "set" && Array.isArray(args.items)) {
+        grant.todos.length = 0;
+        for (const item of args.items) {
+          if (!isRecord(item) || typeof item.text !== "string") continue;
+          grant.todos.push({
+            id: typeof item.id === "string" ? item.id : String(grant.todos.length + 1),
+            text: item.text,
+            status: typeof item.status === "string" ? item.status : "pending",
+          });
+        }
+      } else if (action === "add" && typeof args.text === "string") {
+        grant.todos.push({
+          id: String(grant.todos.length + 1),
+          text: args.text,
+          status: "pending",
+        });
+      } else if (action === "done" && typeof args.id === "string") {
+        const found = grant.todos.find((t) => t.id === args.id);
+        if (found) found.status = "done";
+      }
+      return { items: grant.todos };
+    }
+
+    if (toolName === "connection_search") {
+      const args = isRecord(rawArgs) ? rawArgs : {};
+      const query = typeof args.query === "string" ? args.query : "";
+      const limit = typeof args.limit === "number" ? Math.min(25, Math.max(1, args.limit)) : 10;
+      const all: McpToolMetadata[] = [];
+      for (const srv of this.mcpServers.values()) {
+        all.push(...(await srv.listTools()));
+      }
+      const ranked = rankConnectionTools(all, query, limit);
+      return {
+        matches: ranked.map((m) => ({
+          name: m.qualifiedName,
+          connection: m.connectionName,
+          description: m.description,
+          inputSchema: m.inputSchema,
+        })),
+      };
+    }
+
+    if (toolName === "ask_question" && grant.onAskQuestion) {
+      const args = isRecord(rawArgs) ? rawArgs : {};
+      const prompt =
+        typeof args.prompt === "string"
+          ? args.prompt
+          : typeof args.question === "string"
+            ? args.question
+            : "";
+      const options = Array.isArray(args.options)
+        ? (args.options as { id: string; label: string }[])
+        : undefined;
+      return grant.onAskQuestion({ prompt, options });
+    }
+
+    // Connected MCP tool: connection__<server>__<tool>
+    const mcpMatch = /^connection__([^_]+(?:-[^_]+)*)__(.+)$/u.exec(toolName);
+    if (mcpMatch) {
+      const [, serverName, remoteTool] = mcpMatch;
+      const server = this.mcpServers.get(serverName);
+      if (!server) throw new Error(`MCP connection "${serverName}" is not configured`);
+      return server.callTool(
+        remoteTool,
+        isRecord(rawArgs) ? rawArgs : {},
+        grant.abortController.signal,
+      );
+    }
+
+    const tool = this.tools.get(toolName);
+    if (!tool) throw new Error(`Unknown tool: ${toolName}`);
+    const validated = await validateToolInput(tool.inputSchema, rawArgs);
+    const ctx: ToolContext = {
+      abortSignal: grant.abortController.signal,
+      callId,
+      session: {
+        id: grant.sessionId,
+        turn: { id: grant.turnId },
+        auth: grant.auth ?? { initiator: null, current: null },
+      },
+      channel: { kind: grant.channelKind },
+    };
+    return tool.execute(validated, ctx);
+  }
+}
