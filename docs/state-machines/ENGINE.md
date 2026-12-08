@@ -46,16 +46,16 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 | 1 | `eve` | `src/index.ts`, `harness/*`, `execution/*` | `src/index.ts`, `definitions.ts:24`, `server.ts` | `agent/agent.ts` | изменено, 4 × ВЫКИНУТО |
 | 2 | `eve/client` | `src/client/*` | `src/client.ts` | `agent/lib/helper-tick.ts`, `scripts/lib/reminder-turn.ts`, `scripts/smoke/iva-core-agy-live.ts` | изменено |
 | 3 | `eve/tools` | `src/public/tools/index.ts`, `harness/tools.ts`, `execution/tools/*` | `src/tools.ts`, `tool-broker.ts` | 16 инструментов `agent/tools/*`, `scripts/fixtures/grep-deadline.ts` | изменено, ВЫКИНУТО `ask_question` |
-| 4 | `eve/tools/web_fetch` | `src/public/tools/web-fetch.ts`, `execution/web-fetch/*` | `src/web-fetch.ts` | `agent/tools/web_fetch.ts` | держит |
+| 4 | `eve/tools/web_fetch` | `src/tools/provided/web-fetch.ts:9-33`, `execution/web-fetch/execute.ts:63-138`, `request.ts:32-150` | `src/web-fetch.ts` | `agent/tools/web_fetch.ts` | изменено |
 | 5 | `eve/channels` | `src/channel/*`, `execution/*` | `src/channels.ts`, `server.ts` | 7 в `agent/`, 3 фикстуры | изменено, 3 × ВЫКИНУТО |
-| 6 | `eve/channels/eve` | `src/public/channels/eve.ts` | `definitions.ts:333`, `server.ts:998` | `agent/channels/eve.ts` | изменено |
-| 7 | `eve/channels/auth` | `src/public/channels/auth.ts` | `src/auth.ts` | `agent/lib/eve-auth.ts`, 3 фикстуры | изменено |
+| 6 | `eve/channels/eve` | `src/public/channels/eve.ts:1`, `eve-channel/index.ts:97-611` | `definitions.ts:333`, `server.ts:998` | `agent/channels/eve.ts` | изменено, ВЫКИНУТО `inputResponses` (не задето) |
+| 7 | `eve/channels/auth` | `src/public/channels/auth.ts:330-337`, `:702-849`, `:1093-1110` | `src/auth.ts` | `agent/lib/eve-auth.ts`, 3 фикстуры | изменено |
 | 8 | `eve/channels/telegram` | `src/public/channels/telegram/*` | `src/telegram.ts` | 7 в `agent/` | изменено, 2 × ВЫКИНУТО |
 | 9 | `eve/connections` | `src/runtime/connections/mcp-client.ts` | `src/mcp-client.ts` | `agent/connections/telegram-userbot.ts` и созданные сборкой связи плагинов | ВЫКИНУТО для прокси плагинов, риск для userbot |
 | 10 | `eve/extension` | `src/public/extension/index.ts`, `discover/extensions.ts` | `src/extension.ts` | монтаж `agent/extensions/<ns>.ts` из `scripts/lib/plugin-build.ts` | ВЫКИНУТО |
 | 11 | `eve/hooks` | `context/hook-lifecycle.ts`, `execution/workflow-steps.ts:430` | `src/hooks.ts`, `server.ts:359` | 4 хука `agent/hooks/*` | изменено |
 | 12 | `eve/instructions` | `context/dynamic-instruction-lifecycle.ts` | `src/instructions.ts`, `server.ts:142` | 11 файлов `agent/instructions/*` | держит |
-| 13 | `eve/instrumentation` | `src/public/instrumentation/index.ts` | `src/instrumentation.ts`, `server.ts:343` | `agent/instrumentation.ts` | держит |
+| 13 | `eve/instrumentation` | `src/public/instrumentation/index.ts:146-203`, `instrumentation/config.ts:15-35`, `instrumentation/runtime.ts:383-395` | `src/instrumentation.ts`, `server.ts:343` | `agent/instrumentation.ts` | держит; телеметрии модели нет (не задето) |
 | 14 | `eve/sandbox` | `src/public/sandbox/index.ts`, `execution/sandbox/*` | `src/sandbox.ts` | `agent/sandbox.ts` | изменено |
 | 15 | `eve/sandbox/just-bash` | `src/public/sandbox/just-bash.ts` | `definitions.ts:125` | `agent/sandbox.ts`, `scripts/fixtures/sandbox-session-reattach.ts` | изменено |
 | 16 | `eve/schedules` | `channel/schedule.ts`, `internal/nitro/routes/schedule-task.ts` | `src/schedules.ts`, `server.ts:1176` | 4 расписания `agent/schedules/*` | изменено |
@@ -70,7 +70,7 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 
 Полный текст с файлами и строками — в разделах входов. Номер — вход из таблицы.
 
-1. **Вопрос владельцу (`ask_question`) и весь HITL** — 3, 5, 8. Инструмента нет в списке,
+1. **Вопрос владельцу (`ask_question`) и весь HITL** — 3, 5, 6, 8. Инструмента нет в списке,
    `input.requested`/`input.resolved` никто не шлёт, `respond()` ничего не делает. Ива больше не
    может спросить с кнопками, обработчики `agent/channels/telegram.ts:616-655` мертвы.
 2. **Порядок и ожидание обработчиков событий канала и хуков** — 5, 11. eve ждал обработчик
@@ -122,6 +122,11 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 - Срок жизни сессии `sessionTimeoutMs`: сессия durable workflow истекает
   (`eve/packages/eve/src/execution/workflow-entry.ts:274-278`), следующее сообщение
   открывает новую.
+- Потолок входных токенов сессии `maxInputTokensPerSession`: у корневой сессии по умолчанию
+  40 млн (`eve/packages/eve/src/execution/session.ts:15`, `:344-349`), `false` снимает
+  потолок (`session.ts:377-382`). Перед вызовом модели превышение паркует ход запросом ввода
+  `session-limit` или валит сессию без HITL
+  (`eve/packages/eve/src/harness/session-limit-enforcement.ts:104-125`).
 - Резолвер модели зовётся на `step.started` перед каждым вызовом
   (`tool-loop.ts:1151-1163`).
 
@@ -138,6 +143,7 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 | `reasoning` | ВЫКИНУТО: в `streamText` нет `reasoning` (`tool-loop.ts:355-361`), поле объявлено и не читается (`types.ts:580`). Следствие: `/think` для Ollama Cloud, OpenCode Go и custom (`agent/provider.ts:277-296`) до модели не доходит. |
 | Предел шагов `iva_max_steps` | изменено: читается (`server.ts:552-556`), но для хода без атрибута действует 60 (`server.ts:556`), а в eve такого предела не было. Следствие: длинный чатовый ход в Telegram обрывается на 60-м шаге. |
 | Последний шаг без инструментов и итог | ВЫКИНУТО: цикл просто кончается на `maxSteps` (`tool-loop.ts:230`, `:481`), последний `message.completed` несёт `finishReason: "tool-calls"`. Следствие: канал принимает его за промежуточный текст (`agent/channels/telegram.ts:832-860`) — владелец не получает ни итога, ни слов о пределе, вопреки определению Ceiling в `CONTEXT.md`. |
+| Потолок сессии `maxInputTokensPerSession: false` | держит: Ива снимает потолок (`agent/agent.ts:131`), а в iva-core его нет вовсе — поле есть только в типе (`types.ts:589`) и нигде не читается, проверки перед вызовом модели нет (`tool-loop.ts:230-361`). Ход сессии не останавливается на 40 млн, как Ива и задумала; ветка `session-limit` — в классе T2334. |
 | Предел входных токенов `iva_max_input_tokens` | ВЫКИНУТО: атрибут пишет `agent/lib/eve-auth.ts:125`, iva-core его не читает. Следствие: фоновые ходы и помощники не останавливаются на 4 млн входных токенов. |
 | `turn.completed.reason = "step-limit"` | ВЫКИНУТО: `server.ts:597-607` поля не шлёт. Следствие: `agent/lib/helper-snapshot.ts:83-86` не ставит исход `ceiling` — упёршийся помощник выглядит завершённым или пустым. |
 | `session.started` | ВЫКИНУТО: событие не шлётся. Следствие: потребителей в Иве нет, кроме Trace; выбор модели на `session.started` (`agent/agent.ts:87-90`) и так запрещён. |
@@ -207,12 +213,37 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 
 ### 4. `eve/tools/web_fetch` — `webFetch`
 
-**Что берёт Ива.** `agent/tools/web_fetch.ts:2`, `:43`, `:54`: схему и `execute`.
-**eve.** `eve/packages/eve/src/public/tools/web-fetch.ts`, `execution/web-fetch/execute.ts`.
-**iva-core.** `packages/iva-core/src/web-fetch.ts:6-30` (схема), `:158` (`executeWebFetch`),
-`:210-221` (инструмент); защита от приватных адресов — `web-fetch.ts:38`.
+**Что берёт Ива.** `agent/tools/web_fetch.ts:2`, `:43`, `:54`: схему и `execute`. Обёртка
+намеренно опирается на защиту движка: https, отсев приватных адресов по DNS, ручной
+redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибку ждёт результатом
+со `status`, сбой запроса — исключением (`:22-24`, `:53-74`).
 
-**Вердикт.** держит: та же схема `url`/`format`/`timeout` и тот же выход. Состояния нет.
+**Машины и обещания eve.**
+
+- Схема входа `format`/`timeout`/`url` и выхода `content`/`contentType`/`status`/`truncated`/`url`
+  (`eve/packages/eve/src/tools/provided/web-fetch.ts:9-33`); вход `eve/tools/web_fetch` их
+  реэкспортирует (`eve/packages/eve/src/public/tools/web-fetch.ts:1-11`).
+- Таймаут 30 с, не больше 120, ответ до 5 МБ
+  (`eve/packages/eve/src/execution/web-fetch/execute.ts:9-11`, `:69-78`); браузерный
+  User-Agent и повтор с честным при вызове Cloudflare (`execute.ts:17-18`, `:87-99`).
+- Редиректы: до 10 переходов, каждый адрес заново проверяется на https и публичность
+  (`eve/packages/eve/src/execution/web-fetch/request.ts:9-10`, `:38-58`).
+- DNS: сокет соединяется ровно с проверенными адресами (`request.ts:132-150`), подмена
+  адреса между проверкой и соединением не проходит.
+- Ответ не 2xx — результат со `status` и телом страницы, не исключение (`execute.ts:116-137`).
+
+**iva-core.** `packages/iva-core/src/web-fetch.ts:6-30` (схема), `:158-208` (`executeWebFetch`),
+`:210-221` (инструмент); проверка адреса — `web-fetch.ts:72-98`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Схема входа и выхода, https, 5 МБ, 30/120 с, отсев приватных адресов | держит: `web-fetch.ts:6-30`, `:35`, `:162`, `:72-98`. |
+| Редиректы | изменено: на 3xx с `Location` iva-core бросает «URL redirected to …» и не идёт дальше (`web-fetch.ts:179-185`). Следствие: страница за редиректом (`www`, косая черта на конце, короткая ссылка) до модели не доходит — модель получает ошибку с адресом и должна сама звать `web_fetch` второй раз. |
+| Проверенный адрес = адрес соединения | изменено: адрес проверяет отдельный `lookup` (`web-fetch.ts:90-96`), а `fetch` резолвит имя заново (`web-fetch.ts:170`). Следствие: имя, которое между двумя запросами DNS сменит адрес на приватный (DNS rebinding), проходит защиту, на которую ссылается обёртка Ивы (`agent/tools/web_fetch.ts:11-13`). |
+| Ответ не 2xx результатом | изменено: iva-core бросает «Request failed with status code: N» без тела (`web-fetch.ts:186-188`). Следствие: обёртка Ивы превращает и это в `{ error }` (`agent/tools/web_fetch.ts:55-61`), но модель больше не видит текст страницы ошибки. |
+| Браузерный User-Agent | изменено: `Iva/1.0`, повтора для Cloudflare нет (`web-fetch.ts:175`). Следствие: сайты, отдающие ботам урезанную страницу или отказ, отдают их Иве. |
 
 ### 5. `eve/channels` — `POST`, `defineChannel`, `ChannelSource`, `RouteHandlerArgs`, `AttachSessionFn`, `TurnPolicy`
 
@@ -260,7 +291,21 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 
 **Что берёт Ива.** HTTP API сессий для своих клиентов с авторизацией `createEveAuth()`
 (`agent/channels/eve.ts:1-6`).
-**eve.** `eve/packages/eve/src/public/channels/eve.ts`, маршруты — `protocol/routes.ts`.
+
+**Машины и обещания eve.** Вход `eve/packages/eve/src/public/channels/eve.ts:1` реэкспортирует
+`eve/packages/eve/src/eve-channel/index.ts`; `eveChannel` — `index.ts:97-611`, пути —
+`eve/packages/eve/src/protocol/routes.ts:23-41`.
+
+- Каждый маршрут сессии сначала проходит `routeAuth` (`eve-channel/index.ts:135-137`,
+  `:289-291`, `:372-373`, `:408-409`, `:440-441`, `:472-473`, `:501-503`).
+- `initiator` ставится один раз при создании сессии, `current` — на каждом ходе:
+  `buildRunContext` задаёт оба (`eve/packages/eve/src/execution/runtime-context.ts:51-52`),
+  доставка следующего хода переписывает только `AuthKey`
+  (`eve/packages/eve/src/execution/workflow-steps.ts:186-190`).
+- `POST /eve/v1/session/:id` принимает `turnPolicy` `queue`/`steer`
+  (`eve-channel/request.ts:136-185`, `index.ts:324-337`) и `inputResponses` — ответ на запрос
+  ввода через `respond()` (`index.ts:338-341`).
+
 **iva-core.** `definitions.ts:333-346` хранит только `auth`; маршруты `/eve/v1/session*` —
 `server.ts:998-1154`.
 
@@ -271,20 +316,44 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 | Авторизация `/eve/v1/session*` | держит: `server.ts:999-1003`. |
 | `initiator` и `current` у auth | изменено: каждый `send` перезаписывает оба (`server.ts:459-464`, `:1004`). Следствие: сессия помощника, продолженная другим клиентом, теряет признак «начал помощник» (`agent/lib/eve-auth.ts:58-62` читает оба). |
 | `POST /eve/v1/session/:id` с `turnPolicy` | держит: `server.ts:1020-1038`. |
+| `inputResponses` в `POST /eve/v1/session/:id` | ВЫКИНУТО: тело читается только как `message`/`turnPolicy`, вместо ответа ставится ход с пустым сообщением (`server.ts:1028-1029`). Следствие: HTTP-клиенты Ивы `inputResponses` не шлют (их шлёт только путь Telegram внутри процесса, вход 5) — сейчас не задето. |
 
 ### 7. `eve/channels/auth` — `extractBearerToken`, `UnauthenticatedError`, `localDev`, `placeholderAuth`, `vercelOidc`
 
 **Что берёт Ива.** `agent/lib/eve-auth.ts:1-169`: bearer Ивы с атрибутами хода
-(`eve-auth.ts:111-136`), список стратегий (`eve-auth.ts:161-169`).
+(`eve-auth.ts:111-136`), `UnauthenticatedError` на неверном `x-iva-helper`
+(`eve-auth.ts:129-131`), список стратегий: bearer → `vercelOidc()` → `localDev()` только при
+`EVE_DEV=1` → `placeholderAuth()` (`eve-auth.ts:161-169`).
+
+**Машины и обещания eve** (`eve/packages/eve/src/public/channels/auth.ts` на `951deb0c`).
+
+- Обход `routeAuth`: стратегии по порядку, первая не-`null` побеждает; исключение с полем
+  `response` (`UnauthenticatedError`) становится ответом, любое другое уходит сбоем маршрута;
+  пустой обход — 401 с `www-authenticate` от объявленных схем и `error="invalid_token"`, если
+  bearer был (`auth.ts:702-735`, `:743-765`).
+- `UnauthenticatedError` — JSON `{ ok: false, code, error }` и `cache-control: no-store`
+  (`auth.ts:486-494`, `:413-436`).
+- `extractBearerToken` — `Bearer <token>` без учёта регистра, пустой — `null` (`auth.ts:330-337`).
+- `localDev()` — свойство процесса, не запроса: принципал `principalType: "local-dev"` только
+  под `eve dev` (`EVE_DEV=1`) или `vercel dev`; `Host` решения не меняет (`auth.ts:812-849`,
+  флаг — `eve/packages/eve/src/internal/application/dev-environment.ts:5-7`).
+- `placeholderAuth()` — при `VERCEL_ENV=production` намеренный 401
+  `eve_production_auth_not_configured`, иначе `null` (`auth.ts:767-791`).
+- `vercelOidc()` — проверка OIDC-токена Vercel со схемой `Bearer` (`auth.ts:1093-1110`,
+  проверка — `:911-980`).
+
 **iva-core.** `packages/iva-core/src/auth.ts:1-80`.
 
 **Вердикты.**
 
 | Обещание | Вердикт |
 |---|---|
+| `extractBearerToken` | держит: тот же разбор (`auth.ts:13-20`). |
 | Bearer и атрибуты `iva_turn`/`iva_max_*` | держит: `auth.ts:13-20`, `server.ts:999-1004`. |
-| Ошибка стратегии | изменено: любая ошибка стратегии сразу даёт 401, следующие не пробуются (`auth.ts:68-77`). Следствие: неверный `x-iva-helper` (`eve-auth.ts:130-131`) — 401, как и задумано. |
-| `vercelOidc`, `placeholderAuth` | изменено: заглушки, всегда `null` (`auth.ts:53-59`). Следствие: для self-host не задето. |
+| Обход и ошибка стратегии | изменено: порядок и «первая не-`null`» те же (`auth.ts:68-71`), но любое исключение — и `UnauthenticatedError`, и сбой самой стратегии — даёт голый 401 `unauthorized` без JSON и `www-authenticate` (`auth.ts:72-79`). Следствие: неверный `x-iva-helper` (`eve-auth.ts:129-131`) — 401, как и задумано; клиенты Ивы смотрят только статус, но упавшая стратегия теперь неотличима от чужого токена. |
+| `localDev()` | изменено: кроме `EVE_DEV=1` требует loopback в `Host` (`auth.ts:35-43`), путь `vercel dev` пропал, принципал `principalType: "developer"` вместо `local-dev` (`auth.ts:44-49`). Следствие: Ива включает `localDev()` только при `EVE_DEV=1` (`eve-auth.ts:165-166`), а его ставит лишь `eve dev` (`packages/iva-core/bin/eve.js:119`); под `eve dev` запрос с нелокальным `Host` (адрес в LAN, туннель) теперь получает 401, а `principalType` локального принципала в Иве никто не читает (`agent/lib/helper-tool.ts:34-35`, `agent/lib/colleague-tool.ts:126-127` ждут `user`). |
+| `placeholderAuth()` | изменено: всегда `null` (`auth.ts:53-55`), намеренного 401 при `VERCEL_ENV=production` нет. Следствие: обход и так кончается 401 (`auth.ts:79`), а self-host `VERCEL_ENV` не задаёт — не задето. |
+| `vercelOidc()` | изменено: всегда `null` (`auth.ts:57-59`). Следствие: bearer Ивы — не OIDC-токен Vercel, и в eve эта стратегия на нём тоже давала `null`; для self-host не задето. |
 
 ### 8. `eve/channels/telegram` — `telegramChannel` и помощники HITL
 
@@ -399,9 +468,36 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 
 ### 13. `eve/instrumentation` — `defineInstrumentation`
 
-**Что берёт Ива.** `agent/instrumentation.ts:39-42`, `setup()` до приёма HTTP.
-**iva-core.** `server.ts:263-268`, `:343-347`.
-**Вердикт.** держит: `setup()` зовётся до `listen`, ошибка пишется в журнал.
+**Что берёт Ива.** `agent/instrumentation.ts:39-117`: `recordInputs: false`,
+`recordOutputs: false` (`:40-41`) — чтобы содержимое ходов не попало в телеметрию — и
+`setup()` до приёма HTTP (`:42-116`: TZ, `ASSISTANT_DATA_DIR`, миграция расписаний после
+проверки здоровья). OTel-экспортёр Ива не регистрирует (`agent/instrumentation.ts:22-26`).
+
+**Машины и обещания eve.**
+
+- `defineInstrumentation` помечает объявление
+  (`eve/packages/eve/src/public/instrumentation/index.ts:199-203`); поля `functionId`,
+  `events["step.started"]`, `recordInputs`/`recordOutputs` (по умолчанию `false`),
+  `traceChannelRequests`, `setup` (`index.ts:146-182`).
+- Сгенерированный плагин сервера на старте регистрирует конфиг и ждёт `setup(context)` до
+  первого запроса, ошибку не перехватывает
+  (`eve/packages/eve/src/internal/application/compiled-artifacts.ts:511-526`,
+  `eve/packages/eve/src/instrumentation/config.ts:15-35`).
+- `recordInputs`/`recordOutputs` уходят в `experimental_telemetry` каждого вызова модели с
+  `isEnabled: true` (`config.ts:24-29`, `eve/packages/eve/src/instrumentation/runtime.ts:349-362`,
+  `:383-395`); без экспортёра спаны никуда не пишутся.
+
+**iva-core.** `defineInstrumentation` — `packages/iva-core/src/definitions.ts:236-240` (тип
+знает только `setup`); загрузка — `server.ts:263-268`; вызов — `server.ts:343-347`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| `setup()` до приёма запросов | держит: `await` до `listen` (`server.ts:343-347`); аргумента `context` нет, `setup()` Ивы его не берёт. |
+| Ошибка `setup()` | изменено: пишется в журнал, сервер стартует (`server.ts:344-346`). Следствие: не задето — `setup()` Ивы ловит свои ошибки сам (`agent/instrumentation.ts:73-116`). |
+| `recordInputs: false`, `recordOutputs: false` | держит: поля не читаются, телеметрии AI SDK нет вовсе — в `streamText` нет `experimental_telemetry` (`tool-loop.ts:355-361`). Содержимое ходов никуда не пишется, как Ива и задумала. |
+| Телеметрия вызова модели (`isEnabled`, `functionId`, `events["step.started"]`, `traceChannelRequests`) | изменено: ничего из этого нет. Следствие: Ива этих полей не задаёт — сейчас не задето; подключить OTel-экспортёр к ходам модели теперь нечем. |
 
 ### 14–15. `eve/sandbox`, `eve/sandbox/just-bash` — `defineSandbox`, `justbash`
 
