@@ -115,6 +115,7 @@ test("COMMANDS is the single source: menu first, advertised commands present", (
     "start",
     "stop",
     "new",
+    "compact",
     "restart",
     "update",
     "model",
@@ -136,8 +137,8 @@ test("helpText renders /menu and respects the language", () => {
   assert.match(ru, /^Команды Iva:/);
   assert.match(ru, /\/menu — меню настроек/);
   assert.match(ru, /\/help — этот список/);
-  assert.doesNotMatch(ru, /\/compact/);
-  assert.doesNotMatch(en, /\/compact/);
+  assert.match(ru, /\/compact — сжать историю разговора/);
+  assert.match(en, /\/compact — compress the conversation history/);
 });
 
 test("helpText keeps the argument hints from the original help", () => {
@@ -153,7 +154,8 @@ test("helpText keeps the argument hints from the original help", () => {
 
 test("botCommands returns Telegram command objects per language", () => {
   const { botEn, botRu } = probe();
-  assert.equal(botEn.length, 13);
+  assert.equal(botEn.length, 14);
+  assert.equal(botRu.length, 14);
   assert.equal(botEn[0].command, "menu");
   assert.equal(botEn[0].description, "settings menu");
   assert.equal(botRu[0].description, "меню настроек");
@@ -188,4 +190,25 @@ test("/start is in the command table, so /help and the blue menu both show it", 
     "приветствие и первые шаги",
   );
   assert.match(probe({ language: "ru" }).help, /\/start — приветствие/u);
+});
+
+test("/compact is right after /new in the command table, /help, and the blue menu", () => {
+  const { commands, botEn, botRu } = probe();
+  assert.equal(commands.indexOf("compact"), commands.indexOf("new") + 1);
+  assert.equal(
+    botEn.find((c) => c.command === "compact")?.description,
+    "compress the conversation history",
+  );
+  assert.equal(
+    botRu.find((c) => c.command === "compact")?.description,
+    "сжать историю разговора",
+  );
+  assert.match(
+    probe({ agentLanguage: "en" }).help,
+    /\/new — [^\n]+\n\/compact — compress the conversation history/u,
+  );
+  assert.match(
+    probe({ language: "ru" }).help,
+    /\/new — [^\n]+\n\/compact — сжать историю разговора/u,
+  );
 });
