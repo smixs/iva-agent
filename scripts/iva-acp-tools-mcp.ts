@@ -8,6 +8,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { resolveDataDir } from "@iva/data-dir";
 import { resolveVaultDir } from "@iva/vault-dir";
+import {
+  ACP_TURN_AUTH_ENV,
+  decodeAcpTurnAuth,
+  type AcpTurnAuthEntry,
+} from "#lib/acp-turn-auth.ts";
 import { readPluginEnv } from "#lib/plugin-config.ts";
 import { expandPluginPlaceholders, readPlugin } from "#lib/plugin-reader.ts";
 import {
@@ -123,15 +128,20 @@ type StandardToolSchema = {
   };
 };
 
+type ToolTurnAuth = {
+  readonly authenticator: string;
+  readonly principalType?: string;
+  readonly attributes: Readonly<Record<string, unknown>>;
+};
+
 type ToolTurnContext = {
   readonly abortSignal: AbortSignal;
   readonly session: {
+    readonly id: string;
+    readonly turn: { readonly id: string };
     readonly auth: {
-      readonly initiator: null;
-      readonly current: {
-        readonly authenticator: string;
-        readonly attributes: Readonly<Record<string, unknown>>;
-      } | null;
+      readonly initiator: ToolTurnAuth | null;
+      readonly current: ToolTurnAuth | null;
     };
   };
 };
@@ -148,7 +158,7 @@ type LoadedTool = {
 
 // agy acp 1.5.x marks MCP tools whose serialized JSON definition exceeds ~1000 bytes
 // as lazy (requiring an extra file read before invocation). Keep every Iva tool compact
-// with exact parameter names/types/enums intact so all 6 load eagerly on turn 1.
+// with exact parameter names/types/enums intact so all 7 load eagerly on turn 1.
 const COMPACT_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   memory_search:
     "Search Iva Vault cards and summaries (put spelling variants in one query; set history=true for past facts).",
@@ -161,6 +171,8 @@ const COMPACT_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   send_file:
     "Send a file or image from Vault or tmp to the current Telegram chat (optional caption, as='document').",
   web_search: "Search the web (query, optional count 1..10).",
+  helper:
+    "Hand long work (research, multi-source checks, >3 tool steps or >60 s) to a background helper: start (task, may: owner-permitted actions or empty string), list, close (id), outcome (id). After start, answer the owner at once.",
 };
 
 function compactSchemaNode(node: unknown): unknown {
@@ -235,6 +247,8 @@ async function loadRealIvaTools(): Promise<ReadonlyMap<string, LoadedTool>> {
     scheduleMod,
     sendFileMod,
     webSearchMod,
+    helperToolMod,
+    helperMod,
   ] = await Promise.all([
     import("../agent/tools/memory_search.ts"),
     import("../agent/tools/write_card.ts"),
@@ -242,6 +256,8 @@ async function loadRealIvaTools(): Promise<ReadonlyMap<string, LoadedTool>> {
     import("../agent/tools/schedule.ts"),
     import("../agent/tools/send_file.ts"),
     import("../agent/tools/web_search.ts"),
+    import("../agent/lib/helper-tool.ts"),
+    import("../agent/tools/helper.ts"),
   ]);
 
   const loaded: LoadedTool[] = [
@@ -251,6 +267,15 @@ async function loadRealIvaTools(): Promise<ReadonlyMap<string, LoadedTool>> {
     adaptEveTool("schedule", scheduleMod.default),
     adaptEveTool("send_file", sendFileMod.default),
     adaptEveTool("web_search", webSearchMod.default),
+    // Тик помощников остаётся за eve: мост живёт один ход agy, а тик чужого процесса
+    // считает чужим (OWNER_STARTED_AT) и отменяет работающих помощников. Запись в
+    // data/helpers.json ждёт ближайшего минутного тика eve (agent/schedules/reminders.ts).
+    adaptEveTool("helper", {
+      description: helperMod.default.description,
+      inputSchema: helperToolMod.helperInputSchema,
+      execute: (input: unknown, ctx: ToolTurnContext) =>
+        helperToolMod.helperExecute(input, ctx, { tick: async () => {} }),
+    }),
   ];
   return new Map(loaded.map((tool) => [tool.name, tool]));
 }
@@ -287,19 +312,46 @@ function formatValidationIssues(
   return `Invalid arguments for ${toolName}: ${lines.join("; ")}`;
 }
 
+function toolTurnAuth(entry: AcpTurnAuthEntry | null): ToolTurnAuth | null {
+  if (entry === null) return null;
+  return {
+    authenticator: entry.authenticator,
+    ...(entry.principalType === undefined
+      ? {}
+      : { principalType: entry.principalType }),
+    attributes: entry.attributes,
+  };
+}
+
 function buildTurnContext(
   options: IvaToolsDispatcherOptions,
   signal?: AbortSignal,
 ): ToolTurnContext {
+  const abortSignal = signal ?? new AbortController().signal;
+  // Путь antigravity: провайдер передаёт auth хода целиком (agent/lib/acp-turn-auth.ts).
+  const turnAuth = decodeAcpTurnAuth(process.env[ACP_TURN_AUTH_ENV]);
+  if (turnAuth !== null) {
+    return {
+      abortSignal,
+      session: {
+        id: turnAuth.sessionId,
+        turn: { id: turnAuth.turnId },
+        auth: {
+          initiator: toolTurnAuth(turnAuth.initiator),
+          current: toolTurnAuth(turnAuth.current),
+        },
+      },
+    };
+  }
   const chatId = (options.chatId ?? process.env.IVA_CHAT_ID ?? "").trim();
   const threadId = (options.threadId ?? process.env.IVA_THREAD_ID ?? "").trim();
   const botId = (options.botId ?? process.env.IVA_BOT_ID ?? "").trim();
-  const abortSignal = signal ?? new AbortController().signal;
+  const noTurn = { id: "", turn: { id: "" } };
 
   if (!chatId) {
     return {
       abortSignal,
-      session: { auth: { initiator: null, current: null } },
+      session: { ...noTurn, auth: { initiator: null, current: null } },
     };
   }
 
@@ -309,6 +361,7 @@ function buildTurnContext(
   return {
     abortSignal,
     session: {
+      ...noTurn,
       auth: {
         initiator: null,
         current: { authenticator: "telegram-webhook", attributes },

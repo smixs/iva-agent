@@ -1,12 +1,23 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns test registrations. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  ACP_TURN_AUTH_ENV,
+  acpTurnAuthOf,
+  encodeAcpTurnAuth,
+} from "#lib/acp-turn-auth.ts";
 import { MCP_SCHEMA_URL, PLUGIN_SCHEMA_URL } from "#lib/plugin-reader.ts";
 import {
   buildAcpMcpServerSpecs,
@@ -216,6 +227,7 @@ test("stdio server replays full agy acp handshake and runs memory_search, write_
       "schedule",
       "send_file",
       "web_search",
+      "helper",
     ]);
     for (const tool of listPayload.tools) {
       assert.ok(
@@ -733,4 +745,272 @@ test("stdio server resolves relative ASSISTANT_VAULT_DIR and ASSISTANT_DATA_DIR 
       child.once("exit", () => resolveExit());
     });
   }
+});
+
+// ─── helper on the antigravity path (T2279) ──────────────────────────────────
+
+type BridgeCall = { readonly name: string; readonly arguments: unknown };
+type BridgeToolResult = {
+  readonly content: ReadonlyArray<{
+    readonly type: string;
+    readonly text: string;
+  }>;
+  readonly isError?: boolean;
+};
+
+/** One bridge process per ACP turn, as agy spawns it: handshake, tools/list, calls. */
+async function runBridgeTurn(
+  root: string,
+  extraEnv: Readonly<Record<string, string>>,
+  calls: readonly BridgeCall[],
+): Promise<{ toolNames: string[]; results: BridgeToolResult[] }> {
+  const child = spawn(process.execPath, [MCP_SCRIPT], {
+    cwd: join(root, "vault"),
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: process.env.HOME ?? "",
+      IVA_ROOT: root,
+      ASSISTANT_DATA_DIR: join(root, "data"),
+      ASSISTANT_VAULT_DIR: join(root, "vault"),
+      ...extraEnv,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const stderr: string[] = [];
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => stderr.push(chunk));
+  const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const lines = rl[Symbol.asyncIterator]();
+  let nextId = 1;
+  const request = async (method: string, params?: unknown) => {
+    const id = nextId++;
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) })}\n`,
+    );
+    const timer = setTimeout(() => child.kill(), 15_000);
+    const line = await lines.next();
+    clearTimeout(timer);
+    assert.equal(
+      line.done,
+      false,
+      `bridge closed. stderr:\n${stderr.join("")}`,
+    );
+    const msg = JSON.parse(String(line.value)) as JsonRpcResponse;
+    assert.equal(msg.id, id);
+    assert.ok("result" in msg, `${method} failed: ${JSON.stringify(msg)}`);
+    return msg.result;
+  };
+  try {
+    await request("initialize", { protocolVersion: "2025-11-25" });
+    const list = (await request("tools/list")) as {
+      tools: Array<{ name: string }>;
+    };
+    const results: BridgeToolResult[] = [];
+    for (const call of calls)
+      results.push((await request("tools/call", call)) as BridgeToolResult);
+    return { toolNames: list.tools.map((tool) => tool.name), results };
+  } finally {
+    child.stdin.end();
+    rl.close();
+    if (child.exitCode === null)
+      await new Promise<void>((done) => child.once("exit", () => done()));
+  }
+}
+
+function ownerTurnAuth(chatId: string, threadId?: string): string {
+  const attributes = {
+    chat_id: chatId,
+    chat_type: "private",
+    ...(threadId ? { message_thread_id: threadId } : {}),
+    // Private data of the turn never reaches the bridge env.
+    username: "owner_name",
+  };
+  const owner = {
+    authenticator: "telegram-webhook",
+    principalType: "user",
+    attributes,
+  };
+  const auth = acpTurnAuthOf(
+    { initiator: owner, current: owner },
+    { sessionId: `wrun_${chatId}`, turnId: "turn_1" },
+  );
+  assert.ok(auth);
+  assert.equal("username" in auth.current!.attributes, false);
+  return encodeAcpTurnAuth(auth);
+}
+
+function makeBridgeRoot(t: { after: (fn: () => void) => void }): string {
+  const root = makeTempWorkspace("iva-acp-helper-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "vault"), { recursive: true });
+  mkdirSync(join(root, "data"), { recursive: true });
+  writeFileSync(
+    join(root, ".env"),
+    "ASSISTANT_TIMEZONE=UTC\nTELEGRAM_DIGEST_CHAT_ID=999999\n",
+    "utf8",
+  );
+  return root;
+}
+
+type StoredHelper = {
+  id: string;
+  task: string;
+  status: string;
+  run: unknown;
+  chat: { id: string; threadId: string | null };
+};
+
+function readStoredHelpers(root: string): StoredHelper[] {
+  const raw = JSON.parse(
+    readFileSync(join(root, "data", "helpers.json"), "utf8"),
+  ) as { rows: StoredHelper[] };
+  return raw.rows;
+}
+
+test("helper is visible to agy and `helper start` records the chat of the turn", async (t) => {
+  const root = makeBridgeRoot(t);
+  const { toolNames, results } = await runBridgeTurn(
+    root,
+    { [ACP_TURN_AUTH_ENV]: ownerTurnAuth("777001") },
+    [
+      {
+        name: "helper",
+        arguments: {
+          action: "start",
+          task: "Compare three CRM vendors across their pricing pages",
+          may: "",
+        },
+      },
+    ],
+  );
+  assert.ok(toolNames.includes("helper"));
+  const [start] = results;
+  assert.equal(start.isError, undefined);
+  assert.match(start.content[0].text, /^h-[0-9a-f]{6}\. /u);
+  const rows = readStoredHelpers(root);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].chat, { id: "777001", threadId: null });
+  assert.equal(
+    rows[0].task,
+    "Compare three CRM vendors across their pricing pages",
+  );
+  // The bridge never runs the helper tick itself: eve's minute tick claims the row.
+  assert.equal(rows[0].status, "pending");
+  assert.equal(rows[0].run ?? null, null);
+});
+
+test("two chats keep their own chat_id in helper rows and reminders", async (t) => {
+  const root = makeBridgeRoot(t);
+  for (const [chat, thread] of [
+    ["777001", undefined],
+    ["777002", "42"],
+  ] as const) {
+    const { results } = await runBridgeTurn(
+      root,
+      { [ACP_TURN_AUTH_ENV]: ownerTurnAuth(chat, thread) },
+      [
+        {
+          name: "helper",
+          arguments: { action: "start", task: `research for ${chat}`, may: "" },
+        },
+        {
+          name: "remind",
+          arguments: {
+            action: "add",
+            content: "text",
+            text: `ping ${chat}`,
+            at: "in 2h",
+          },
+        },
+        { name: "helper", arguments: { action: "list" } },
+      ],
+    );
+    for (const result of results) assert.equal(result.isError, undefined);
+    const listed = JSON.parse(results[2].content[0].text) as Array<{
+      task: string;
+    }>;
+    assert.deepEqual(
+      listed.map((row) => row.task),
+      [`research for ${chat}`],
+    );
+  }
+  const byTask = new Map(
+    readStoredHelpers(root).map((row) => [row.task, row.chat]),
+  );
+  assert.deepEqual(byTask.get("research for 777001"), {
+    id: "777001",
+    threadId: null,
+  });
+  assert.deepEqual(byTask.get("research for 777002"), {
+    id: "777002",
+    threadId: "42",
+  });
+  const reminders = (
+    JSON.parse(readFileSync(join(root, "data", "reminders.json"), "utf8")) as {
+      rows: Array<{ text: string; chat: { id: string } | null }>;
+    }
+  ).rows;
+  assert.deepEqual(
+    reminders.map((row) => [row.text, row.chat?.id ?? null]),
+    [
+      ["ping 777001", "777001"],
+      ["ping 777002", "777002"],
+    ],
+  );
+});
+
+test("without the turn auth the bridge refuses helper (the pre-T2279 state)", async (t) => {
+  const root = makeBridgeRoot(t);
+  const { results } = await runBridgeTurn(root, {}, [
+    { name: "helper", arguments: { action: "start", task: "x", may: "" } },
+    {
+      name: "remind",
+      arguments: {
+        action: "add",
+        content: "text",
+        text: "no chat",
+        at: "in 2h",
+      },
+    },
+  ]);
+  assert.equal(
+    results[0].content[0].text,
+    "helper доступен только из личного хода владельца.",
+  );
+  const reminders = (
+    JSON.parse(readFileSync(join(root, "data", "reminders.json"), "utf8")) as {
+      rows: Array<{ chat: unknown }>;
+    }
+  ).rows;
+  // Exactly the c1 trace since 03.12: a reminder without the chat of the turn.
+  assert.deepEqual(
+    reminders.map((row) => row.chat),
+    [null],
+  );
+});
+
+test("a helper turn reaching the bridge cannot start nested helpers", async (t) => {
+  const root = makeBridgeRoot(t);
+  const helperTurn = encodeAcpTurnAuth(
+    acpTurnAuthOf(
+      {
+        initiator: {
+          authenticator: "iva-bearer",
+          principalType: "service",
+          attributes: { iva_turn: "helper", iva_helper: "h-abcdef" },
+        },
+        current: null,
+      },
+      { sessionId: "wrun_h", turnId: "turn_0" },
+    )!,
+  );
+  const { results } = await runBridgeTurn(
+    root,
+    { [ACP_TURN_AUTH_ENV]: helperTurn },
+    [{ name: "helper", arguments: { action: "start", task: "x", may: "" } }],
+  );
+  assert.equal(
+    results[0].content[0].text,
+    "helper доступен только из личного хода владельца.",
+  );
 });
