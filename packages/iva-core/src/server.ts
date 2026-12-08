@@ -470,6 +470,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     const turnId = sessions.beginTurn(record.id, abortController, () => {
       if (brokerToken) broker.revokeGrant(brokerToken);
     });
+    const turnSequence = record.turnSeq;
 
     const msgObj: ModelMessage =
       typeof userMessage === "string"
@@ -504,7 +505,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     const startEvent: MessageStreamEvent = {
       type: "turn.started",
       timestamp: new Date().toISOString(),
-      data: { turnId, sessionId: record.id },
+      data: { turnId, sequence: turnSequence, sessionId: record.id },
     };
     emit(startEvent);
 
@@ -585,13 +586,24 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         emit({
           type: "turn.cancelled",
           timestamp: new Date().toISOString(),
-          data: { turnId, sessionId: record.id },
+          data: { turnId, sequence: turnSequence, sessionId: record.id },
+        });
+        emit({
+          type: "session.waiting",
+          timestamp: new Date().toISOString(),
+          data: { sessionId: record.id, turnId },
         });
       } else {
         emit({
           type: "turn.completed",
           timestamp: new Date().toISOString(),
-          data: { turnId, sessionId: record.id, finishReason: result.finishReason, steps: result.steps },
+          data: {
+            turnId,
+            sequence: turnSequence,
+            sessionId: record.id,
+            finishReason: result.finishReason,
+            steps: result.steps,
+          },
         });
         emit({
           type: "session.waiting",
@@ -606,7 +618,17 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         emit({
           type: "turn.cancelled",
           timestamp: new Date().toISOString(),
-          data: { turnId, sessionId: record.id, reason: errMsg },
+          data: {
+            turnId,
+            sequence: turnSequence,
+            sessionId: record.id,
+            reason: errMsg,
+          },
+        });
+        emit({
+          type: "session.waiting",
+          timestamp: new Date().toISOString(),
+          data: { sessionId: record.id, turnId },
         });
       } else {
         emit({
@@ -614,7 +636,18 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           timestamp: new Date().toISOString(),
           data: {
             turnId,
+            sequence: turnSequence,
             sessionId: record.id,
+            message: errMsg,
+            error: errMsg,
+          },
+        });
+        emit({
+          type: "session.failed",
+          timestamp: new Date().toISOString(),
+          data: {
+            sessionId: record.id,
+            turnId,
             message: errMsg,
             error: errMsg,
           },
@@ -1032,26 +1065,47 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           for (const ev of rec.events) {
             res.write(`${JSON.stringify(ev)}\n`);
           }
-          const isTerminal = (t: string) =>
-            t === "turn.completed" || t === "turn.failed" || t === "turn.cancelled" || t === "session.completed" || t === "session.failed";
+          const isSessionBoundary = (t: string) =>
+            t === "session.waiting" || t === "session.completed" || t === "session.failed";
           if (
             rec.status !== "running" &&
             !sessionQueues.has(rec.id) &&
-            rec.events.some((e) => isTerminal(e.type))
+            rec.events.some((e) => isSessionBoundary(e.type))
           ) {
             res.end();
             return;
           }
           await new Promise<void>((resolveStream) => {
+            let closed = false;
+            const finish = () => {
+              if (closed) return;
+              closed = true;
+              unsub();
+              if (!res.writableEnded) res.end();
+              resolveStream();
+            };
             const unsub = sessions.subscribe(rec.id, (ev) => {
+              if (closed) return;
               res.write(`${JSON.stringify(ev)}\n`);
-              if (isTerminal(ev.type)) {
-                unsub();
-                res.end();
-                resolveStream();
+              if (isSessionBoundary(ev.type)) {
+                finish();
               }
             });
+            const pending = sessionQueues.get(rec.id);
+            if (pending) {
+              void pending.finally(() => {
+                if (
+                  !closed &&
+                  rec.status !== "running" &&
+                  !sessionQueues.has(rec.id) &&
+                  rec.events.some((e) => isSessionBoundary(e.type))
+                ) {
+                  finish();
+                }
+              });
+            }
             req.on("close", () => {
+              closed = true;
               unsub();
               resolveStream();
             });
