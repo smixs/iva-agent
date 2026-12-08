@@ -303,6 +303,7 @@ function applyTurnEvent(state: TurnState, event: TurnStreamEvent): TurnState {
     case "session.completed":
       return { ...state, status: "completed" };
     case "session.waiting":
+    case "turn.completed":
       return { ...state, status: "waiting" };
     default:
       return applyTurnMark(state, event);
@@ -463,9 +464,8 @@ function turnBoundary(state: TurnState): {
   readonly status: ReminderTurn["status"];
   readonly cancelled: boolean;
 } {
-  if (state.status !== undefined)
-    return { status: state.status, cancelled: state.cancelled };
-  if (state.cancelled) return { status: "waiting", cancelled: true };
+  const status = state.status ?? (state.cancelled ? "waiting" : undefined);
+  if (status !== undefined) return { status, cancelled: state.cancelled };
   throw new ReminderTurnError("stream ended without a session boundary");
 }
 

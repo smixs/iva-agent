@@ -1269,3 +1269,40 @@ void test("reminder prompt forbids Telegram writes and allows Telegram reads", a
   );
   assert.doesNotMatch(prompt, /no Telegram tools/u);
 });
+
+void test("turn.completed without session.* delivers the collected text as waiting", async () => {
+  const spy = spyTurn(async function* () {
+    yield {
+      type: "message.completed",
+      data: { message: "итог длинного хода" },
+    };
+    yield { type: "turn.completed" };
+  });
+  const turn = await runReminderTurn("напоминание", OPTIONS, {
+    createClient: spy.createClient,
+  });
+  assert.equal(turn.status, "waiting");
+  assert.equal(turn.message, "итог длинного хода");
+  assert.equal(turn.cancelled, false);
+  assert.deepEqual(spy.resets, ["Reminder finished"]);
+});
+
+void test("stream ending without turn.* or session.* still throws ReminderTurnError, while turn.failed without session.* returns failed", async () => {
+  const truncated = spyTurn(async function* () {
+    yield { type: "message.completed", data: { message: "неполный текст" } };
+  });
+  const err = await failureOf(
+    runReminderTurn("обрыв", OPTIONS, { createClient: truncated.createClient }),
+  );
+  assert.ok(err instanceof ReminderTurnError);
+  assert.match(err.message, /session boundary/u);
+
+  const failed = spyTurn(async function* () {
+    yield { type: "turn.failed", data: { message: "model error" } };
+  });
+  const turn = await runReminderTurn("ошибка", OPTIONS, {
+    createClient: failed.createClient,
+  });
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.message, "model error");
+});
