@@ -220,8 +220,9 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       Math.min(20_000, Math.floor(effectiveThreshold * 0.25)),
     );
 
+    const hasPriorAssistantTurn = messages.some((m) => m.role === "assistant");
     if (
-      (messages.length > 1 || compaction.manualRequested === true) &&
+      (hasPriorAssistantTurn || compaction.manualRequested === true) &&
       (!compaction.backgroundInFlight || compaction.manualRequested === true) &&
       shouldCompact(messages, compactCfg)
     ) {

@@ -59,7 +59,7 @@ interface LoadedHook {
   readonly events: Readonly<Record<string, (event: unknown, ctx: HookContext) => void | Promise<void>>>;
 }
 
-interface LoadedAgentApp {
+export interface LoadedAgentApp {
   readonly agentConfig: AgentConfig;
   readonly staticInstructions: string[];
   readonly dynamicInstructions: DynamicResolver<unknown>[];
@@ -102,6 +102,60 @@ async function importDefault(filePath: string): Promise<unknown> {
   return mod.default;
 }
 
+export interface NormalizedInstruction {
+  readonly role: "system" | "user";
+  readonly content: string;
+}
+
+export function normalizeInstructionPiece(piece: unknown): NormalizedInstruction | null {
+  if (typeof piece === "string") {
+    const trimmed = piece.trim();
+    return trimmed ? { role: "system", content: trimmed } : null;
+  }
+  if (!piece || typeof piece !== "object") return null;
+  const obj = piece as {
+    readonly content?: unknown;
+    readonly markdown?: unknown;
+    readonly role?: unknown;
+  };
+  const raw =
+    typeof obj.content === "string"
+      ? obj.content
+      : typeof obj.markdown === "string"
+        ? obj.markdown
+        : null;
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const role: "system" | "user" = obj.role === "user" ? "user" : "system";
+  return { role, content: trimmed };
+}
+
+export async function resolveTurnInstructions(
+  app: Pick<LoadedAgentApp, "staticInstructions" | "dynamicInstructions">,
+  startEvent: MessageStreamEvent,
+  hookCtx: HookContext,
+): Promise<{
+  readonly systemParts: string[];
+  readonly userMessages: ModelMessage[];
+}> {
+  const systemParts = [...app.staticInstructions];
+  const userMessages: ModelMessage[] = [];
+  for (const dyn of app.dynamicInstructions) {
+    const fn = dyn.events["turn.started"] ?? dyn.events["step.started"];
+    if (!fn) continue;
+    const piece = await Promise.resolve(fn(startEvent, hookCtx)).catch(() => null);
+    const normalized = normalizeInstructionPiece(piece);
+    if (!normalized) continue;
+    if (normalized.role === "user") {
+      userMessages.push({ role: "user", content: normalized.content });
+    } else {
+      systemParts.push(normalized.content);
+    }
+  }
+  return { systemParts, userMessages };
+}
+
 export async function loadAgentApp(rootDir: string): Promise<LoadedAgentApp> {
   ensureTsResolveHook();
   const agentDir = join(rootDir, "agent");
@@ -119,9 +173,11 @@ export async function loadAgentApp(rootDir: string): Promise<LoadedAgentApp> {
         staticInstructions.push(readFileSync(full, "utf8").trim());
       } else if (/\.(?:ts|js)$/u.test(file) && !file.endsWith(".test.ts")) {
         const val = await importDefault(full);
-        if (typeof val === "string") staticInstructions.push(val);
-        else if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "dynamic") {
+        if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "dynamic") {
           dynamicInstructions.push(val as DynamicResolver<unknown>);
+        } else {
+          const normalized = normalizeInstructionPiece(val);
+          if (normalized) staticInstructions.push(normalized.content);
         }
       }
     }
@@ -379,6 +435,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
               .join("\n\n"),
           }
         : userMessage;
+    const msgInsertIndex = record.messages.length;
     record.messages.push(msgObj);
     sessions.save(record);
 
@@ -417,12 +474,11 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     }
 
     // Resolve dynamic instructions on turn.started
-    const instructionParts = [...app.staticInstructions];
-    for (const dyn of app.dynamicInstructions) {
-      const fn = dyn.events["turn.started"] ?? dyn.events["step.started"];
-      if (!fn) continue;
-      const piece = await Promise.resolve(fn(startEvent, hookCtx)).catch(() => null);
-      if (typeof piece === "string" && piece.trim()) instructionParts.push(piece.trim());
+    const { systemParts: instructionParts, userMessages: instructionUserMessages } =
+      await resolveTurnInstructions(app, startEvent, hookCtx);
+    if (instructionUserMessages.length > 0) {
+      record.messages.splice(msgInsertIndex, 0, ...instructionUserMessages);
+      sessions.save(record);
     }
     if (skills.size > 0) {
       const catalog = [...skills.entries()]
