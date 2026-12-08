@@ -13,6 +13,7 @@ import type {
   HttpRouteDefinition,
   InferSchemaOutput,
   McpConnectionDefinition,
+  McpHeaderValue,
   MessageStreamEvent,
   RouteHandlerArgs,
   ScheduleDefinition,
@@ -112,6 +113,7 @@ export function defineMcpClientConnection(config: {
     readonly getToken?: () => Promise<{ readonly token: string } | null>;
     readonly headers?: Readonly<Record<string, string>>;
   };
+  readonly headers?: Readonly<Record<string, McpHeaderValue>>;
 }): McpConnectionDefinition {
   return { __eveKind: "mcp-connection", ...config };
 }

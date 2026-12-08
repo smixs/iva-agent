@@ -606,6 +606,9 @@ export interface ScheduleDefinition {
   readonly run: (ctx: { waitUntil: (p: Promise<unknown>) => void }) => void | Promise<void>;
 }
 
+/** A header of an MCP connection: a string, or a function read at each request. */
+export type McpHeaderValue = string | (() => string | Promise<string>);
+
 export interface McpConnectionDefinition {
   readonly __eveKind: "mcp-connection";
   readonly url?: string;
@@ -617,4 +620,6 @@ export interface McpConnectionDefinition {
     readonly getToken?: () => Promise<{ readonly token: string } | null>;
     readonly headers?: Readonly<Record<string, string>>;
   };
+  /** Sent with every request; plugin connections built by scripts/lib/plugin-build.ts carry their keys here. */
+  readonly headers?: Readonly<Record<string, McpHeaderValue>>;
 }
