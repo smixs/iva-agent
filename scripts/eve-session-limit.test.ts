@@ -6,13 +6,20 @@ import { MockLanguageModelV4 } from "ai/test";
 import { createToolLoopHarness } from "../node_modules/eve/dist/src/harness/tool-loop.js";
 import type { HarnessSession } from "../node_modules/eve/dist/src/harness/types.js";
 import {
-  bumpSessionRuntimeUsageLimits,
   getSessionRuntimeUsageLimits,
   getSessionUsageLimitViolation,
 } from "../node_modules/eve/dist/src/harness/turn-tag-state.js";
 import { createSessionLimitContinuationRequest } from "../node_modules/eve/dist/src/harness/session-limit-continuation.js";
 import { detectSessionLimitContinuationDecision } from "../node_modules/eve/dist/src/execution/session-limit-continuation-grant.js";
 import type { DurableSessionState } from "../node_modules/eve/dist/src/execution/durable-session-store.js";
+import { settleCancelledTurnStep } from "../node_modules/eve/dist/src/execution/settle-cancelled-turn-step.js";
+import { withBundledCompiledArtifacts } from "../node_modules/eve/dist/src/runtime/loaders/bundled-artifacts.js";
+import {
+  createCompiledAgentManifest,
+  ROOT_COMPILED_AGENT_NODE_ID,
+  type CompiledAgentManifest,
+} from "../node_modules/eve/dist/src/compiler/manifest.js";
+import type { CompiledModuleMap } from "../node_modules/eve/dist/src/compiler/module-map.js";
 import {
   ContextContainer,
   contextStorage,
@@ -30,7 +37,12 @@ const streamResponse = (inputTokens = 1) => ({
         type: "finish",
         finishReason: { unified: "stop" as const, raw: "stop" },
         usage: {
-          inputTokens: { total: inputTokens, noCache: inputTokens, cacheRead: 0, cacheWrite: 0 },
+          inputTokens: {
+            total: inputTokens,
+            noCache: inputTokens,
+            cacheRead: 0,
+            cacheWrite: 0,
+          },
           outputTokens: { total: 1, text: 1, reasoning: 0 },
         },
       });
@@ -110,7 +122,10 @@ const ownerAuth = {
   principalType: "user",
 } as const;
 
-async function runWithContext<T>(auth: typeof ownerAuth | null, fn: () => Promise<T>) {
+async function runWithContext<T>(
+  auth: typeof ownerAuth | null,
+  fn: () => Promise<T>,
+) {
   const ctx = new ContextContainer();
   ctx.set(AuthKey, auth);
   return contextStorage.run(ctx, fn);
@@ -119,6 +134,176 @@ async function runWithContext<T>(auth: typeof ownerAuth | null, fn: () => Promis
 const flushMicrotasks = async () => {
   for (let index = 0; index < 80; index += 1) await Promise.resolve();
 };
+
+const probeModuleBinding = (logicalPath: string) => ({
+  backing: {
+    externalDependencies: [],
+    kind: "filesystem" as const,
+    sourcePath: `/virtual/${logicalPath}`,
+  },
+  logicalPath,
+  owner: { kind: "application" as const },
+  usage: { compile: true, runtimeEntry: true },
+});
+
+function probeCompiledArtifacts(): {
+  readonly manifest: CompiledAgentManifest;
+  readonly moduleMap: CompiledModuleMap;
+} {
+  return {
+    manifest: createCompiledAgentManifest({
+      agentRoot: "/virtual/agent",
+      appRoot: "/virtual",
+      bindings: {
+        "agent-source": probeModuleBinding("agent/agent.ts"),
+        "sandbox-source": probeModuleBinding("agent/sandbox.ts"),
+      },
+      channelRoutes: { effective: [], preflight: [], shadowed: [] },
+      config: {
+        model: {
+          id: "iva/test-model",
+          routing: { kind: "external", provider: "test" },
+        },
+        name: "session-limit-test-agent",
+        source: {
+          logicalPath: "agent/agent.ts",
+          sourceId: "agent-source",
+          sourceKind: "module",
+        },
+      },
+      sandbox: {
+        logicalPath: "agent/sandbox.ts",
+        sourceHash: "session-limit-test",
+        sourceId: "sandbox-source",
+        sourceKind: "module",
+      },
+      sourceComposition: { entries: [] },
+    }),
+    moduleMap: {
+      nodes: {
+        [ROOT_COMPILED_AGENT_NODE_ID]: {
+          modules: {
+            "agent-source": { default: {} },
+            "sandbox-source": { default: {} },
+          },
+        },
+      },
+    },
+  };
+}
+
+function rollbackDurableState(input: {
+  readonly includeRequest: boolean;
+  readonly request: ReturnType<typeof createSessionLimitContinuationRequest>;
+  readonly sessionId: string;
+}): DurableSessionState {
+  const emissionState = {
+    sequence: 38,
+    sessionStarted: true,
+    stepIndex: 0,
+    turnId: "turn_38",
+  };
+  const usedInputTokens = input.includeRequest ? 100 : 150;
+  const state: Record<string, unknown> = {
+    "eve.harness.emission": emissionState,
+    "eve.harness.turnUsage": {
+      ...zeroUsage,
+      session: { ...zeroUsage, inputTokens: usedInputTokens },
+      turnId: "turn_38",
+    },
+  };
+  if (input.includeRequest) {
+    state["eve.runtime.pendingInputBatches"] = [
+      { requests: [input.request], responseMessages: [] },
+    ];
+  } else {
+    state["eve.harness.sessionRuntimeTokenLimit"] = { inputTokens: 200 };
+  }
+
+  return {
+    continuationToken: "test",
+    emissionState,
+    hasProxyInputRequests: false,
+    sessionId: input.sessionId,
+    snapshot: {
+      version: 1,
+      session: {
+        agent: { system: "Reply once." },
+        continuationToken: "test",
+        history: [],
+        limits: { maxInputTokensPerSession: 100 },
+        sessionId: input.sessionId,
+        state,
+      },
+    },
+    version: 1,
+  };
+}
+
+const serializedSettleContext = (
+  sessionId: string,
+): Record<string, unknown> => ({
+  "eve.auth": null,
+  "eve.bundle": { source: { kind: "bundled" } },
+  "eve.channel": { kind: "http", state: {} },
+  "eve.continuationToken": "test",
+  "eve.initiatorAuth": null,
+  "eve.mode": "conversation",
+  "eve.sessionId": sessionId,
+});
+
+async function settleCancelledRollback(input: {
+  readonly includeRequest: boolean;
+}) {
+  const sessionId = "wrun_turn38";
+  const request = createSessionLimitContinuationRequest({
+    sessionId,
+    violation: { kind: "input", limit: 100, usedTokens: 100 },
+  });
+  const sessionState = rollbackDurableState({
+    includeRequest: input.includeRequest,
+    request,
+    sessionId,
+  });
+  const detected = input.includeRequest
+    ? detectSessionLimitContinuationDecision({
+        payload: {
+          kind: "deliver",
+          payloads: [
+            {
+              inputResponses: [
+                { optionId: "continue", requestId: request.requestId },
+              ],
+            },
+          ],
+        },
+        sessionState,
+      })
+    : undefined;
+  if (input.includeRequest) {
+    assert.deepEqual(detected, { granted: true, requestId: request.requestId });
+  }
+  const continuation = detected ?? {
+    granted: true,
+    requestId: request.requestId,
+  };
+  const chunks: string[] = [];
+  const parentWritable = new WritableStream<Uint8Array>({
+    write(chunk) {
+      chunks.push(Buffer.from(chunk).toString("utf8"));
+    },
+  });
+
+  return withBundledCompiledArtifacts(probeCompiledArtifacts(), async () => ({
+    chunks,
+    settled: await settleCancelledTurnStep({
+      parentWritable,
+      serializedContext: serializedSettleContext(sessionId),
+      sessionLimitContinuation: continuation,
+      sessionState,
+    }),
+  }));
+}
 
 void test("owner session limit auto-continues without input.requested and starts compaction", async () => {
   const events: string[] = [];
@@ -138,7 +323,6 @@ void test("owner session limit auto-continues without input.requested and starts
     "прибавка равна одному новому окну лимита",
   );
 });
-
 
 void test("a configured token-cost ceiling is never auto-granted with the input window", async () => {
   const events: string[] = [];
@@ -169,7 +353,6 @@ void test("without the owner marker the same limit still parks on the continuati
   assert.equal(used.doStreamCalls.length, 0);
 });
 
-
 void test("ephemeral turn context does not hide model-reported bulk from compaction", async () => {
   const events: string[] = [];
   const used = model(150_000);
@@ -180,10 +363,7 @@ void test("ephemeral turn context does not hide model-reported bulk from compact
   };
   input.__eveClientContext = ["current time and channel metadata"];
   const result = await runWithContext(null, () =>
-    harness(
-      { ...limitedSession(0, 1_000_000), limits: {} },
-      input,
-    ),
+    harness({ ...limitedSession(0, 1_000_000), limits: {} }, input),
   );
   await flushMicrotasks();
 
@@ -192,59 +372,30 @@ void test("ephemeral turn context does not hide model-reported bulk from compact
   assert.equal(events.includes("compaction.requested"), true);
 });
 
-void test("turn_38-40 regression: the continue grant survives cancellation rollback", () => {
-  const sessionId = "wrun_turn38";
-  const request = createSessionLimitContinuationRequest({
-    sessionId,
-    violation: { kind: "input", limit: 100, usedTokens: 100 },
+void test("turn_38-40 regression: settleCancelledTurnStep re-applies a rolled-back continue grant once", async () => {
+  const { chunks, settled } = await settleCancelledRollback({
+    includeRequest: true,
   });
-  const durableState = {
-    continuationToken: "test",
-    emissionState: {
-      sequence: 38,
-      sessionStarted: true,
-      stepIndex: 0,
-      turnId: "turn_38",
-    },
-    hasProxyInputRequests: false,
-    sessionId,
-    snapshot: {
-      version: 1,
-      session: {
-        agent: { system: "Reply once." },
-        continuationToken: "test",
-        history: [],
-        sessionId,
-        state: {
-          "eve.runtime.pendingInputBatches": [
-            { requests: [request], responseMessages: [] },
-          ],
-        },
-      },
-    },
-    version: 1,
-  } as unknown as DurableSessionState;
-  const decision = detectSessionLimitContinuationDecision({
-    payload: {
-      kind: "deliver",
-      payloads: [
-        {
-          inputResponses: [
-            { optionId: "continue", requestId: request.requestId },
-          ],
-        },
-      ],
-    },
-    sessionState: durableState,
-  });
+  const session = settled.sessionState.snapshot?.session;
+  if (session === undefined) assert.fail("settled session snapshot is missing");
 
-  assert.deepEqual(decision, { granted: true, requestId: request.requestId });
+  assert.equal(getSessionRuntimeUsageLimits(session).inputTokens, 200);
+  assert.equal(getSessionUsageLimitViolation(session), null);
+  assert.equal(
+    chunks.some((chunk) => chunk.includes('"type":"turn.cancelled"')),
+    true,
+  );
+  assert.equal(
+    chunks.some((chunk) => chunk.includes('"type":"session.waiting"')),
+    true,
+  );
+});
 
-  // The cancelled turn rolls back to the pre-turn snapshot. Re-applying the
-  // ferried decision, as settleCancelledTurnStep does, leaves turn_40 inside
-  // the granted window instead of parking on the same prompt again.
-  const rolledBack = limitedSession(100, 100);
-  const settled = bumpSessionRuntimeUsageLimits(rolledBack);
-  assert.equal(getSessionUsageLimitViolation(settled), null);
-  assert.equal(getSessionRuntimeUsageLimits(settled).inputTokens, 200);
+void test("turn_38-40 regression: settleCancelledTurnStep does not double-grant without the rolled-back request", async () => {
+  const { settled } = await settleCancelledRollback({ includeRequest: false });
+  const session = settled.sessionState.snapshot?.session;
+  if (session === undefined) assert.fail("settled session snapshot is missing");
+
+  assert.equal(getSessionRuntimeUsageLimits(session).inputTokens, 200);
+  assert.equal(getSessionUsageLimitViolation(session), null);
 });
