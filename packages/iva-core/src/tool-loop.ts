@@ -28,6 +28,7 @@ export interface SessionCompactionState {
   compactionEpoch: number;
   lastKnownInputTokens?: number;
   lastKnownPromptMessageCount?: number;
+  lastKnownSystemTokens?: number;
   manualRequested?: boolean;
   backgroundInFlight?: boolean;
   pendingSummary?: string;
@@ -394,6 +395,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         ? Math.min(stepUsage.inputTokens, Math.max(estimatedNow * 2, stepModel.contextWindowTokens))
         : estimatedNow;
     compaction.lastKnownPromptMessageCount = messages.length;
+    compaction.lastKnownSystemTokens = systemTokens;
     onSaveState?.();
 
     emit({
@@ -436,6 +438,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         })
       ) {
         const snapshotMsgs = [...messages];
+        const bgEpoch = compaction.compactionEpoch;
         compaction.backgroundInFlight = true;
         emit({
           type: "compaction.requested",
@@ -448,6 +451,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           tailBudgetTokens: scaledTailBudget,
         })
           .then((bg) => {
+            if (compaction.compactionEpoch !== bgEpoch) return;
             if (bg.compactedMessageCount > 0 && bg.summary) {
               compaction.pendingSummary = bg.summary;
               compaction.pendingCompactedCount = bg.compactedMessageCount;

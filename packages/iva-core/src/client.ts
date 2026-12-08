@@ -1,4 +1,4 @@
-import type { MessageStreamEvent } from "./types.ts";
+import type { CompactSessionResult, MessageStreamEvent } from "./types.ts";
 
 export type { MessageStreamEvent };
 
@@ -45,7 +45,7 @@ export interface AttachedSession {
   compact(options?: {
     readonly reason?: string;
     readonly signal?: AbortSignal;
-  }): Promise<{ readonly status: string }>;
+  }): Promise<CompactSessionResult>;
   snapshot(options?: {
     readonly signal?: AbortSignal;
   }): Promise<{
@@ -303,7 +303,7 @@ export class Client {
           method: "POST",
           body: opts?.reason !== undefined ? { reason: opts.reason } : {},
           signal: opts?.signal,
-        }) as Promise<{ readonly status: string }>,
+        }) as Promise<CompactSessionResult>,
       snapshot: async (opts) => {
         const headers = await this.buildHeaders();
         delete headers["content-type"];

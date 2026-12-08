@@ -161,7 +161,18 @@ export interface ResetSessionResult {
 }
 
 export interface CompactSessionResult {
-  readonly status: string;
+  readonly status:
+    | "compacted"
+    | "nothing_to_compact"
+    | "no_active_session"
+    | "failed"
+    | "accepted";
+  readonly sessionId?: string;
+  readonly beforeTokens?: number;
+  readonly afterTokens?: number;
+  readonly compactedMessageCount?: number;
+  readonly retainedMessageCount?: number;
+  readonly error?: string;
 }
 
 export interface ClearSessionResult {

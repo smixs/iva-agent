@@ -122,6 +122,45 @@ export function getInputTokenCount(
   return Math.max(estimated, prior + estimateTokens(messages.slice(priorCount)));
 }
 
+export function measureContextTokensBeforeCompaction(
+  messages: readonly ModelMessage[],
+  state: {
+    readonly lastKnownInputTokens?: number;
+    readonly lastKnownPromptMessageCount?: number;
+    readonly lastKnownSystemTokens?: number;
+  } = {},
+): number {
+  const systemTokens = Math.max(0, state.lastKnownSystemTokens ?? 0);
+  const estimatedTotal = estimateTokens(messages) + systemTokens;
+  const prior = state.lastKnownInputTokens;
+  const priorCount = state.lastKnownPromptMessageCount;
+  if (
+    prior === undefined ||
+    priorCount === undefined ||
+    !Number.isInteger(priorCount) ||
+    priorCount < 0 ||
+    priorCount > messages.length
+  ) {
+    return estimatedTotal;
+  }
+  return Math.max(estimatedTotal, prior + estimateTokens(messages.slice(priorCount)));
+}
+
+export function measureContextTokensAfterCompaction(
+  beforeMessages: readonly ModelMessage[],
+  afterMessages: readonly ModelMessage[],
+  beforeTokens: number,
+  lastKnownSystemTokens = 0,
+): number {
+  const systemTokens = Math.max(0, lastKnownSystemTokens);
+  const estBefore = estimateTokens(beforeMessages);
+  const estAfter = estimateTokens(afterMessages);
+  if (estBefore <= 0) return estAfter + systemTokens;
+  const priorMsgTokens = Math.max(estBefore, beforeTokens - systemTokens);
+  const density = priorMsgTokens / estBefore;
+  return Math.round(estAfter * density) + systemTokens;
+}
+
 export function shouldCompact(
   messages: readonly ModelMessage[],
   config: CompactionConfig,
@@ -160,6 +199,7 @@ function pruneToolResults(
 function splitOlderAndTail(
   messages: readonly ModelMessage[],
   tailBudgetTokens = TAIL_TARGET_TOKENS,
+  alignTailToUser = false,
 ): { older: ModelMessage[]; tail: ModelMessage[] } {
   if (messages.length <= 1) {
     return { older: [...messages], tail: [] };
@@ -181,6 +221,21 @@ function splitOlderAndTail(
     splitIdx = Math.max(1, Math.floor(messages.length / 2));
     while (splitIdx < messages.length - 1 && messages[splitIdx]?.role === "tool") {
       splitIdx++;
+    }
+  }
+  if (alignTailToUser && splitIdx > 0 && splitIdx < messages.length) {
+    let candidate = splitIdx;
+    while (candidate > 0 && messages[candidate]?.role !== "user") {
+      candidate--;
+    }
+    if (candidate > 0) {
+      splitIdx = candidate;
+    } else {
+      let forward = splitIdx;
+      while (forward < messages.length && messages[forward]?.role !== "user") {
+        forward++;
+      }
+      splitIdx = forward;
     }
   }
   return {
@@ -248,6 +303,8 @@ export async function compactMessages(input: {
   readonly abortSignal?: AbortSignal;
   readonly tailBudgetTokens?: number;
   readonly allowFallback?: boolean;
+  readonly appendResumptionGuard?: boolean;
+  readonly alignTailToUser?: boolean;
   readonly threshold?: number;
   readonly lastKnownInputTokens?: number;
   readonly lastKnownPromptMessageCount?: number;
@@ -272,6 +329,8 @@ export async function compactMessages(
         readonly abortSignal?: AbortSignal;
         readonly tailBudgetTokens?: number;
         readonly allowFallback?: boolean;
+        readonly appendResumptionGuard?: boolean;
+        readonly alignTailToUser?: boolean;
         readonly threshold?: number;
         readonly lastKnownInputTokens?: number;
         readonly lastKnownPromptMessageCount?: number;
@@ -306,11 +365,14 @@ export async function compactMessages(
     readonly abortSignal?: AbortSignal;
     readonly tailBudgetTokens?: number;
     readonly allowFallback?: boolean;
+    readonly appendResumptionGuard?: boolean;
+    readonly alignTailToUser?: boolean;
     readonly threshold?: number;
     readonly lastKnownInputTokens?: number;
     readonly lastKnownPromptMessageCount?: number;
   };
   const allowFallback = input.allowFallback ?? true;
+  const appendResumptionGuard = input.appendResumptionGuard ?? true;
 
   // Stage 1: cheap tool-result pruning without LLM call if it brings prompt under threshold
   if (input.threshold !== undefined && input.threshold > 0) {
@@ -345,7 +407,11 @@ export async function compactMessages(
     }
   }
 
-  const { older, tail } = splitOlderAndTail(input.messages, input.tailBudgetTokens);
+  const { older, tail } = splitOlderAndTail(
+    input.messages,
+    input.tailBudgetTokens,
+    input.alignTailToUser === true,
+  );
   if (older.length === 0) {
     return {
       summary: "",
@@ -405,6 +471,7 @@ export async function compactMessages(
   }
 
   const withResumptionGuard = (candidate: ModelMessage[]): ModelMessage[] => {
+    if (!appendResumptionGuard) return candidate;
     const lastRole = candidate.at(-1)?.role;
     if (lastRole !== undefined && lastRole !== "assistant") {
       return candidate;

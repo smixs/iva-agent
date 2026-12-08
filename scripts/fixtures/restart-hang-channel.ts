@@ -158,12 +158,11 @@ export default defineChannel({
       const startedAt = Date.now();
       let outcome: string;
       try {
-        outcome = String(
-          await requestSessionCompact({
-            url: localSessionCompactUrl(ctx.session.id),
-            bearer: process.env.ASSISTANT_BEARER ?? "",
-          }),
-        );
+        const compactResult = await requestSessionCompact({
+          url: localSessionCompactUrl(ctx.session.id),
+          bearer: process.env.ASSISTANT_BEARER ?? "",
+        });
+        outcome = compactResult.status;
       } catch (error) {
         outcome = `threw: ${String(error)}`;
       }

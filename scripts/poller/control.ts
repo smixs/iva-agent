@@ -1405,7 +1405,7 @@ async function compactConversation(command: ControlCommand) {
         "x-telegram-bot-api-secret-token": SECRET ?? "",
       },
       body: JSON.stringify({ chatKey: key, target }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(65_000),
     });
     const result: unknown = await response.json();
     if (
@@ -1423,8 +1423,8 @@ async function compactConversation(command: ControlCommand) {
       command.io,
       command.chatId,
       tr(
-        "Compression couldn't be confirmed. Try /compact after the chat is free.",
-        "Подтверждение сжатия пока отсутствует. Повтори /compact, когда чат освободится.",
+        "Couldn't compress our conversation right now, kept everything as is — try again in a moment.",
+        "Не получилось сжать разговор сейчас, оставила всё как есть — попробуй ещё раз чуть позже.",
       ),
     );
   }

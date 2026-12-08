@@ -109,6 +109,7 @@ import { handleTelegramDraftStopRequest } from "../lib/telegram-stop.ts";
 import {
   localSessionCompactUrl,
   requestSessionCompact,
+  type SessionCompactOutcome,
 } from "../lib/eve-compact.js";
 import {
   handleTelegramCompactRequest,
@@ -466,9 +467,11 @@ function keepTurnAlive(
 
 let bearerMissingLogged = false;
 
-// Поставить сессии пометку свёртки: eve возьмёт её в той же свёртке перед следующим шагом
-// модели. Без общего токена роут недоступен — причину один раз пишем в журнал.
-async function compactTelegramSession(sessionId: string): Promise<boolean> {
+// Немедленно свернуть сессию через роут iva-core. Без общего токена роут недоступен —
+// причину один раз пишем в журнал.
+async function compactTelegramSession(
+  sessionId: string,
+): Promise<SessionCompactOutcome> {
   const bearer = process.env.ASSISTANT_BEARER?.trim();
   if (!bearer) {
     if (!bearerMissingLogged)
@@ -476,7 +479,7 @@ async function compactTelegramSession(sessionId: string): Promise<boolean> {
         "[telegram] свёртка выключена: нет ASSISTANT_BEARER — run: iva doctor",
       );
     bearerMissingLogged = true;
-    return false;
+    return { status: "failed", error: "missing ASSISTANT_BEARER" };
   }
   return requestSessionCompact({
     url: localSessionCompactUrl(sessionId),

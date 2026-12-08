@@ -33,6 +33,13 @@ function ensureTsResolveHook(): void {
 import { Cron } from "croner";
 import type { LanguageModel, ModelMessage } from "ai";
 import { extractBearerToken, routeAuth } from "./auth.ts";
+import {
+  COMPACTION_CHECKPOINT_MARKER,
+  compactMessages,
+  estimateTokens,
+  measureContextTokensAfterCompaction,
+  measureContextTokensBeforeCompaction,
+} from "./compaction.ts";
 import { createMcpConnectionClient } from "./mcp-client.ts";
 import { SessionManager, type StoredSessionRecord } from "./sessions.ts";
 import { ToolBroker } from "./tool-broker.ts";
@@ -41,6 +48,7 @@ import type {
   AgentConfig,
   AuthFn,
   Channel,
+  CompactSessionResult,
   DynamicResolver,
   HookContext,
   HttpRouteDefinition,
@@ -403,6 +411,46 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     }
   };
 
+  const resolveModelForSession = async (
+    turnId: string,
+    stepIndex: number,
+    hookCtx: HookContext,
+  ): Promise<ToolLoopStepModel> => {
+    const m = app.agentConfig.model;
+    const compactionModel = app.agentConfig.compaction?.model;
+    if (m && typeof m === "object" && (m as DynamicResolver).__eveKind === "dynamic") {
+      const fn = (m as DynamicResolver).events["step.started"];
+      if (fn) {
+        const resolved = (await fn(
+          { type: "step.started", data: { turnId, stepIndex } },
+          hookCtx,
+        )) as {
+          model: LanguageModel;
+          modelContextWindowTokens?: number;
+          modelCompactionThresholdPercent?: number;
+        };
+        const windowTokens = resolved.modelContextWindowTokens ?? 200_000;
+        const rawPct = resolved.modelCompactionThresholdPercent ?? 80;
+        const ratio = rawPct > 1 ? rawPct / 100 : rawPct;
+        return {
+          model: resolved.model,
+          contextWindowTokens: windowTokens,
+          compactionThresholdTokens: Math.min(300_000, Math.floor(windowTokens * ratio)),
+          providerModelId: typeof resolved.model === "object" && resolved.model !== null && "modelId" in resolved.model
+            ? String((resolved.model as { modelId?: string }).modelId ?? "")
+            : undefined,
+          compactionModel,
+        };
+      }
+    }
+    return {
+      model: m as LanguageModel,
+      contextWindowTokens: 200_000,
+      compactionThresholdTokens: 160_000,
+      compactionModel,
+    };
+  };
+
   const runSessionTurn = async (
     record: StoredSessionRecord,
     userMessage: string | ModelMessage,
@@ -506,38 +554,8 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         ? maxStepsAttr
         : (app.agentConfig.limits?.maxStepsPerTurn ?? 60);
 
-    const resolveStepModel = async (stepIndex: number): Promise<ToolLoopStepModel> => {
-      const m = app.agentConfig.model;
-      if (m && typeof m === "object" && (m as DynamicResolver).__eveKind === "dynamic") {
-        const fn = (m as DynamicResolver).events["step.started"];
-        if (fn) {
-          const resolved = (await fn(
-            { type: "step.started", data: { turnId, stepIndex } },
-            hookCtx,
-          )) as {
-            model: LanguageModel;
-            modelContextWindowTokens?: number;
-            modelCompactionThresholdPercent?: number;
-          };
-          const windowTokens = resolved.modelContextWindowTokens ?? 200_000;
-          const rawPct = resolved.modelCompactionThresholdPercent ?? 80;
-          const ratio = rawPct > 1 ? rawPct / 100 : rawPct;
-          return {
-            model: resolved.model,
-            contextWindowTokens: windowTokens,
-            compactionThresholdTokens: Math.min(300_000, Math.floor(windowTokens * ratio)),
-            providerModelId: typeof resolved.model === "object" && resolved.model !== null && "modelId" in resolved.model
-              ? String((resolved.model as { modelId?: string }).modelId ?? "")
-              : undefined,
-          };
-        }
-      }
-      return {
-        model: m as LanguageModel,
-        contextWindowTokens: 200_000,
-        compactionThresholdTokens: 160_000,
-      };
-    };
+    const resolveStepModel = (stepIndex: number): Promise<ToolLoopStepModel> =>
+      resolveModelForSession(turnId, stepIndex, hookCtx);
 
     try {
       const result = await runToolLoop({
@@ -611,6 +629,22 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   };
 
   const sessionQueues = new Map<string, Promise<unknown>>();
+  const enqueueSessionOp = <T>(
+    sessionId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const prev = sessionQueues.get(sessionId);
+    const next = prev ? prev.catch(() => undefined).then(fn) : fn();
+    const tail = next.catch(() => undefined);
+    sessionQueues.set(sessionId, tail);
+    void tail.finally(() => {
+      if (sessionQueues.get(sessionId) === tail) {
+        sessionQueues.delete(sessionId);
+      }
+    });
+    return next;
+  };
+
   const enqueueSessionTurn = (
     record: StoredSessionRecord,
     userMessage: string | ModelMessage,
@@ -619,18 +653,176 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     if (opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
       sessions.cancelTurn(record.id);
     }
-    const prev = sessionQueues.get(record.id) ?? Promise.resolve();
-    const next = prev
-      .catch(() => undefined)
-      .then(() => runSessionTurn(record, userMessage, opts))
-      .catch((err) => {
+    void enqueueSessionOp(record.id, () =>
+      runSessionTurn(record, userMessage, opts).catch((err) => {
         console.error(`[iva-core] background turn failed for ${record.id}:`, err);
-      });
-    sessionQueues.set(record.id, next);
-    void next.finally(() => {
-      if (sessionQueues.get(record.id) === next) {
-        sessionQueues.delete(record.id);
+      }),
+    );
+  };
+
+  const isSingleCheckpointHistory = (messages: readonly ModelMessage[]): boolean =>
+    messages.length === 2 &&
+    messages[0]?.role === "user" &&
+    typeof messages[0].content === "string" &&
+    messages[0].content.trim() === COMPACTION_CHECKPOINT_MARKER &&
+    messages[1]?.role === "assistant";
+
+  const compactSessionNow = (sessionId: string): Promise<CompactSessionResult> => {
+    const existing = sessions.get(sessionId);
+    if (!existing) return Promise.resolve({ status: "no_active_session" });
+
+    return enqueueSessionOp(sessionId, async (): Promise<CompactSessionResult> => {
+      const record = sessions.get(sessionId);
+      if (!record || record.status === "reset") {
+        return { status: "no_active_session" };
       }
+
+      const beforeTokens = measureContextTokensBeforeCompaction(
+        record.messages,
+        record.compaction,
+      );
+      const estBefore = estimateTokens(record.messages);
+      if (
+        record.messages.length === 0 ||
+        (record.messages.length === 1 && estBefore < 1_000) ||
+        (record.messages.length === 2 && estBefore < 500) ||
+        isSingleCheckpointHistory(record.messages)
+      ) {
+        record.compaction.manualRequested = false;
+        sessions.save(record);
+        return {
+          status: "nothing_to_compact",
+          sessionId: record.id,
+          beforeTokens,
+          afterTokens: beforeTokens,
+        };
+      }
+
+      const hookCtx: HookContext = {
+        session: { id: record.id, turn: { id: "" }, auth: record.auth ?? undefined },
+        channel: { kind: record.channelKind },
+        getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
+      };
+      const emit = (event: MessageStreamEvent) => {
+        sessions.emitEvent(record.id, event);
+        void dispatchHooks(event, hookCtx);
+        if (record.channelKind.startsWith("channel:")) {
+          void dispatchChannelEvent(record.channelKind.slice("channel:".length), record, event, "");
+        }
+      };
+
+      let stepModel: ToolLoopStepModel;
+      try {
+        stepModel = await resolveModelForSession("", 0, hookCtx);
+      } catch (err) {
+        return {
+          status: "failed",
+          sessionId: record.id,
+          beforeTokens,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      emit({
+        type: "compaction.requested",
+        timestamp: new Date().toISOString(),
+        data: { sessionId: record.id, mode: "manual" },
+      });
+
+      const systemTokens =
+        record.compaction.lastKnownSystemTokens ??
+        Math.ceil(app.staticInstructions.join("\n\n").length / 4);
+      const effectiveThreshold = Math.max(
+        8_000,
+        stepModel.compactionThresholdTokens - systemTokens,
+      );
+      const maxTail = Math.max(
+        500,
+        Math.min(20_000, Math.floor(effectiveThreshold * 0.25)),
+      );
+      const tailBudgetTokens = Math.min(
+        maxTail,
+        Math.max(500, Math.floor(estBefore * 0.35)),
+      );
+
+      let compacted;
+      try {
+        compacted = await compactMessages({
+          messages: record.messages,
+          model: stepModel.compactionModel ?? stepModel.model,
+          tailBudgetTokens,
+          allowFallback: false,
+          appendResumptionGuard: record.messages.at(-1)?.role !== "assistant",
+          alignTailToUser: true,
+        });
+      } catch (err) {
+        return {
+          status: "failed",
+          sessionId: record.id,
+          beforeTokens,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+
+      // Guard against /new reset that arrived while the summary call was in flight.
+      const current = sessions.get(sessionId);
+      if (current !== record || current.status === "reset") {
+        return { status: "no_active_session" };
+      }
+
+      const afterTokens = measureContextTokensAfterCompaction(
+        record.messages,
+        compacted.messages,
+        beforeTokens,
+        record.compaction.lastKnownSystemTokens ?? 0,
+      );
+      if (
+        compacted.compactedMessageCount === 0 ||
+        estimateTokens(compacted.messages) >= estBefore ||
+        afterTokens >= beforeTokens
+      ) {
+        record.compaction.manualRequested = false;
+        sessions.save(record);
+        return {
+          status: "nothing_to_compact",
+          sessionId: record.id,
+          beforeTokens,
+          afterTokens: beforeTokens,
+        };
+      }
+
+      record.messages = compacted.messages;
+      record.compaction.compactionEpoch += 1;
+      record.compaction.manualRequested = false;
+      record.compaction.pendingSummary = undefined;
+      record.compaction.pendingCompactedCount = undefined;
+      record.compaction.pendingAtMessageCount = undefined;
+      record.compaction.lastKnownInputTokens = afterTokens;
+      record.compaction.lastKnownPromptMessageCount = record.messages.length;
+      sessions.save(record);
+
+      emit({
+        type: "compaction.completed",
+        timestamp: new Date().toISOString(),
+        data: {
+          sessionId: record.id,
+          mode: "manual",
+          compactedMessageCount: compacted.compactedMessageCount,
+          retainedMessageCount: compacted.retainedMessageCount,
+          usedFallback: compacted.usedFallback,
+          compactionEpoch: record.compaction.compactionEpoch,
+          summary: compacted.summary,
+        },
+      });
+
+      return {
+        status: "compacted",
+        sessionId: record.id,
+        beforeTokens,
+        afterTokens,
+        compactedMessageCount: compacted.compactedMessageCount,
+        retainedMessageCount: compacted.retainedMessageCount,
+      };
     });
   };
 
@@ -646,7 +838,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     cancel: (opts) => Promise.resolve(sessions.cancelTurn(sessionId, opts?.turnId)),
     clear: () => Promise.resolve({ status: "cleared" }),
     reset: () => Promise.resolve(sessions.reset(sessionId)),
-    compact: () => Promise.resolve(sessions.requestCompaction(sessionId)),
+    compact: () => compactSessionNow(sessionId),
     snapshot: () => {
       const rec = sessions.get(sessionId);
       return Promise.resolve({ events: rec?.events ?? [], status: rec?.status ?? "idle" });
@@ -686,7 +878,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       clear: () => Promise.resolve({ status: "cleared" }),
       compact: () => {
         const rec = sessions.resolveByToken(token);
-        return Promise.resolve(rec ? sessions.requestCompaction(rec.id) : { status: "no_active_session" });
+        return rec ? compactSessionNow(rec.id) : Promise.resolve({ status: "no_active_session" });
       },
       reset: () => {
         const rec = sessions.resolveByToken(token);
@@ -781,9 +973,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       if (method === "POST" && pathname === "/eve/v1/session") {
         const body = (await webReq.json().catch(() => ({}))) as { message?: string };
         const rec = sessions.create({ channelKind: "http", auth: sessionAuth });
-        void runSessionTurn(rec, body.message ?? "", { auth: sessionAuth }).catch((err) =>
-          console.error("[iva-core] background session turn failed:", err),
-        );
+        enqueueSessionTurn(rec, body.message ?? "", { auth: sessionAuth });
         await sendWebResponse(
           res,
           Response.json(
@@ -844,7 +1034,11 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           }
           const isTerminal = (t: string) =>
             t === "turn.completed" || t === "turn.failed" || t === "turn.cancelled" || t === "session.completed" || t === "session.failed";
-          if (rec.status !== "running" && rec.events.some((e) => isTerminal(e.type))) {
+          if (
+            rec.status !== "running" &&
+            !sessionQueues.has(rec.id) &&
+            rec.events.some((e) => isTerminal(e.type))
+          ) {
             res.end();
             return;
           }
@@ -884,10 +1078,10 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           return;
         }
         if (action === "compact" && method === "POST") {
-          const result = sessions.requestCompaction(sessionId);
+          const result = await compactSessionNow(sessionId);
           await sendWebResponse(
             res,
-            Response.json(result, { status: result.status === "accepted" ? 202 : 200 }),
+            Response.json(result, { status: 200 }),
           );
           return;
         }
@@ -898,9 +1092,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             return;
           }
           const body = (await webReq.json().catch(() => ({}))) as { message?: string };
-          void runSessionTurn(rec, body.message ?? "", { auth: sessionAuth }).catch((err) =>
-            console.error("[iva-core] background send turn failed:", err),
-          );
+          enqueueSessionTurn(rec, body.message ?? "", { auth: sessionAuth });
           await sendWebResponse(res, Response.json({ sessionId: rec.id, status: "accepted" }));
           return;
         }

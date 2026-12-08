@@ -1,9 +1,9 @@
 /* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/require-await -- Node's test runner owns registrations; the fetch double keeps the async boundary. */
 // Шов /compact: команда моста зовёт роут канала POST /eve/v1/telegram/compact, роут
-// разрешает сессию и ставит ей пометку свёртки штатным POST eve
-// /eve/v1/session/:id/compact под общим токеном. Саму свёртку делает eve перед следующим
-// шагом модели — канал чат под неё не занимает и историю не трогает. Двойник стоит только
-// на внешних границах: Bot API, роут и сессия eve; запись чата — настоящий файл.
+// разрешает сессию и запускает немедленную свёртку в iva-core штатным POST
+// /eve/v1/session/:id/compact под общим токеном. Ответ — одна живая строка Ивы
+// («было → стало» в токенах контекста, «сжимать нечего» или честная ошибка), без
+// служебных статусов.
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
 import fc from "fast-check";
@@ -26,9 +26,14 @@ after(() => rmSync(dataDir, { recursive: true, force: true }));
 
 // Сессия eve, которую роут разрешит по адресу чата.
 let resolvedSessionId: string | null = "session-1";
-// Что отвечает eve на POST compact: приняла (202), сессии нет (200), отказала (4xx), сбой (5xx).
-let compactStatus: "accepted" | "no_active_session" | "refused" | "broken" =
-  "accepted";
+// Что отвечает iva-core на POST compact.
+let compactStatus:
+  | "compacted"
+  | "nothing_to_compact"
+  | "no_active_session"
+  | "failed"
+  | "refused"
+  | "broken" = "compacted";
 const compactCalls: { sessionId: string; auth: string | null }[] = [];
 
 const COMPACT_URL =
@@ -46,25 +51,42 @@ globalThis.fetch = async (url, init = {}) => {
       return new Response("unauthorized", { status: 401 });
     if (compactStatus === "broken")
       return new Response("dispatcher failed", { status: 500 });
-    return compactStatus === "accepted"
-      ? Response.json(
-          { ok: true, sessionId: compact[1], status: "accepted" },
-          { status: 202 },
-        )
-      : Response.json({ ok: true, status: "no_active_session" });
+    if (compactStatus === "compacted")
+      return Response.json({
+        status: "compacted",
+        sessionId: compact[1],
+        beforeTokens: 48_200,
+        afterTokens: 9_100,
+      });
+    if (compactStatus === "nothing_to_compact")
+      return Response.json({
+        status: "nothing_to_compact",
+        sessionId: compact[1],
+        beforeTokens: 180,
+      });
+    if (compactStatus === "failed")
+      return Response.json({
+        status: "failed",
+        sessionId: compact[1],
+        error: "provider down",
+      });
+    return Response.json({ ok: true, status: "no_active_session" });
   }
-  return Response.json({ ok: true, result: { message_id: 1, chat: { id: 1 } } });
+  return Response.json({
+    ok: true,
+    result: { message_id: 1, chat: { id: 1 } },
+  });
 };
 
 const channelModule = "../agent/channels/telegram.ts?compact-test";
-const [{ default: channel }, { TELEGRAM_COMPACT_ROUTE }, runStatus] =
-  await Promise.all([
-    import(channelModule) as Promise<
-      typeof import("../agent/channels/telegram.ts")
-    >,
-    import("../agent/lib/telegram-compact-route.ts"),
-    import("../agent/lib/run-status.ts"),
-  ]);
+const [{ default: channel }, compactRouteMod, runStatus] = await Promise.all([
+  import(channelModule) as Promise<
+    typeof import("../agent/channels/telegram.ts")
+  >,
+  import("../agent/lib/telegram-compact-route.ts"),
+  import("../agent/lib/run-status.ts"),
+]);
+const { TELEGRAM_COMPACT_ROUTE, formatCompactReply } = compactRouteMod;
 const route = (path: string) => {
   const found = channel.routes.find((candidate) => candidate.path === path);
   if (!found || found.transport === "websocket")
@@ -99,21 +121,57 @@ const compactRequest = (body: unknown, secret = SECRET) =>
     },
   );
 
+const SYSTEM_STATUS_RE =
+  /(?:^\[|Status:|Статус:|ERROR|OK\b|✅|⚠️|⚙️|⏳|before the next answer|перед следующим ответом)/iu;
+
 const target = { address: { chatId: "977" } };
 
 beforeEach(() => {
   compactCalls.length = 0;
   resolvedSessionId = "session-1";
-  compactStatus = "accepted";
+  compactStatus = "compacted";
 });
 
-test("/compact ставит сессии пометку POST-ом к eve с общим токеном и отвечает о следующем ответе", async () => {
+test("/compact сжимает сразу POST-ом к iva-core и отвечает одной строкой было → стало без системного статуса", async () => {
   const response = await compactRequest({ chatKey: "977:", target });
   const body = (await response.json()) as { text: string };
   assert.deepEqual(compactCalls, [
     { sessionId: "session-1", auth: "Bearer compact-test-bearer" },
   ]);
-  assert.match(body.text, /compress/i);
+  assert.equal(body.text.includes("\n"), false, "reply must be one line");
+  assert.match(body.text, /48 200\s*→\s*9 100/u);
+  assert.doesNotMatch(body.text, SYSTEM_STATUS_RE);
+});
+
+test("formatCompactReply: одна строка без служебного статуса на русском и английском", () => {
+  const ruCompacted = formatCompactReply(
+    { status: "compacted", beforeTokens: 48_200, afterTokens: 9_100 },
+    "ru",
+  );
+  assert.equal(ruCompacted.includes("\n"), false);
+  assert.match(ruCompacted, /было 48 200\s*→\s*стало 9 100/u);
+  assert.doesNotMatch(ruCompacted, SYSTEM_STATUS_RE);
+
+  const ruNothing = formatCompactReply({ status: "nothing_to_compact" }, "ru");
+  assert.equal(ruNothing.includes("\n"), false);
+  assert.match(ruNothing, /нечего/iu);
+  assert.doesNotMatch(ruNothing, SYSTEM_STATUS_RE);
+
+  const ruFailed = formatCompactReply(
+    { status: "failed", error: "boom" },
+    "ru",
+  );
+  assert.equal(ruFailed.includes("\n"), false);
+  assert.match(ruFailed, /Не получилось/iu);
+  assert.doesNotMatch(ruFailed, SYSTEM_STATUS_RE);
+
+  const enCompacted = formatCompactReply(
+    { status: "compacted", beforeTokens: 12_000, afterTokens: 2_500 },
+    "en",
+  );
+  assert.equal(enCompacted.includes("\n"), false);
+  assert.match(enCompacted, /12 000\s*→\s*2 500/u);
+  assert.doesNotMatch(enCompacted, SYSTEM_STATUS_RE);
 });
 
 test("/compact без секрета и с неверным телом отвергается до разрешения сессии", async () => {
@@ -138,28 +196,52 @@ test("property: произвольный неверный ключ отверг�
   );
 });
 
-test("/compact после /new (отметка resetAt в записи чата): пометки нет", async () => {
+test("/compact после /new (отметка resetAt в записи чата): пометки нет, честная одна строка", async () => {
   runStatus.setChatStatus("977:", { resetAt: Date.now() });
   const response = await compactRequest({ chatKey: "977:", target });
   const body = (await response.json()) as { text: string };
   assert.equal(compactCalls.length, 0);
+  assert.equal(body.text.includes("\n"), false);
   assert.match(body.text, /nothing to compress/i);
+  assert.doesNotMatch(body.text, SYSTEM_STATUS_RE);
   runStatus.setChatStatus("977:", { resetAt: null });
 });
 
-test("/compact без живой сессии: пометки нет", async () => {
+test("/compact без живой сессии: пометки нет, честная одна строка", async () => {
   resolvedSessionId = null;
   const response = await compactRequest({ chatKey: "977:", target });
   const body = (await response.json()) as { text: string };
   assert.equal(compactCalls.length, 0);
+  assert.equal(body.text.includes("\n"), false);
   assert.match(body.text, /nothing to compress/i);
+  assert.doesNotMatch(body.text, SYSTEM_STATUS_RE);
 });
 
-test("/compact: eve сессию не нашла или отказала — владелец слышит «не подтверждено»", async () => {
-  for (const status of ["no_active_session", "refused", "broken"] as const) {
+test("/compact когда сжимать нечего (короткая история): честная одна строка", async () => {
+  compactStatus = "nothing_to_compact";
+  const response = await compactRequest({ chatKey: "977:", target });
+  const body = (await response.json()) as { text: string };
+  assert.equal(body.text.includes("\n"), false);
+  assert.match(body.text, /nothing to compress/i);
+  assert.doesNotMatch(body.text, SYSTEM_STATUS_RE);
+});
+
+test("/compact когда сессия уже исчезла в ядре: честная одна строка про пустую историю", async () => {
+  compactStatus = "no_active_session";
+  const response = await compactRequest({ chatKey: "977:", target });
+  const body = (await response.json()) as { text: string };
+  assert.equal(body.text.includes("\n"), false);
+  assert.match(body.text, /nothing to compress/i);
+  assert.doesNotMatch(body.text, SYSTEM_STATUS_RE);
+});
+
+test("/compact при сбое сжатия (failed / 4xx / 5xx): честная одна строка без системного статуса", async () => {
+  for (const status of ["failed", "refused", "broken"] as const) {
     compactStatus = status;
     const response = await compactRequest({ chatKey: "977:", target });
     const body = (await response.json()) as { text: string };
-    assert.match(body.text, /couldn't be confirmed/i, status);
+    assert.equal(body.text.includes("\n"), false, status);
+    assert.match(body.text, /couldn't compress/i, status);
+    assert.doesNotMatch(body.text, SYSTEM_STATUS_RE, status);
   }
 });
