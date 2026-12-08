@@ -125,5 +125,9 @@ export default defineAgent({
   // не стартует. Сутки от создания — штатный потолок eve: ход завершается, следующее
   // сообщение открывает свежую сессию. Память живёт в vault и это переживает; роллап
   // берёт на каждый день ночи свою сессию и снимает её после хода.
-  limits: { sessionTimeoutMs: 24 * 60 * 60 * 1000 },
+  // Auto-compaction keeps per-step context bounded forever; never halt at a 40M cumulative wall.
+  limits: {
+    sessionTimeoutMs: 24 * 60 * 60 * 1000,
+    maxInputTokensPerSession: false,
+  },
 });

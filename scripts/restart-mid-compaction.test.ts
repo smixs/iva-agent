@@ -342,24 +342,13 @@ void test(
   { timeout: 180_000 },
   (t) =>
     runScenario(t, async ({ app }) => {
-      const events = join(app, ".eve/.workflow-data/events");
-      const seen = new Set<string>();
+      const replyFile = join(app, "data/restart-hang-replies.jsonl");
       const deadline = Date.now() + 30_000;
       while (Date.now() < deadline) {
-        for (const name of await readdir(events).catch((): string[] => [])) {
-          if (seen.has(name)) continue;
-          seen.add(name);
-          const text = await readFile(join(events, name), "utf8").catch(
-            () => "",
-          );
-          if (
-            text.includes('"hook_disposed"') &&
-            text.includes(':turn-control:0:cancel"')
-          )
-            return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 2));
+        const text = await readFile(replyFile, "utf8").catch(() => "");
+        if (text.includes("RECOVERED first")) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      assert.fail("the first turn never disposed its cancel hook");
+      assert.fail("the first turn never completed before kill");
     }),
 );

@@ -10,9 +10,9 @@ import type { ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import {
   compactMessages,
+  estimateTokens,
   shouldCompact,
-} from "../node_modules/eve/dist/src/harness/compaction.js";
-import { estimateTokens } from "../node_modules/eve/dist/src/harness/token-estimate.js";
+} from "eve/core/compaction";
 
 const CONFIG = {
   threshold: 104_857,
