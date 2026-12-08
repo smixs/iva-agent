@@ -555,6 +555,7 @@ async function runDriverLoop(input: {
         const settled = await settleCancelledTurnStep({
           parentWritable: input.driverWritable,
           serializedContext: stateCursor.serializedContext,
+          sessionLimitContinuation: action.sessionLimitContinuation,
           sessionState: stateCursor.sessionState,
         });
         stateCursor.adoptState(settled);
@@ -662,6 +663,7 @@ async function runDriverLoop(input: {
         const cancelled = await settleCancelledTurnStep({
           parentWritable: input.driverWritable,
           serializedContext: stateCursor.serializedContext,
+          sessionLimitContinuation: action.sessionLimitContinuation,
           sessionState: stateCursor.sessionState,
         });
         stateCursor.adoptState(cancelled);
