@@ -148,7 +148,7 @@ export function isSessionLimitContinuationRequestId(requestId: string): boolean 
 export function resolveSessionLimitContinuation(input: {
   readonly requests: readonly InputRequest[];
   readonly responses: readonly InputResponse[];
-}): { readonly granted: boolean; readonly requestId: string } | undefined {
+}): { readonly granted: boolean } | undefined {
   const request = input.requests.find(isSessionLimitContinuationRequest);
   if (request === undefined) {
     return undefined;
@@ -160,10 +160,10 @@ export function resolveSessionLimitContinuation(input: {
   }
 
   if (response.optionId === SESSION_LIMIT_CONTINUE_OPTION_ID) {
-    return { granted: true, requestId: request.requestId };
+    return { granted: true };
   }
   if (response.optionId === SESSION_LIMIT_STOP_OPTION_ID) {
-    return { granted: false, requestId: request.requestId };
+    return { granted: false };
   }
 
   return undefined;

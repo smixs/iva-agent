@@ -18,7 +18,6 @@ import {
   makeTextModel,
 } from "./provider.js";
 import { stepUsageLabel } from "./lib/usage-tap.js";
-import { acpTurnAuthOf } from "./lib/acp-turn-auth.js";
 import { compactionThresholdPercent } from "./lib/compaction.js";
 import { chatModelSeesImages } from "./vision.js";
 
@@ -93,14 +92,12 @@ export default defineAgent({
     events: {
       "step.started": (event, ctx) => {
         const choice = stepModelChoice(ctx);
-        const usage = stepUsageLabel(event, choice.sessionId);
         return {
           model: withReplayableReasoning(
             makeTextModel({
               ...choice,
               chatModelSeesImages: choice.seesImages,
-              usage,
-              turnAuth: acpTurnAuthOf(ctx.session.auth, usage),
+              usage: stepUsageLabel(event, choice.sessionId),
             }),
             providerReplaysReasoning(choice.provider),
           ),

@@ -13,10 +13,8 @@ import {
 import { hydrateDurableSession } from "#execution/session.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { activeTurnId } from "#harness/active-turn-id.js";
-import type { SessionLimitContinuationDecision } from "#execution/session-limit-continuation-grant.js";
 import { emitCancelledTurn } from "#harness/cancelled-turn-emission.js";
 import { clearPendingSessionLimitPrompt } from "#harness/input-requests.js";
-import { getPendingInputBatches } from "#harness/pending-input-batches.js";
 import {
   getHarnessEmissionState,
   isHarnessBetweenTurns,
@@ -34,11 +32,7 @@ import {
 import { clearPendingCoordinationBatch } from "#harness/coordination.js";
 import { clearWorkflowToolRuns, getWorkflowToolRuns } from "#harness/workflow-tool-runs.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
-import {
-  bumpSessionRuntimeUsageLimits,
-  getTurnUsageState,
-  toUsage,
-} from "#harness/turn-tag-state.js";
+import { getTurnUsageState, toUsage } from "#harness/turn-tag-state.js";
 import { clearPendingWorkflowInterrupt } from "#harness/workflow-interrupt-state.js";
 import {
   encodeMessageStreamEvent,
@@ -64,7 +58,6 @@ export interface CancelledTurnSettleResult {
 export async function settleCancelledTurnStep(input: {
   readonly parentWritable: WritableStream<Uint8Array>;
   readonly serializedContext: Record<string, unknown>;
-  readonly sessionLimitContinuation?: SessionLimitContinuationDecision;
   readonly sessionState: DurableSessionState;
 }): Promise<CancelledTurnSettleResult> {
   "use step";
@@ -149,21 +142,6 @@ export async function settleCancelledTurnStep(input: {
   // gone, so a child settlement can never reach this store again. This is the
   // last write that can park turn-owned `running` and workflow-owned `claimed`
   // handles.
-  // A granted continuation is part of the delivery that started this turn,
-  // not of the model work cancellation discards. Re-apply it only while the
-  // rollback snapshot still holds that prompt unanswered: when the first step
-  // had time to commit its resolution, the same snapshot already carries the
-  // bump and a second one would grant two windows.
-  const continuation = input.sessionLimitContinuation;
-  const continuationStillRolledBack =
-    continuation?.requestId === undefined ||
-    getPendingInputBatches(session.state).some((batch) =>
-      batch.requests.some((request) => request.requestId === continuation.requestId),
-    );
-  if (continuation?.granted === true && continuationStillRolledBack) {
-    session = bumpSessionRuntimeUsageLimits(session);
-  }
-
   const workflowToolRuns = getWorkflowToolRuns(session.state);
   session = abandonAgentInvocationOwners(
     session,

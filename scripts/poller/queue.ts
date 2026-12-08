@@ -44,8 +44,6 @@ import {
 } from "#lib/run-status.ts";
 import { tr } from "#lib/i18n.ts";
 import { appendTrace, type TraceInput } from "#lib/trace.ts";
-import { alertOnce } from "../lib/notice-policy.ts";
-import { notificationChat } from "../../packages/notification-chat/index.ts";
 import { DATA_DIR, SECRET, RESET_ROUTE, TOKEN, log } from "./config.ts";
 import {
   botIdFromUpdate,
@@ -86,7 +84,6 @@ type SetStatusIfImpl = (
   chatKey: string,
   expected: ChatRecordExpected,
   patch: ChatRecordPatch,
-  options?: { touch?: boolean },
 ) => RunStatus | null;
 type RetirementResetImpl = (
   chatKey: string,
@@ -1338,91 +1335,6 @@ async function notifyInterruptedTurn(
   }
 }
 
-export const TELEGRAM_SILENCE_WATCHDOG_MS = 15_000;
-
-type SilenceAlertImpl = (chatKey: string, text: string) => Promise<boolean>;
-
-async function sendSilenceAlert(
-  _chatKey: string,
-  text: string,
-): Promise<boolean> {
-  const chat = notificationChat();
-  if (!chat) return false;
-  const res = (await tg("sendMessage", { chat_id: chat, text })) as {
-    ok?: unknown;
-  };
-  return res.ok === true;
-}
-
-async function reportTelegramSilence({
-  chatKey,
-  status,
-  now,
-  setStatusIfImpl,
-  alertImpl,
-  logImpl,
-  trImpl,
-}: {
-  chatKey: string;
-  status: RunStatus;
-  now: number;
-  setStatusIfImpl: SetStatusIfImpl;
-  alertImpl: SilenceAlertImpl;
-  logImpl: LogImpl;
-  trImpl: (en: string, ru: string) => string;
-}): Promise<void> {
-  if (
-    status.status !== "running" ||
-    typeof status.ingressAt !== "number" ||
-    status.firstOutputAt !== undefined ||
-    status.silenceIncidentAt !== undefined ||
-    now - status.ingressAt < TELEGRAM_SILENCE_WATCHDOG_MS
-  )
-    return;
-  const elapsedMs = now - status.ingressAt;
-  const marked = setStatusIfImpl(
-    chatKey,
-    {
-      status: "running",
-      generation: status.generation,
-      updatedAt: status.updatedAt,
-      silenceIncidentAt: undefined,
-    },
-    { silenceIncidentAt: now },
-    { touch: false },
-  );
-  if (!marked) return;
-  appendTrace({
-    kind: "incident",
-    name: "telegram_silence",
-    turn: status.turnId ?? status.ingressId,
-    session: status.sessionId,
-    source: "telegram",
-    data: { chatKey, elapsedMs, ingressId: status.ingressId },
-  });
-  try {
-    await alertOnce(
-      DATA_DIR,
-      `telegram-silence:${chatKey}:${status.ingressId ?? "turn"}`,
-      String(elapsedMs),
-      () =>
-        alertImpl(
-          chatKey,
-          trImpl(
-            `Iva has been silent for ${Math.floor(elapsedMs / 1000)} seconds after an inbound message. Check the agent process.`,
-            `Ива молчит ${Math.floor(elapsedMs / 1000)} с после входящего сообщения. Проверь процесс агента.`,
-          ),
-        ),
-    );
-  } catch (error) {
-    try {
-      logImpl("silence alert failed:", error);
-    } catch {
-      // polling loop must survive alert failure
-    }
-  }
-}
-
 export async function reapStaleRuns({
   listStatusesImpl = listChatStatuses,
   setStatusIfImpl = setChatStatusIf,
@@ -1433,7 +1345,6 @@ export async function reapStaleRuns({
   staleMs = RUN_STALE_MS,
   trImpl = tr,
   logImpl = log,
-  silenceAlertImpl = sendSilenceAlert,
 }: {
   listStatusesImpl?: () => StatusRecord[] | Promise<StatusRecord[]>;
   setStatusIfImpl?: SetStatusIfImpl;
@@ -1447,7 +1358,6 @@ export async function reapStaleRuns({
   staleMs?: number;
   trImpl?: (en: string, ru: string) => string;
   logImpl?: LogImpl;
-  silenceAlertImpl?: SilenceAlertImpl;
 } = {}) {
   const safeLog = (...args: unknown[]) => {
     try {
@@ -1469,16 +1379,6 @@ export async function reapStaleRuns({
   for (const record of records) {
     const key = record?.chatKey;
     const status = record?.status;
-    if (typeof key === "string" && status && !inFlight.has(key))
-      await reportTelegramSilence({
-        chatKey: key,
-        status,
-        now: now(),
-        setStatusIfImpl,
-        alertImpl: silenceAlertImpl,
-        logImpl,
-        trImpl,
-      });
     if (
       typeof key !== "string" ||
       !status ||

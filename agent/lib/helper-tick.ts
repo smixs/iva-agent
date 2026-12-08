@@ -215,36 +215,3 @@ export async function runHelperTick(
       traceHelper("store_broken", null, { data: { error: String(error) } });
   }
 }
-
-export async function stopHelpersForChat(
-  chat: s.HelperChat,
-  options: { nowMs?: number; log?: (...args: unknown[]) => void } = {},
-): Promise<{ closed: number; cancelled: number }> {
-  const now = options.nowMs ?? Date.now(),
-    log = options.log ?? console.error,
-    closed = await s.closeHelpersForChat(chat, now);
-  let cancelled = 0;
-  for (const row of await s.listHelpers(chat)) {
-    const sessionId = row.run?.sessionId;
-    if (!row.run || !sessionId) continue;
-    try {
-      const result = await new Client({
-        host:
-          process.env.ASSISTANT_HOST ??
-          `http://127.0.0.1:${process.env.IVA_PORT ?? "8723"}`,
-        auth: { bearer: process.env.ASSISTANT_BEARER ?? "" },
-        headers: { "x-iva-turn": "helper", "x-iva-helper": row.id },
-      })
-        .sessions.attach(sessionId)
-        .cancel({
-          tasks: true,
-          signal: AbortSignal.timeout(s.HELPER_CHECK_MS),
-        });
-      if (result.status === "accepted" || result.status === "no_active_turn")
-        cancelled++;
-    } catch (error) {
-      log("helper stop cancel:", row.id, error);
-    }
-  }
-  return { closed, cancelled };
-}

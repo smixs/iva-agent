@@ -368,7 +368,6 @@ function buildAuth(
   if (msg.messageThreadId !== undefined)
     attributes.message_thread_id = String(msg.messageThreadId);
   if (u.username !== undefined) attributes.username = u.username;
-  if (!u.isBot && !peerOrigin) attributes.iva_session_limit_auto_continue = "1";
   return {
     attributes,
     authenticator: "telegram-webhook",

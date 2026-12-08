@@ -763,29 +763,6 @@ answer while the record already holds another claim or id (there is no place for
 because a sleep would hold the handler). The first is the named residual of the design; the second needs a
 steer racing a failing Telegram. Both are rare and neither is repaired by the record.
 
-## PresenceMessage
-
-`PresenceMessage.tla` models the live status message of `agent/lib/telegram-presence.ts`: the code (not the
-model) posts «принял» at ingress, edits that same message in place with the current step while the turn works,
-edits it once more into the final closed state («готово» or «остановлен») before the final answer is sent as a
-separate message, and never edits or deletes it afterwards. The next turn posts a fresh message: a closed
-message is final and is never reused. The record carries the posted id until the closing edit lands; a new
-claim over the closed id is legal because the closed message is never touched again and the post overwrites
-the id. A 429 on the closing edit backs off and retries: the final state must land before the answer.
-
-The invariants: `Once` (one post per turn), `NoPostOverId` (no post while the record holds an id of a message
-that is not closed), `NoStatusAfterFinal` (no edit after the closing edit), `NoEditAfterClose` (a closed
-message is never edited again), `StopSilencesFinal` (a stopped turn sends no final answer), `ClearOnlyByAnswer`
-(the id leaves the record only after a definitive Telegram answer), `NoOrphan` (no live record points at a
-message nobody will close).
-
-Mutants that must fail: an edit after close (`NoStatusAfterFinal`), a final answer after stop
-(`StopSilencesFinal`), the id cleared on a failed close (`ClearOnlyByAnswer`).
-
-Run `sh specs/presence-message-check.sh`. `agent/lib/telegram-presence.test.ts` replays the invariants on the
-real writer: accept posts immediately, stop closes the same message and silences later steps, a 429 on the
-closing edit backs off until the final state lands, and the next turn posts a fresh message.
-
 ## ReminderLifecycle
 
 `ReminderLifecycle.tla` models one row of `data/reminders.json` through its firings: a Reminder (`Kind = "at"`) or a Routine (`Kind = "cron"`). The processes that share the row: the minute tick inside the agent (`agent/lib/reminder-tick.ts`, in order: `fireDue`, `sweepFired`, `closeAbandoned`, then the owed Alerts), the fire child (`scripts/reminders/fire.ts`), the Alert children (the same script called with `abandoned`, two slots per firing, so that a child which outlived the agent can meet a new one) and the tick's in-memory continuations, which die with the agent. The agent may crash and restart at any step; a child may die at any step and may also outlive the agent. The liveness window of a firing (`reminderPhase` says `running` until it passes) is one `Expire` step that may happen while the child is still alive. `firing` stands for `firedAt`, the identity every `recordDelivery` compares before it writes. Sending is two steps: Telegram accepts the message, then the sender gets the answer; a lost answer or a transient refusal makes the transport (`scripts/lib/telegram-send.ts`) wait and send the same message again, and the turn never runs again.

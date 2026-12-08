@@ -15,7 +15,6 @@
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SettledTurn, StepResult } from "#harness/types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import type { SessionLimitContinuationDecision } from "#execution/session-limit-continuation-grant.js";
 
 interface DurableStepResultFields {
   readonly backgroundTaskState?: DurableSessionState;
@@ -82,12 +81,6 @@ export type NextDriverAction =
        * working.
        */
       readonly cancelled?: true;
-      /**
-       * Continuation answer that started the cancelled turn. Optional for
-       * pinned-driver compatibility; the settle step uses it to keep the
-       * granted budget when the cancelled turn state is rolled back.
-       */
-      readonly sessionLimitContinuation?: SessionLimitContinuationDecision;
       /**
        * Settled user-facing answer forwarded through the same pinned-driver-safe
        * optional-field pattern as `cancelled`.

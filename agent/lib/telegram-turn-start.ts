@@ -382,7 +382,11 @@ export async function publishTelegramTurnStarted({
               ? (current.turnAt ?? now())
               : now(),
           latencyLogged: null,
-          progressClaimed: current?.progressClaimed ?? null,
+          // A replay of turn.started must keep the same turn's progress claim.
+          progressClaimed:
+            current?.sessionId === sessionId && current.turnId === turnId
+              ? (current.progressClaimed ?? null)
+              : null,
           ...(early
             ? current.queuedIngressId === undefined
               ? {}

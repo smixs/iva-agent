@@ -506,7 +506,6 @@ await test("чистый личный текст едет к модели без
   assert.equal(result.context, undefined);
   assert.equal(result.auth?.principalId, "telegram:42");
   assert.equal(result.auth?.attributes.chat_id, "77");
-  assert.equal(result.auth?.attributes.iva_session_limit_auto_continue, "1");
   assert.equal(calls.accepted, 1);
   assert.equal(calls.typing, 1);
   assert.match(dailyText(), /hello there/u);

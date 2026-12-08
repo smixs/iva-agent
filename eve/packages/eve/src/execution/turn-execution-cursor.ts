@@ -9,7 +9,6 @@ import type {
 import { SessionStateCursor } from "#execution/session-state-cursor.js";
 import type { SettledTurn } from "#harness/types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import type { SessionLimitContinuationDecision } from "#execution/session-limit-continuation-grant.js";
 
 interface TurnTransition {
   readonly serializedContext?: Record<string, unknown>;
@@ -29,7 +28,6 @@ type TurnTerminalAction =
       readonly authorizationNames?: readonly string[];
       readonly cancelled?: true;
       readonly kind: "park";
-      readonly sessionLimitContinuation?: SessionLimitContinuationDecision;
       readonly settled?: SettledTurn;
     };
 
