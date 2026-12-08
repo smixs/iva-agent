@@ -19,7 +19,7 @@ const {
   closeAbandoned,
   fireDue,
   list,
-  owesAlert,
+  needsAbandonedRetry,
   reminderPhase,
 } = await import("#lib/reminder-store.ts");
 const { openFailuresMarkdown, openReminderFailures } =
@@ -30,6 +30,7 @@ const { runReminderTurn } = await import("../lib/reminder-turn.ts");
 const { chatKeyOf, getChatStatus, isRunning, setChatStatus, setChatStatusIf } =
   await import("#lib/run-status.ts");
 import type { CreateClient } from "../lib/reminder-turn.ts";
+import type { ReminderFireDependencies } from "./fire.ts";
 
 let caseDir = "";
 beforeEach(() => {
@@ -968,7 +969,7 @@ for (const id of ["r1", "signal-r339"])
       assert.equal(row?.error, "agent turn failed: upstream failure");
     });
 
-void test("T2304: alertAbandoned не шлёт системный текст и кусок инструкции, а молча доделывает фоновую проверку", async () => {
+void test("T2304: retryAbandoned не шлёт системный текст и кусок инструкции, а молча доделывает фоновую проверку", async () => {
   const secretInstruction =
     "INTERNAL_PROMISE_TRAP_INSTRUCTION: загрузи скилл и проверь чаты за последний час";
   await add({
@@ -1001,8 +1002,76 @@ void test("T2304: alertAbandoned не шлёт системный текст и 
   assert.equal(row?.error, null, "причина REMINDER_ABANDONED снята");
   assert.equal(row?.quietNote, "Новых обещаний нет.");
   assert.equal(reminderPhase(row, NOW + 31 * 60_000), "quiet");
-  assert.equal(owesAlert(row), false);
+  assert.equal(needsAbandonedRetry(row), false);
   assert.deepEqual(openReminderFailures([row], NOW + 31 * 60_000), []);
+});
+
+void test("T2304 (D4491): вход хода агента (prompt и опции клиента) при повторе совпадает с обычным срабатыванием", async () => {
+  await add({
+    id: "same-input",
+    text: "проверь статусы и ответь, если есть срочное",
+    schedule: { kind: "at", atMs: NOW },
+  });
+  await fireDue(NOW, 10);
+
+  const captured: Array<{
+    prompt: string;
+    host: string;
+    headers: Record<string, string> | undefined;
+    bearer: string | undefined;
+  }> = [];
+  const captureTurn: ReminderFireDependencies["runTurn"] = async (
+    prompt,
+    client,
+  ) => {
+    const auth = client.auth as { bearer?: () => string | Promise<string> };
+    captured.push({
+      prompt,
+      host: client.host,
+      headers: client.headers,
+      bearer: auth?.bearer ? await auth.bearer() : undefined,
+    });
+    return {
+      status: "completed",
+      message: "<!-- iva:none -->\nНичего срочного",
+      feedback: () => Promise.resolve(undefined),
+    };
+  };
+  const { send } = makeSend();
+
+  // 1) Обычное срабатывание (не записываем факт, чтобы оставить строку на том же firedAt).
+  assert.equal(
+    await runReminderFire(
+      "same-input",
+      deps({
+        send,
+        runTurn: captureTurn,
+        recordDelivery: async () => (await list())[0],
+      }),
+    ),
+    0,
+  );
+  // 2) Закрываем как брошенное и запускаем повтор.
+  await closeAbandoned(NOW + 31 * 60_000);
+  assert.equal(
+    await runReminderFire(
+      "same-input",
+      deps({
+        send,
+        runTurn: captureTurn,
+        now: () => NOW + 31 * 60_000,
+      }),
+      "abandoned",
+    ),
+    0,
+  );
+
+  assert.equal(captured.length, 2);
+  assert.deepEqual(
+    captured[1],
+    captured[0],
+    "повтор должен запускать ход агента с тем же prompt и client options",
+  );
 });
 
 void test("T2304: оборванное личное напоминание (ход и дословный text) доходит с опозданием без системного сообщения", async () => {
@@ -1122,7 +1191,7 @@ void test("T2304: повторяющаяся строка повторяется
   assert.ok(hourly);
   assert.equal(hourly.status, "pending");
   assert.equal(hourly.error, null);
-  assert.equal(owesAlert(hourly), false);
+  assert.equal(needsAbandonedRetry(hourly), false);
   assert.deepEqual(openReminderFailures(rows, afterRestart), []);
 
   // В 09:20 следующий плановый запуск спокойно забирает пропущенную ежечасную строку.
@@ -1167,6 +1236,11 @@ void test("T2304: 3 неудачи повтора логируются без с
   assert.equal(calls.length, 0);
   assert.equal((await list())[0]?.delivered, null);
   assert.equal((await list())[0]?.error, REMINDER_ABANDONED);
+  assert.deepEqual(
+    openReminderFailures(await list(), at),
+    [],
+    "до 3 неудач 40-open-failures пуст",
+  );
   assert.ok(
     logs.some((line) => /abandoned retry 1\/3 failed: .*HTTP 503/u.test(line)),
   );
@@ -1188,6 +1262,11 @@ void test("T2304: 3 неудачи повтора логируются без с
   assert.equal(calls.length, 0);
   assert.equal((await list())[0]?.delivered, null);
   assert.equal((await list())[0]?.error, REMINDER_ABANDONED);
+  assert.deepEqual(
+    openReminderFailures(await list(), at + 60_000),
+    [],
+    "после 2 неудач 40-open-failures ещё пуст",
+  );
   assert.ok(
     logs.some((line) =>
       /abandoned retry 2\/3 failed: .*provider timeout/u.test(line),
@@ -1214,7 +1293,7 @@ void test("T2304: 3 неудачи повтора логируются без с
   assert.equal(failedRow.delivered, false);
   assert.match(String(failedRow.error), /failed after 3 retries/u);
   assert.doesNotMatch(String(failedRow.error), /SECRET_INTERNAL_INSTRUCTIONS/u);
-  assert.equal(owesAlert(failedRow), false);
+  assert.equal(needsAbandonedRetry(failedRow), false);
 
   const failures = openReminderFailures([failedRow], at + 120_000);
   assert.equal(failures.length, 1);

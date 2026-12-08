@@ -44,11 +44,10 @@ import {
 } from "#lib/telegram-turn-start.ts";
 import {
   ABANDONED_RETRY_LIMIT,
-  abandonedAlertKey,
   claimAbandonedRetry,
   clearAbandonedRetry,
   list,
-  owesAlert,
+  needsAbandonedRetry,
   reminderContent,
   recordDelivery,
   recordTurnSession,
@@ -56,8 +55,6 @@ import {
   type Reminder,
   type ReminderChat,
 } from "#lib/reminder-store.ts";
-import { dataDir } from "#lib/data-dir.ts";
-import { alertDue, recordAlert } from "../../packages/alert-state/index.ts";
 import { resolveTimeZone } from "../../packages/timezone/index.ts";
 import { formatZoned } from "#lib/zoned-time.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
@@ -597,21 +594,15 @@ async function fireRow(row: Reminder, deps: Wiring): Promise<void> {
  * запись в журнал и попытка на следующем тике; после 3 неудач — одна строка провала в
  * 40-open-failures (delivered=false, error), без сообщений в чат.
  */
-async function alertAbandoned(id: string, deps: Wiring): Promise<number> {
+async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
   const row = await loadRow(id, deps);
   if (typeof row === "number") return row;
-  if (!owesAlert(row) || row.firedAt === null) {
+  if (!needsAbandonedRetry(row) || row.firedAt === null) {
     deps.log(`reminders: ${row.id} has an outcome now, no retry`);
     await clearAbandonedRetry(row.id);
     return 0;
   }
   const firedAt = row.firedAt;
-  const { key, essence } = abandonedAlertKey(row, false);
-  if (!alertDue(dataDir(), key, essence)) {
-    deps.log(`reminders: ${row.id} already handled, no retry`);
-    await clearAbandonedRetry(row.id);
-    return 0;
-  }
   if (shouldSkipAbandonedRetry(row, deps.now())) {
     deps.log(
       `reminders: ${row.id} abandoned retry skipped: next scheduled run is closer than half its interval`,
@@ -703,22 +694,25 @@ async function alertAbandoned(id: string, deps: Wiring): Promise<number> {
   // Перед каждой попыткой доставки перечитываем строку: опоздавший факт от прошлого процесса
   // снимает повторную отправку.
   let withdrawn = false;
-  const stillOwed = async (): Promise<boolean> => {
+  const stillPending = async (): Promise<boolean> => {
     const current = await loadRow(id, deps);
     if (typeof current === "number") return false;
-    withdrawn =
-      current.firedAt !== firedAt ||
-      !owesAlert(current) ||
-      !alertDue(dataDir(), key, essence);
+    withdrawn = current.firedAt !== firedAt || !needsAbandonedRetry(current);
     return !withdrawn;
   };
-  if (!(await stillOwed())) {
+  if (!(await stillPending())) {
     deps.log(`reminders: ${row.id} has an outcome now, no retry`);
     await clearAbandonedRetry(row.id);
     return 0;
   }
 
-  const sent = await deliver(row, routed.target, outcome.text, deps, stillOwed);
+  const sent = await deliver(
+    row,
+    routed.target,
+    outcome.text,
+    deps,
+    stillPending,
+  );
   if (withdrawn) {
     deps.log(`reminders: ${row.id} has an outcome now, no retry`);
     await clearAbandonedRetry(row.id);
@@ -727,10 +721,7 @@ async function alertAbandoned(id: string, deps: Wiring): Promise<number> {
   if (!sent.delivered) {
     return recordRetryFailure(sent.error ?? "delivery failed");
   }
-  const recorded = await recordFact(row, sent, null, deps);
-  if (!recorded) {
-    recordAlert(dataDir(), key, essence);
-  }
+  await recordFact(row, sent, null, deps);
   await clearAbandonedRetry(row.id);
   return 0;
 }
@@ -764,7 +755,7 @@ export async function runReminderFire(
     return 2;
   }
   const deps: Wiring = { ...DEFAULTS, ...dependencies };
-  if (mode === "abandoned") return alertAbandoned(id, deps);
+  if (mode === "abandoned") return retryAbandoned(id, deps);
   const row = await loadRow(id, deps);
   if (typeof row === "number") return row;
   await fireRow(row, deps);

@@ -9,8 +9,9 @@
 //
 // Срабатывание без исхода (агент упал между взятием и фактом) закрывает тик: closeAbandoned
 // пишет причину, когда срок жизни срабатывания истёк. До этого строку не берут заново и не
-// убирают, и после — тоже, пока владельцу должен Alert о нём (alertOwed): долг живёт только в
-// этой строке. Жизненный цикл строки и его инварианты — specs/ReminderLifecycle.tla.
+// убирают, и после — тоже, пока брошенное срабатывание не закрыто повтором или опоздавшим
+// фактом (needsAbandonedRetry). Системный Alert владельцу не уходит. Жизненный цикл строки
+// и его инварианты — specs/ReminderLifecycle.tla.
 //
 // Файл, записанный более новой версией Ивы, читается как явная ошибка: читать его наугад
 // значит молча испортить данные следующей записью. Файл версии 1 (режимы verbatim/agent,
@@ -32,7 +33,7 @@ import {
 import { nextCronRunMs } from "./reminder-time.ts";
 import { listChatStatuses, RUN_STALE_MS } from "./run-status.ts";
 import { isRecord, isSafeInteger } from "../../packages/guards/index.ts";
-import { alertDue, alertResolved } from "../../packages/alert-state/index.ts";
+import { alertResolved } from "../../packages/alert-state/index.ts";
 import { validTelegramBotId } from "../../packages/telegram-bots/index.ts";
 
 export const REMINDER_SCHEMA_VERSION = 2;
@@ -143,18 +144,24 @@ export const ABANDONED_RETRY_LIMIT = 3;
 export const reminderRetryFile = (directory = dataDir()): string =>
   join(directory, "reminder-abandoned-retries.json");
 
+function abandonedRetryFile(file: string): string {
+  const directory = dirname(file);
+  return file === commandFile()
+    ? join(directory, "command-abandoned-retries.json")
+    : reminderRetryFile(directory);
+}
+
 type AbandonedRetryEntry = {
   readonly firedAt: number;
   readonly attempts: number;
 };
 
 function loadAbandonedRetries(
-  directory: string,
+  retryFile: string,
   log: (reason: string) => void = console.warn,
 ): Record<string, AbandonedRetryEntry> | null {
-  const file = reminderRetryFile(directory);
   try {
-    const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
+    const raw: unknown = JSON.parse(readFileSync(retryFile, "utf8"));
     if (!isRecord(raw)) throw new Error("unsupported reminder retry format");
     const entries: Record<string, AbandonedRetryEntry> = {};
     for (const [id, value] of Object.entries(raw)) {
@@ -172,22 +179,21 @@ function loadAbandonedRetries(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
     log(
-      `reminders: ${file} unreadable; resetting retry state: ${String(error)}`,
+      `reminders: ${retryFile} unreadable; resetting retry state: ${String(error)}`,
     );
     return null;
   }
 }
 
 async function writeAbandonedRetries(
-  directory: string,
+  retryFile: string,
   entries: Record<string, AbandonedRetryEntry>,
 ): Promise<void> {
-  const file = reminderRetryFile(directory);
   if (Object.keys(entries).length === 0) {
-    rmSync(file, { force: true });
+    rmSync(retryFile, { force: true });
     return;
   }
-  await saveJsonAtomic(file, entries, { mode: 0o600 });
+  await saveJsonAtomic(retryFile, entries, { mode: 0o600 });
 }
 
 /**
@@ -200,10 +206,9 @@ export async function claimAbandonedRetry(
   firedAt: number,
   file = reminderFile(),
 ): Promise<{ readonly attempt: number; readonly exhausted: boolean }> {
-  const directory = dirname(file);
-  const retryFile = reminderRetryFile(directory);
+  const retryFile = abandonedRetryFile(file);
   return mutate(retryFile, async () => {
-    const entries = loadAbandonedRetries(directory) ?? {};
+    const entries = loadAbandonedRetries(retryFile) ?? {};
     const existing = entries[id];
     const previous =
       existing !== undefined && existing.firedAt === firedAt
@@ -214,7 +219,7 @@ export async function claimAbandonedRetry(
     }
     const attempt = previous + 1;
     entries[id] = { firedAt, attempts: attempt };
-    await writeAbandonedRetries(directory, entries);
+    await writeAbandonedRetries(retryFile, entries);
     return { attempt, exhausted: false };
   });
 }
@@ -224,13 +229,12 @@ export async function clearAbandonedRetry(
   id: string,
   file = reminderFile(),
 ): Promise<void> {
-  const directory = dirname(file);
-  const retryFile = reminderRetryFile(directory);
+  const retryFile = abandonedRetryFile(file);
   await mutate(retryFile, async () => {
-    const entries = loadAbandonedRetries(directory);
+    const entries = loadAbandonedRetries(retryFile);
     if (entries === null || !Object.hasOwn(entries, id)) return;
     delete entries[id];
-    await writeAbandonedRetries(directory, entries);
+    await writeAbandonedRetries(retryFile, entries);
   });
 }
 
@@ -290,35 +294,37 @@ async function sweepReminderData(
   file: string,
   rows: Reminder[],
 ): Promise<void> {
-  if (file !== reminderFile()) return;
-  const directory = dirname(file);
   const ids = new Set(rows.map((row) => row.id));
-  const entries = loadReminderContents(directory);
-  if (entries !== null) {
-    const kept = Object.fromEntries(
-      Object.entries(entries).filter(
-        ([id, value]) => value !== "text" || ids.has(id),
-      ),
-    );
-    if (Object.keys(kept).length !== Object.keys(entries).length)
-      await saveJsonAtomic(reminderContentFile(directory), kept, {
-        mode: 0o600,
-      });
+  if (file === reminderFile()) {
+    const directory = dirname(file);
+    const entries = loadReminderContents(directory);
+    if (entries !== null) {
+      const kept = Object.fromEntries(
+        Object.entries(entries).filter(
+          ([id, value]) => value !== "text" || ids.has(id),
+        ),
+      );
+      if (Object.keys(kept).length !== Object.keys(entries).length)
+        await saveJsonAtomic(reminderContentFile(directory), kept, {
+          mode: 0o600,
+        });
+    }
   }
-  const retries = loadAbandonedRetries(directory);
+  const retryFile = abandonedRetryFile(file);
+  const retries = loadAbandonedRetries(retryFile);
   if (retries !== null && Object.keys(retries).length > 0) {
     const keptRetries = Object.fromEntries(
       Object.entries(retries).filter(([id]) => ids.has(id)),
     );
     if (Object.keys(keptRetries).length !== Object.keys(retries).length) {
-      await mutate(reminderRetryFile(directory), async () => {
-        const current = loadAbandonedRetries(directory);
+      await mutate(retryFile, async () => {
+        const current = loadAbandonedRetries(retryFile);
         if (current === null) return;
         const next = Object.fromEntries(
           Object.entries(current).filter(([id]) => ids.has(id)),
         );
         if (Object.keys(next).length !== Object.keys(current).length) {
-          await writeAbandonedRetries(directory, next);
+          await writeAbandonedRetries(retryFile, next);
         }
       });
     }
@@ -930,8 +936,8 @@ export async function remove(
  * Срабатывание: pending-строки со сроком не позже nowMs переходят в fired и получают
  * firedAt — один атомарный переход под локом, поэтому два тика не могут взять одну строку.
  * Строка, чьё прошлое срабатывание ещё без исхода, ждёт: её ребёнок идёт либо её закроет тик.
- * Строка, которая должна Alert о брошенном срабатывании, тоже ждёт: новый срок затёр бы
- * firedAt и причину, и Alert о прошлом сроке не ушёл бы никогда (AlertBeforeDrop).
+ * Строка, ожидающая тихий повтор брошенного срабатывания, тоже ждёт: новый срок затёр бы
+ * firedAt и причину, и повтор не состоялся бы (RetryBeforeDrop).
  * Повторяющаяся строка тем же переходом пересчитывается на следующий срок и остаётся
  * pending: её факт срабатывания (firedAt) уже проставлен, а доставку допишет ребёнок.
  *
@@ -963,7 +969,7 @@ export async function fireDue(
           row.status === "pending" &&
           row.nextRunAtMs <= nowMs &&
           !isOpen(row) &&
-          !alertOwed(row, file),
+          !needsAbandonedRetry(row),
       )
       .sort(byDeadline)
       .slice(0, limit);
@@ -1106,8 +1112,8 @@ function recordLog(
 
 /**
  * Уборка: сработавшие разовые строки живут сутки — столько владелец видит факт. Строку без
- * исхода уборка не трогает: сначала её закрывает closeAbandoned. Строку, которая должна Alert,
- * тоже: долг ушёл бы вместе с ней (AlertBeforeDrop).
+ * исхода уборка не трогает: сначала её закрывает closeAbandoned. Строку, ожидающую повтор
+ * брошенного срабатывания, тоже: повтор ушёл бы вместе с ней (RetryBeforeDrop).
  */
 export async function sweepFired(
   nowMs: number,
@@ -1123,7 +1129,7 @@ export async function sweepFired(
           row.firedAt !== null &&
           row.firedAt <= nowMs - keepMs &&
           !isOpen(row) &&
-          !alertOwed(row, file)
+          !needsAbandonedRetry(row)
         ),
     );
     const swept = rows.length - kept.length;
@@ -1136,8 +1142,8 @@ export async function sweepFired(
 /**
  * Брошенные срабатывания получают причину одним переходом под локом, как взятие строки:
  * второй раз строку не закроют. Срабатывание, чей ребёнок ещё идёт в этом процессе агента
- * (`running`), срок жизни не закрывает: ход без присмотра чата пульса не шлёт. Текст строки
- * заново не отправляется: таблица не знает, успел ли его отправить умерший ребёнок.
+ * (`running`), срок жизни не закрывает: ход без присмотра чата пульса не шлёт. После закрытия
+ * тик молча повторяет строку обычным ходом (или пропускает близкий cron), без системного Alert.
  */
 export async function closeAbandoned(
   nowMs: number,
@@ -1159,34 +1165,15 @@ export async function closeAbandoned(
   });
 }
 
-/** Тик закрыл срабатывание причиной, опоздавшего факта нет: владельцу должен Alert. */
-export const owesAlert = (row: Reminder): boolean =>
+/**
+ * Тик закрыл срабатывание как брошенное, а исход (тихий повтор, пропуск близкого cron,
+ * провал после 3 попыток или опоздавший факт) ещё не записан. Такую строку не берут заново
+ * на новый срок и не убирают (RetryBeforeDrop).
+ */
+export const needsAbandonedRetry = (row: Reminder): boolean =>
   row.firedAt !== null &&
   row.delivered === null &&
   row.error === REMINDER_ABANDONED;
-
-/**
- * Запись дросселя Alert (packages/alert-state), которая хранит факт «Alert о брошенном
- * срабатывании отправлен». У напоминания существо — само срабатывание; у команды ключ общий с
- * её прочими Alert, и недельный дроссель команд остаётся прежним.
- */
-export const abandonedAlertKey = (
-  row: Reminder,
-  command: boolean,
-): { readonly key: string; readonly essence: string } =>
-  command
-    ? { key: `schedule-${row.id}`, essence: "abandoned" }
-    : { key: `reminder-${row.id}`, essence: `abandoned ${row.firedAt}` };
-
-/**
- * Долг Alert не погашен: строка закрыта причиной, опоздавшего факта нет, и дроссель Alert не
- * хранит факта отправки. Такую строку не берут заново и не убирают.
- */
-export function alertOwed(row: Reminder, file: string): boolean {
-  if (!owesAlert(row)) return false;
-  const { key, essence } = abandonedAlertKey(row, file === commandFile());
-  return alertDue(dataDir(), key, essence);
-}
 
 /** Commands use the same table engine in a file older releases never open. */
 export const commandFile = (): string =>

@@ -67,15 +67,15 @@ function jobs(
 const quiet = () => {};
 
 /** Память тика одного процесса агента: новая — перезапуск. */
-const life = () => ({ firing: new Set<string>(), alerting: new Set<string>() });
+const life = () => ({ firing: new Set<string>() });
 
 /** Ребёнок, которого тик запускает по-настоящему: и срабатывание, и повтор брошенной строки. */
 const realChild =
   (deps: ReturnType<typeof fireDeps> & { readonly now?: () => number }) =>
-  async ([, id, mode]: string[]): Promise<RunScheduledJobResult> => ({
-    ...done,
-    code: await runReminderFire(id, deps, mode),
-  });
+  async ([, id, mode]: string[]): Promise<RunScheduledJobResult> => {
+    const code = await runReminderFire(id, deps, mode);
+    return { ...done, ok: code === 0, code };
+  };
 
 /** Двойник отправки: всё, что ушло в чат. */
 function chat() {
@@ -119,7 +119,7 @@ async function takenThenCrash(now: number): Promise<void> {
   assert.equal(first.claimed, 1);
 }
 
-void test("ReminderLifecycle BoundedOutcome: строка, взятая перед падением агента, после перезапуска получает исход, и владельцу уходит Alert", async () => {
+void test("ReminderLifecycle BoundedOutcome: строка, взятая перед падением агента, после перезапуска получает исход и уходит на тихий повтор", async () => {
   const now = Date.now();
   await once(now);
   await takenThenCrash(now);
@@ -199,7 +199,7 @@ void test("ReminderLifecycle OneAttemptPerCapture (T2304): ребёнок уме
   );
 });
 
-void test("ReminderLifecycle AlertOnce: закрытую строку следующий тик не закрывает, а после записанного факта Alert не повторяет", async () => {
+void test("ReminderLifecycle RetryOnce + NoSystemAlert: закрытую строку следующий тик не закрывает, а после исхода повтора повтор не запускается", async () => {
   const now = Date.now();
   await once(now);
   await takenThenCrash(now);
@@ -216,8 +216,9 @@ void test("ReminderLifecycle AlertOnce: закрытую строку следу
   assert.deepEqual(first.calls, [
     ["scripts/reminders/fire.ts", "lost", "abandoned"],
   ]);
-  assert.equal(texts.length, 1);
-  // Факт «Alert отправлен» в дросселе: ни тик, ни перезапуск больше не зовут ребёнка с Alert.
+  assert.deepEqual(texts, [TEXT]);
+  assert.doesNotMatch(texts[0], /могло не дойти|may not have reached/iu);
+  // Факт доставки записан в строку: ни тик, ни перезапуск больше не зовут повтор.
   for (const memory of [undefined, life()]) {
     const next = jobs();
     await runReminderTick({
@@ -228,12 +229,12 @@ void test("ReminderLifecycle AlertOnce: закрытую строку следу
     });
     assert.deepEqual(next.calls, []);
   }
-  // Ребёнок, позванный повторно, тоже молчит: факт уже есть.
+  // Ребёнок, позванный повторно, тоже молчит: исход уже есть.
   assert.equal(await runReminderFire("lost", fireDeps(send), "abandoned"), 0);
   assert.equal(texts.length, 1);
 });
 
-void test("ReminderLifecycle AbandonedAlerted: агент упал между записью причины и ребёнком с Alert — после перезапуска Alert уходит, и один", async () => {
+void test("ReminderLifecycle AbandonedRetried: агент упал между записью причины и повтором — после перезапуска повтор проходит один раз без Alert", async () => {
   const now = Date.now();
   await once(now);
   await takenThenCrash(now);
@@ -286,7 +287,7 @@ void test("ReminderLifecycle AbandonedAlerted: агент упал между з
   assert.deepEqual(after.calls, []);
 });
 
-void test("ReminderLifecycle NoFalseAlert: чат занят ходом владельца, ребёнок напоминания жив без пульса — срок жизни его не закрывает, Alert не уходит", async () => {
+void test("ReminderLifecycle NoFalseRetry: чат занят ходом владельца, ребёнок напоминания жив без пульса — срок жизни его не закрывает, повтор не запускается", async () => {
   const now = Date.now();
   await once(now);
   setChatStatus("555:", { status: "running", sessionId: "owner-turn" });
@@ -352,7 +353,7 @@ void test("ReminderLifecycle NoFalseAlert: чат занят ходом влад
   assert.deepEqual(after.calls, []);
 });
 
-void test("ReminderLifecycle NoFalseAlert: опоздавший факт доставки, записанный до ребёнка с Alert, снимает Alert", async () => {
+void test("ReminderLifecycle NoFalseRetry: опоздавший факт доставки, записанный до повтора, снимает повтор", async () => {
   const now = Date.now();
   await once(now);
   await takenThenCrash(now);
@@ -376,7 +377,7 @@ void test("ReminderLifecycle NoFalseAlert: опоздавший факт дос�
   assert.deepEqual(next.calls, []);
 });
 
-void test("ReminderLifecycle NoFalseAlert: факт доставки лёг, пока транспорт ждал повтора Alert — повтор не уходит", async () => {
+void test("ReminderLifecycle NoFalseRetry: факт доставки лёг, пока транспорт ждал повтора — повтор не уходит", async () => {
   const now = Date.now();
   await once(now);
   await takenThenCrash(now);
@@ -410,7 +411,11 @@ void test("ReminderLifecycle NoFalseAlert: факт доставки лёг, п�
     ),
     0,
   );
-  assert.equal(requests, 1, "повтор транспорта отправил ложный Alert");
+  assert.equal(
+    requests,
+    1,
+    "повтор транспорта отправил дубль после опоздавшего факта",
+  );
   const next = jobs();
   await runReminderTick({
     nowMs: now + RUN_STALE_MS + 2 * MINUTE,
@@ -420,12 +425,12 @@ void test("ReminderLifecycle NoFalseAlert: факт доставки лёг, п�
   assert.deepEqual(next.calls, []);
 });
 
-void test("ReminderLifecycle AlertBeforeDrop: агент упал после причины, сутки простоя — уборка не убирает строку, пока Alert не ушёл", async () => {
+void test("ReminderLifecycle RetryBeforeDrop: агент упал после причины, сутки простоя — уборка не убирает строку, пока повтор не завершился", async () => {
   const now = Date.now();
   await once(now);
   await takenThenCrash(now);
   assert.equal((await closeAbandoned(now + RUN_STALE_MS + MINUTE)).length, 1);
-  // Агент упал до ребёнка с Alert и поднялся через сутки.
+  // Агент упал до повтора и поднялся через сутки.
   const dayLater = now + REMINDER_FIRED_KEEP_MS + MINUTE;
   const { texts, send } = chat();
   const refused = jobs(
@@ -441,11 +446,11 @@ void test("ReminderLifecycle AlertBeforeDrop: агент упал после п�
     log: quiet,
     memory: life(),
   });
-  assert.equal(first.swept, 0, "уборка унесла долг Alert");
+  assert.equal(first.swept, 0, "уборка унесла строку до повтора");
   assert.deepEqual(refused.calls, [
     ["scripts/reminders/fire.ts", "lost", "abandoned"],
   ]);
-  // Telegram отказал: долг цел, строка цела, следующий тик зовёт Alert снова.
+  // Telegram отказал: исход ещё не записан, строка цела, следующий тик повторяет снова.
   const retried = jobs(realChild(fireDeps(send)));
   const second = await runReminderTick({
     nowMs: dayLater + MINUTE,
@@ -454,7 +459,7 @@ void test("ReminderLifecycle AlertBeforeDrop: агент упал после п�
   });
   assert.equal(second.swept, 0);
   assert.equal(texts.length, 1);
-  // Факт «Alert отправлен» записан: строку уже можно убрать.
+  // Факт доставки записан: строку уже можно убрать.
   const third = await runReminderTick({
     nowMs: dayLater + 2 * MINUTE,
     runJob: jobs().runJob,
@@ -463,7 +468,7 @@ void test("ReminderLifecycle AlertBeforeDrop: агент упал после п�
   assert.equal(third.swept, 1);
 });
 
-void test("ReminderLifecycle AlertBeforeDrop (T2304): Routine с близким следующим запуском пропускает повтор и отдаёт ход следующему сроку", async () => {
+void test("ReminderLifecycle RetryBeforeDrop (T2304): Routine с близким следующим запуском пропускает повтор и отдаёт ход следующему сроку", async () => {
   // Ежечасная строка, когда следующий срок уже подошёл (0 < 30 мин): повтор пропускается,
   // следующий тик берёт новый плановый запуск.
   const now = Date.UTC(2026, 9, 19, 3);
@@ -499,7 +504,7 @@ void test("ReminderLifecycle AlertBeforeDrop (T2304): Routine с близким 
   assert.equal(taken.claimed, 1, "следующий плановый запуск забрал строку");
 });
 
-void test("ReminderLifecycle AlertBeforeDrop (T2304): Routine с далёким следующим запуском повторяется один раз после перезапуска", async () => {
+void test("ReminderLifecycle RetryBeforeDrop (T2304): Routine с далёким следующим запуском повторяется один раз после перезапуска", async () => {
   // Ежедневная строка (до следующего срока 23.5ч >= 12ч): повторяется после перезапуска.
   const dailyNow = Date.UTC(2026, 9, 19, 9);
   await add({
@@ -572,20 +577,20 @@ void test("ReminderLifecycle OneAttemptPerCapture: ответ Telegram поте�
   );
   assert.equal((await list())[0]?.delivered, true);
 
-  // Alert идёт тем же путём; факт записан один раз, тик его больше не зовёт.
-  await once(now, "alert");
+  // Повтор идёт тем же путём; факт записан один раз, тик его больше не зовёт.
+  await once(now, "retry-wire");
   await takenThenCrash(now);
   await closeAbandoned(now + RUN_STALE_MS + MINUTE);
-  const alertWire = lostFirstAnswer();
+  const retryWire = lostFirstAnswer();
   assert.equal(
     await runReminderFire(
-      "alert",
-      { ...fireDeps(chat().send), send: alertWire.send },
+      "retry-wire",
+      { ...fireDeps(chat().send), send: retryWire.send },
       "abandoned",
     ),
     0,
   );
-  assert.equal(alertWire.accepted(), 2);
+  assert.equal(retryWire.accepted(), 2);
   const next = jobs();
   await runReminderTick({
     nowMs: now + RUN_STALE_MS + 2 * MINUTE,
@@ -595,7 +600,7 @@ void test("ReminderLifecycle OneAttemptPerCapture: ответ Telegram поте�
   assert.deepEqual(next.calls, []);
 });
 
-void test("ReminderLifecycle DeliveredOrReason: строку без исхода уборка не трогает — после суток простоя она сначала получает причину и Alert", async () => {
+void test("ReminderLifecycle DeliveredOrReason: строку без исхода уборка не трогает — после суток простоя она сначала получает причину и повтор", async () => {
   const now = Date.now();
   await once(now);
   await takenThenCrash(now);
@@ -640,7 +645,7 @@ void test("ReminderLifecycle FactOfThisFiring: исход брошенного �
   const hour = now + 60 * MINUTE;
 
   // Срок следующего срабатывания пришёл, прошлое без исхода: строку не берут, а закрывают, и
-  // Alert о нём уходит до нового срока (AlertBeforeDrop).
+  // повтор о нём проходит до нового срока (RetryBeforeDrop).
   const closing = jobs(realChild(fireDeps(chat().send)));
   const closingTick = await runReminderTick({
     nowMs: hour,
@@ -681,13 +686,13 @@ void test("ReminderLifecycle OncePerDue: один срок берут один �
   assert.equal((await fireDue(now + 60 * MINUTE, 5)).length, 1);
 });
 
-void test("ReminderLifecycle: расписание-команда без исхода закрывается по своему сроку, владельцу уходит Alert, команда не выполняется заново", async () => {
+void test("ReminderLifecycle NoSystemAlert (D4491): расписание-команда без исхода молча повторяется без системного Alert и текста команды владельцу", async () => {
   const now = Date.now();
   const file = commandFile();
   await add(
     {
       id: "c-lost",
-      text: "touch should-not-run",
+      text: "printf retried-quietly",
       schedule: { kind: "at", atMs: now - MINUTE },
     },
     { file },
@@ -719,16 +724,26 @@ void test("ReminderLifecycle: расписание-команда без исх�
   process.env.TELEGRAM_ALLOWED_USER_IDS = "555";
   try {
     assert.equal(
-      await runCommandFire("c-lost", { firedAt: now, abandoned: true, send }),
+      await runCommandFire("c-lost", {
+        firedAt: now,
+        abandoned: true,
+        send,
+        log: quiet,
+      }),
       0,
     );
   } finally {
     delete process.env.TELEGRAM_BOT_TOKEN;
     delete process.env.TELEGRAM_ALLOWED_USER_IDS;
   }
-  assert.equal(texts.length, 1);
-  assert.match(texts[0], /^Задача «touch should-not-run» осталась без исхода/u);
-  // Факт Alert записан дросселем команд: ни следующий проход, ни перезапуск Alert не повторяют.
+  assert.deepEqual(
+    texts,
+    [],
+    "системный Alert «Задача … осталась без исхода» владельцу не уходит",
+  );
+  const [after] = await list(file);
+  assert.deepEqual([after?.delivered, after?.error], [true, null]);
+  // После успешного повтора следующий проход и перезапуск повтор не запускают.
   const next = jobs();
   await runReminderTick({
     command: true,
@@ -738,6 +753,72 @@ void test("ReminderLifecycle: расписание-команда без исх�
     memory: life(),
   });
   assert.deepEqual(next.calls, []);
+});
+
+void test("ReminderLifecycle NoSystemAlert (D4491): брошенная команда-крон с близким запуском пропускается, а 3 падения повтора не шлют Alert", async () => {
+  const start = Date.UTC(2026, 11, 8, 8, 20);
+  const file = commandFile();
+  // 1) Ежечасная команда, до следующего срока 20 мин < 30 мин -> пропускается молча.
+  await add(
+    {
+      id: "c-hourly",
+      text: "exit 9",
+      schedule: { kind: "cron", expr: "20 * * * *", tz: "UTC" },
+      nextRunAtMs: start,
+    },
+    { file },
+  );
+  await fireDue(start, 5, file);
+  await closeAbandoned(start + 40 * MINUTE, file);
+  const { texts, send } = chat();
+  process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+  process.env.TELEGRAM_ALLOWED_USER_IDS = "555";
+  try {
+    assert.equal(
+      await runCommandFire("c-hourly", {
+        firedAt: start,
+        abandoned: true,
+        send,
+        now: () => start + 40 * MINUTE,
+        log: quiet,
+      }),
+      0,
+    );
+    const [hourly] = await list(file);
+    assert.deepEqual([hourly?.delivered, hourly?.error], [false, null]);
+    assert.ok(hourly?.quietNote);
+
+    // 2) Разовая падающая команда: 3 попытки повтора логируются, в чат ничего, затем закрывается с error.
+    await add(
+      {
+        id: "c-fail",
+        text: "echo secret_cmd_text; exit 7",
+        schedule: { kind: "at", atMs: start },
+      },
+      { file },
+    );
+    await fireDue(start, 5, file);
+    await closeAbandoned(start + 5 * MINUTE, file);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      assert.equal(
+        await runCommandFire("c-fail", {
+          firedAt: start,
+          abandoned: true,
+          send,
+          now: () => start + (5 + attempt) * MINUTE,
+          log: quiet,
+        }),
+        1,
+      );
+    }
+    assert.deepEqual(texts, [], "ни один провал повтора команды не шлёт Alert");
+    const failed = (await list(file)).find((r) => r.id === "c-fail");
+    assert.equal(failed?.delivered, false);
+    assert.match(String(failed?.error), /failed after 3 retries/u);
+  } finally {
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    delete process.env.TELEGRAM_ALLOWED_USER_IDS;
+  }
 });
 
 void test("reminderPhase: одна фаза последнего срабатывания для тика, доктора и инструментов", () => {

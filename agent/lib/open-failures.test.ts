@@ -332,12 +332,20 @@ test("снятое расписание не попадает в открыты�
   assert.equal(openFailuresMarkdown(failures), "");
 });
 
-test("брошенное срабатывание, закрытое тиком, — открытый провал; опоздавший факт его снимает", () => {
+test("брошенное срабатывание не открывает 40-open-failures до 3 неудач повтора; после 3 неудач появляется 1 строка", () => {
   const abandoned = reminder({ delivered: null, error: REMINDER_ABANDONED });
+  // До исчерпания 3 попыток тихого повтора строка в 40-open-failures не попадает.
+  assert.deepEqual(openReminderFailures([abandoned], NOW), []);
+  // После 3 неудач повтора (delivered=false, error) — одна строка в 40-open-failures.
+  const exhausted = reminder({
+    delivered: false,
+    error: "abandoned: failed after 3 retries (HTTP 503)",
+  });
   assert.deepEqual(
-    openReminderFailures([abandoned], NOW).map((failure) => failure.reason),
-    [REMINDER_ABANDONED],
+    openReminderFailures([exhausted], NOW).map((failure) => failure.reason),
+    ["abandoned: failed after 3 retries (HTTP 503)"],
   );
+  // Успешный повтор или опоздавший факт доставки снимают провал.
   assert.deepEqual(
     openReminderFailures([{ ...abandoned, delivered: true }], NOW),
     [],
