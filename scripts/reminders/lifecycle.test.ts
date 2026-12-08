@@ -69,9 +69,9 @@ const quiet = () => {};
 /** Память тика одного процесса агента: новая — перезапуск. */
 const life = () => ({ firing: new Set<string>(), alerting: new Set<string>() });
 
-/** Ребёнок, которого тик запускает по-настоящему: и срабатывание, и Alert. */
+/** Ребёнок, которого тик запускает по-настоящему: и срабатывание, и повтор брошенной строки. */
 const realChild =
-  (deps: ReturnType<typeof fireDeps>) =>
+  (deps: ReturnType<typeof fireDeps> & { readonly now?: () => number }) =>
   async ([, id, mode]: string[]): Promise<RunScheduledJobResult> => ({
     ...done,
     code: await runReminderFire(id, deps, mode),
@@ -154,7 +154,7 @@ void test("ReminderLifecycle BoundedOutcome: строка, взятая пере
   ]);
 });
 
-void test("ReminderLifecycle OneAttemptPerCapture: текст ушёл, ребёнок умер до записи факта — после перезапуска текст второй раз не уходит, уходит Alert", async () => {
+void test("ReminderLifecycle OneAttemptPerCapture (T2304): ребёнок умер до записи факта — после перезапуска повтор идёт молча без системного «могло не дойти»", async () => {
   const now = Date.now();
   await once(now);
   const { texts, send } = chat();
@@ -177,7 +177,7 @@ void test("ReminderLifecycle OneAttemptPerCapture: текст ушёл, ребё
   assert.deepEqual(texts, [TEXT]);
   assert.equal((await list())[0]?.delivered, null);
 
-  // Перезапуск после срока жизни: тик закрывает строку, ребёнок шлёт Alert.
+  // Перезапуск после срока жизни: тик закрывает строку, ребёнок повторяет ход без системного Alert.
   await runReminderTick({
     nowMs: now + RUN_STALE_MS + MINUTE,
     runJob: jobs(async ([, id, mode]) => ({
@@ -187,16 +187,15 @@ void test("ReminderLifecycle OneAttemptPerCapture: текст ушёл, ребё
     log: quiet,
   });
   assert.equal(texts.length, 2);
-  assert.equal(
-    texts.filter((text) => text === TEXT).length,
-    1,
-    "текст напоминания ушёл второй раз",
+  assert.deepEqual(texts, [TEXT, TEXT]);
+  assert.ok(
+    texts.every((text) => !/могло не дойти/u.test(text)),
+    "системный текст владельцу не уходит",
   );
-  assert.match(texts[1], /^Напоминание «позвонить маме» на .+ могло не дойти/u);
-  // Ребёнок с Alert в таблицу не пишет: причину записал тик.
+  // Повтор записал успешный факт и снял REMINDER_ABANDONED.
   assert.deepEqual(
     [(await list())[0]?.delivered, (await list())[0]?.error],
-    [null, REMINDER_ABANDONED],
+    [true, null],
   );
 });
 
@@ -275,7 +274,8 @@ void test("ReminderLifecycle AbandonedAlerted: агент упал между з
     ["scripts/reminders/fire.ts", "lost", "abandoned"],
   ]);
   assert.equal(texts.length, 1);
-  assert.match(texts[0], /могло не дойти/u);
+  assert.equal(texts[0], TEXT);
+  assert.doesNotMatch(texts[0], /могло не дойти/u);
 
   const after = jobs();
   await runReminderTick({
@@ -463,54 +463,67 @@ void test("ReminderLifecycle AlertBeforeDrop: агент упал после п�
   assert.equal(third.swept, 1);
 });
 
-void test("ReminderLifecycle AlertBeforeDrop: Routine не берётся на новый срок, пока Alert о брошенном прошлом не ушёл", async () => {
+void test("ReminderLifecycle AlertBeforeDrop (T2304): Routine с близким следующим запуском пропускает повтор и отдаёт ход следующему сроку", async () => {
+  // Ежечасная строка, когда следующий срок уже подошёл (0 < 30 мин): повтор пропускается,
+  // следующий тик берёт новый плановый запуск.
   const now = Date.UTC(2026, 9, 19, 3);
   await add({
-    id: "daily",
+    id: "hourly",
     text: TEXT,
     schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC" },
     nextRunAtMs: now,
   });
   await takenThenCrash(now);
-  // Причина записана, агент упал до ребёнка с Alert; поднялся, когда пришёл новый срок.
   assert.equal((await closeAbandoned(now + RUN_STALE_MS + MINUTE)).length, 1);
   const hour = now + 60 * MINUTE;
-  const { texts, send } = chat();
-  const refused = jobs(
-    realChild({
-      ...fireDeps(send),
-      send: () =>
-        Promise.resolve({ ok: false, fellBack: false, error: "502: Bad" }),
-    }),
+  const { texts: hourlyTexts, send: hourlySend } = chat();
+  const skipTick = jobs(
+    realChild({ ...fireDeps(hourlySend), now: () => hour }),
   );
   const held = await runReminderTick({
     nowMs: hour,
-    runJob: refused.runJob,
+    runJob: skipTick.runJob,
     log: quiet,
     memory: life(),
   });
-  assert.equal(held.claimed, 0, "новый срок стёр долг Alert о прошлом");
-  assert.deepEqual(refused.calls, [
-    ["scripts/reminders/fire.ts", "daily", "abandoned"],
+  assert.equal(held.claimed, 0);
+  assert.deepEqual(skipTick.calls, [
+    ["scripts/reminders/fire.ts", "hourly", "abandoned"],
   ]);
-  assert.equal((await list())[0]?.firedAt, now);
-
-  // Alert ушёл в следующем проходе; новый срок берётся проходом после.
-  const alerted = jobs(realChild(fireDeps(send)));
-  const sent = await runReminderTick({
-    nowMs: hour + MINUTE,
-    runJob: alerted.runJob,
-    log: quiet,
-  });
-  assert.equal(sent.claimed, 0);
-  assert.equal(texts.length, 1);
-  assert.match(texts[0], /могло не дойти/u);
+  assert.deepEqual(hourlyTexts, [], "близкий запуск не шлёт ничего");
   const taken = await runReminderTick({
-    nowMs: hour + 2 * MINUTE,
+    nowMs: hour + MINUTE,
     runJob: jobs().runJob,
     log: quiet,
   });
-  assert.equal(taken.claimed, 1);
+  assert.equal(taken.claimed, 1, "следующий плановый запуск забрал строку");
+});
+
+void test("ReminderLifecycle AlertBeforeDrop (T2304): Routine с далёким следующим запуском повторяется один раз после перезапуска", async () => {
+  // Ежедневная строка (до следующего срока 23.5ч >= 12ч): повторяется после перезапуска.
+  const dailyNow = Date.UTC(2026, 9, 19, 9);
+  await add({
+    id: "daily",
+    text: TEXT,
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+    nextRunAtMs: dailyNow,
+  });
+  await takenThenCrash(dailyNow);
+  const afterRestart = dailyNow + RUN_STALE_MS + MINUTE;
+  assert.equal((await closeAbandoned(afterRestart)).length, 1);
+  const { texts: dailyTexts, send: dailySend } = chat();
+  const retried = jobs(
+    realChild({ ...fireDeps(dailySend), now: () => afterRestart }),
+  );
+  await runReminderTick({
+    nowMs: afterRestart,
+    runJob: retried.runJob,
+    log: quiet,
+    memory: life(),
+  });
+  assert.deepEqual(dailyTexts, [TEXT]);
+  const dailyRow = (await list()).find((row) => row.id === "daily");
+  assert.deepEqual([dailyRow?.delivered, dailyRow?.error], [true, null]);
 });
 
 /** Telegram принимает каждое сообщение, а ответ на первое теряется. */

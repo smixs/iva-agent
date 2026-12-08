@@ -17,7 +17,8 @@
 // аренда, счётчики провалов) переводится построчно: срок и текст сохраняются, режим и все
 // политики повторов отброшены владельцем 12.09.
 import { dirname, join } from "node:path";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { Cron } from "croner";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { dataDir } from "./data-dir.ts";
@@ -136,24 +137,192 @@ export function reminderContent(row: { id: string }): ReminderContent {
   return Object.hasOwn(contents, row.id) ? "text" : "task";
 }
 
+/** Максимум повторных попыток для брошенного срабатывания напоминания до записи провала. */
+export const ABANDONED_RETRY_LIMIT = 3;
+
+export const reminderRetryFile = (directory = dataDir()): string =>
+  join(directory, "reminder-abandoned-retries.json");
+
+type AbandonedRetryEntry = {
+  readonly firedAt: number;
+  readonly attempts: number;
+};
+
+function loadAbandonedRetries(
+  directory: string,
+  log: (reason: string) => void = console.warn,
+): Record<string, AbandonedRetryEntry> | null {
+  const file = reminderRetryFile(directory);
+  try {
+    const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (!isRecord(raw)) throw new Error("unsupported reminder retry format");
+    const entries: Record<string, AbandonedRetryEntry> = {};
+    for (const [id, value] of Object.entries(raw)) {
+      if (
+        isRecord(value) &&
+        isSafeInteger(value.firedAt) &&
+        value.firedAt >= 0 &&
+        isSafeInteger(value.attempts) &&
+        value.attempts >= 0
+      ) {
+        entries[id] = { firedAt: value.firedAt, attempts: value.attempts };
+      }
+    }
+    return entries;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    log(
+      `reminders: ${file} unreadable; resetting retry state: ${String(error)}`,
+    );
+    return null;
+  }
+}
+
+async function writeAbandonedRetries(
+  directory: string,
+  entries: Record<string, AbandonedRetryEntry>,
+): Promise<void> {
+  const file = reminderRetryFile(directory);
+  if (Object.keys(entries).length === 0) {
+    rmSync(file, { force: true });
+    return;
+  }
+  await saveJsonAtomic(file, entries, { mode: 0o600 });
+}
+
+/**
+ * Учитывает попытку повтора брошенного срабатывания до запуска хода: даже если процесс
+ * убьют посреди хода, попытка уже посчитана и после ABANDONED_RETRY_LIMIT повторов цикл
+ * остановится. Смена firedAt (новый срок повторяющейся строки) сбрасывает счётчик.
+ */
+export async function claimAbandonedRetry(
+  id: string,
+  firedAt: number,
+  file = reminderFile(),
+): Promise<{ readonly attempt: number; readonly exhausted: boolean }> {
+  const directory = dirname(file);
+  const retryFile = reminderRetryFile(directory);
+  return mutate(retryFile, async () => {
+    const entries = loadAbandonedRetries(directory) ?? {};
+    const existing = entries[id];
+    const previous =
+      existing !== undefined && existing.firedAt === firedAt
+        ? existing.attempts
+        : 0;
+    if (previous >= ABANDONED_RETRY_LIMIT) {
+      return { attempt: previous, exhausted: true };
+    }
+    const attempt = previous + 1;
+    entries[id] = { firedAt, attempts: attempt };
+    await writeAbandonedRetries(directory, entries);
+    return { attempt, exhausted: false };
+  });
+}
+
+/** Снимает счётчик повторов строки; если файла нет или записи нет, диск не трогается. */
+export async function clearAbandonedRetry(
+  id: string,
+  file = reminderFile(),
+): Promise<void> {
+  const directory = dirname(file);
+  const retryFile = reminderRetryFile(directory);
+  await mutate(retryFile, async () => {
+    const entries = loadAbandonedRetries(directory);
+    if (entries === null || !Object.hasOwn(entries, id)) return;
+    delete entries[id];
+    await writeAbandonedRetries(directory, entries);
+  });
+}
+
+/**
+ * Интервал текущего цикла повторяющейся строки (от предыдущего планового срока до nextRunAtMs).
+ * Нужен, чтобы не повторять брошенное срабатывание, если следующий запуск уже ближе половины
+ * интервала.
+ */
+export function cronIntervalMs(row: Reminder): number | null {
+  if (row.schedule.kind !== "cron") return null;
+  try {
+    const cron = new Cron(row.schedule.expr, {
+      timezone: row.schedule.tz,
+      paused: true,
+    });
+    const at = new Date(row.nextRunAtMs);
+    if (cron.match(at)) {
+      const prev = cron.previousRuns(1, new Date(row.nextRunAtMs - 1))[0];
+      if (prev !== undefined) {
+        const span = row.nextRunAtMs - prev.getTime();
+        if (span > 0) return span;
+      }
+    }
+    const next1 = cron.nextRun(at);
+    const next2 = next1 === null ? null : cron.nextRun(next1);
+    if (next1 !== null && next2 !== null) {
+      const span = next2.getTime() - next1.getTime();
+      if (span > 0) return span;
+    }
+  } catch {
+    // Fallback below if cron expression cannot be parsed.
+  }
+  if (row.firedAt !== null && row.nextRunAtMs > row.firedAt) {
+    return row.nextRunAtMs - row.firedAt;
+  }
+  return null;
+}
+
+/**
+ * Повторяющаяся строка, у которой следующий плановый запуск ближе, чем через половину её
+ * интервала, не повторяется: её сделает следующий запуск.
+ */
+export function shouldSkipAbandonedRetry(
+  row: Reminder,
+  nowMs: number,
+): boolean {
+  if (row.schedule.kind !== "cron") return false;
+  const remainingMs = row.nextRunAtMs - nowMs;
+  if (remainingMs <= 0) return true;
+  const intervalMs = cronIntervalMs(row);
+  if (intervalMs === null) return false;
+  return remainingMs < intervalMs / 2;
+}
+
 /** The content map shares the table lock; remove the row before removing its hints. */
 async function sweepReminderData(
   file: string,
   rows: Reminder[],
 ): Promise<void> {
   if (file !== reminderFile()) return;
-  const entries = loadReminderContents(dirname(file));
-  if (entries === null) return;
+  const directory = dirname(file);
   const ids = new Set(rows.map((row) => row.id));
-  const kept = Object.fromEntries(
-    Object.entries(entries).filter(
-      ([id, value]) => value !== "text" || ids.has(id),
-    ),
-  );
-  if (Object.keys(kept).length !== Object.keys(entries).length)
-    await saveJsonAtomic(reminderContentFile(dirname(file)), kept, {
-      mode: 0o600,
-    });
+  const entries = loadReminderContents(directory);
+  if (entries !== null) {
+    const kept = Object.fromEntries(
+      Object.entries(entries).filter(
+        ([id, value]) => value !== "text" || ids.has(id),
+      ),
+    );
+    if (Object.keys(kept).length !== Object.keys(entries).length)
+      await saveJsonAtomic(reminderContentFile(directory), kept, {
+        mode: 0o600,
+      });
+  }
+  const retries = loadAbandonedRetries(directory);
+  if (retries !== null && Object.keys(retries).length > 0) {
+    const keptRetries = Object.fromEntries(
+      Object.entries(retries).filter(([id]) => ids.has(id)),
+    );
+    if (Object.keys(keptRetries).length !== Object.keys(retries).length) {
+      await mutate(reminderRetryFile(directory), async () => {
+        const current = loadAbandonedRetries(directory);
+        if (current === null) return;
+        const next = Object.fromEntries(
+          Object.entries(current).filter(([id]) => ids.has(id)),
+        );
+        if (Object.keys(next).length !== Object.keys(current).length) {
+          await writeAbandonedRetries(directory, next);
+        }
+      });
+    }
+  }
 }
 
 export interface Reminder {
@@ -890,6 +1059,8 @@ export async function recordDelivery(
     (row) => {
       row.delivered = outcome.delivered;
       if (outcome.error !== null) row.error = outcome.error;
+      else if (row.error === REMINDER_ABANDONED && outcome.delivered !== null)
+        row.error = null;
       if (outcome.quietNote !== undefined) row.quietNote = outcome.quietNote;
     },
   );

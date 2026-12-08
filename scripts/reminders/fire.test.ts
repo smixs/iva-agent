@@ -12,8 +12,18 @@ const root = mkdtempSync(join(tmpdir(), "iva-reminder-fire-"));
 process.env.ASSISTANT_DATA_DIR = join(root, "data");
 mkdirSync(process.env.ASSISTANT_DATA_DIR, { recursive: true });
 
-const { add, fireDue, list, reminderPhase } =
-  await import("#lib/reminder-store.ts");
+const {
+  REMINDER_ABANDONED,
+  add,
+  claimAbandonedRetry,
+  closeAbandoned,
+  fireDue,
+  list,
+  owesAlert,
+  reminderPhase,
+} = await import("#lib/reminder-store.ts");
+const { openFailuresMarkdown, openReminderFailures } =
+  await import("#lib/open-failures.ts");
 const { describeReminder } = await import("#lib/reminder-tool.ts");
 const { runReminderFire } = await import("./fire.ts");
 const { runReminderTurn } = await import("../lib/reminder-turn.ts");
@@ -957,3 +967,331 @@ for (const id of ["r1", "signal-r339"])
       assert.equal(row?.delivered, true);
       assert.equal(row?.error, "agent turn failed: upstream failure");
     });
+
+void test("T2304: alertAbandoned не шлёт системный текст и кусок инструкции, а молча доделывает фоновую проверку", async () => {
+  const secretInstruction =
+    "INTERNAL_PROMISE_TRAP_INSTRUCTION: загрузи скилл и проверь чаты за последний час";
+  await add({
+    id: "promise-trap",
+    text: secretInstruction,
+    schedule: { kind: "at", atMs: NOW },
+  });
+  await fireDue(NOW, 10);
+  await closeAbandoned(NOW + 31 * 60_000);
+
+  const { calls, send } = makeSend();
+  const { prompts, runTurn } = turn(
+    "completed",
+    "<!-- iva:none -->\nНовых обещаний нет.",
+  );
+  const exit = await runReminderFire(
+    "promise-trap",
+    deps({ send, runTurn, now: () => NOW + 31 * 60_000 }),
+    "abandoned",
+  );
+  assert.equal(exit, 0);
+  assert.equal(prompts.length, 1, "ход агента запущен заново");
+  assert.equal(
+    calls.length,
+    0,
+    "фоновая проверка с iva:none ничего не шлёт в чат",
+  );
+  const [row] = await list();
+  assert.equal(row?.delivered, false);
+  assert.equal(row?.error, null, "причина REMINDER_ABANDONED снята");
+  assert.equal(row?.quietNote, "Новых обещаний нет.");
+  assert.equal(reminderPhase(row, NOW + 31 * 60_000), "quiet");
+  assert.equal(owesAlert(row), false);
+  assert.deepEqual(openReminderFailures([row], NOW + 31 * 60_000), []);
+});
+
+void test("T2304: оборванное личное напоминание (ход и дословный text) доходит с опозданием без системного сообщения", async () => {
+  await add({
+    id: "personal-task",
+    text: "напомни позвонить врачу",
+    schedule: { kind: "at", atMs: NOW },
+  });
+  await add({
+    id: "personal-text",
+    text: "Выпить витамины",
+    content: "text",
+    schedule: { kind: "at", atMs: NOW },
+  });
+  await fireDue(NOW, 10);
+  await closeAbandoned(NOW + 31 * 60_000);
+
+  const { calls, send } = makeSend();
+  const { runTurn } = turn("completed", "Напоминаю: позвони врачу!");
+  assert.equal(
+    await runReminderFire(
+      "personal-task",
+      deps({ send, runTurn, now: () => NOW + 31 * 60_000 }),
+      "abandoned",
+    ),
+    0,
+  );
+  assert.equal(
+    await runReminderFire(
+      "personal-text",
+      deps({
+        send,
+        runTurn: () => {
+          throw new Error("verbatim reminder must not start a turn");
+        },
+        now: () => NOW + 31 * 60_000,
+      }),
+      "abandoned",
+    ),
+    0,
+  );
+
+  assert.deepEqual(
+    calls.map((c) => c.text),
+    ["Напоминаю: позвони врачу!", "Выпить витамины"],
+  );
+  for (const call of calls) {
+    assert.doesNotMatch(call.text, /могло не дойти|may not have reached you/iu);
+  }
+  const rows = await list();
+  for (const row of rows) {
+    assert.equal(row.delivered, true);
+    assert.equal(row.error, null);
+  }
+});
+
+void test("T2304: повторяющаяся строка повторяется при >= половине интервала и пропускается при < половины", async () => {
+  const start = Date.UTC(2026, 11, 8, 8, 20);
+  // 1) Ежедневная строка (интервал 24ч, половина 12ч): через 31 мин остаётся 23ч 29м -> повторяется.
+  await add({
+    id: "daily-check",
+    text: "INTERNAL_DAILY_CHECK: проверь отчёт",
+    schedule: { kind: "cron", expr: "20 8 * * *", tz: "UTC" },
+    nextRunAtMs: start,
+  });
+  // 2) Ежечасная строка (интервал 60м, половина 30м): через 31 мин остаётся 29м < 30м -> пропускается.
+  await add({
+    id: "hourly-check",
+    text: "INTERNAL_HOURLY_CHECK: проверь чаты",
+    schedule: { kind: "cron", expr: "20 * * * *", tz: "UTC" },
+    nextRunAtMs: start,
+  });
+  await fireDue(start, 10);
+  const afterRestart = start + 31 * 60_000;
+  await closeAbandoned(afterRestart);
+
+  const { calls, send } = makeSend();
+  const { prompts: dailyPrompts, runTurn: dailyTurn } = turn(
+    "completed",
+    "<!-- iva:none -->\nВсё чисто",
+  );
+  assert.equal(
+    await runReminderFire(
+      "daily-check",
+      deps({ send, runTurn: dailyTurn, now: () => afterRestart }),
+      "abandoned",
+    ),
+    0,
+  );
+  assert.equal(dailyPrompts.length, 1, "ежедневная строка повторилась");
+
+  let hourlyTurns = 0;
+  assert.equal(
+    await runReminderFire(
+      "hourly-check",
+      deps({
+        send,
+        runTurn: () => {
+          hourlyTurns += 1;
+          return Promise.resolve({
+            status: "completed" as const,
+            message: "не должно запускаться",
+            feedback: () => Promise.resolve(undefined),
+          });
+        },
+        now: () => afterRestart,
+      }),
+      "abandoned",
+    ),
+    0,
+  );
+  assert.equal(hourlyTurns, 0, "ежечасная с остатком 29м не повторяется");
+  assert.equal(calls.length, 0, "в чат ничего не отправлено");
+
+  const rows = await list();
+  const hourly = rows.find((r) => r.id === "hourly-check");
+  assert.ok(hourly);
+  assert.equal(hourly.status, "pending");
+  assert.equal(hourly.error, null);
+  assert.equal(owesAlert(hourly), false);
+  assert.deepEqual(openReminderFailures(rows, afterRestart), []);
+
+  // В 09:20 следующий плановый запуск спокойно забирает пропущенную ежечасную строку.
+  const nextSlot = Date.UTC(2026, 11, 8, 9, 20);
+  const due = await fireDue(nextSlot, 10);
+  assert.deepEqual(
+    due.map((r) => r.id),
+    ["hourly-check"],
+  );
+});
+
+void test("T2304: 3 неудачи повтора логируются без сообщений в чат и дают 1 строку в 40-open-failures", async () => {
+  const secretInstruction =
+    "SECRET_INTERNAL_INSTRUCTIONS: не должно утечь владельцу никогда";
+  await add({
+    id: "flaky",
+    text: secretInstruction,
+    schedule: { kind: "at", atMs: NOW },
+  });
+  await fireDue(NOW, 10);
+  const at = NOW + 31 * 60_000;
+  await closeAbandoned(at);
+
+  const { calls, send } = makeSend();
+  const logs: string[] = [];
+  const log = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+
+  // Попытка 1: ход бросил исключение -> запись в журнал, в чат ничего, строка остаётся abandoned.
+  assert.equal(
+    await runReminderFire(
+      "flaky",
+      deps({
+        send,
+        runTurn: () => Promise.reject(new Error("HTTP 503")),
+        now: () => at,
+        log,
+      }),
+      "abandoned",
+    ),
+    1,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal((await list())[0]?.delivered, null);
+  assert.equal((await list())[0]?.error, REMINDER_ABANDONED);
+  assert.ok(
+    logs.some((line) => /abandoned retry 1\/3 failed: .*HTTP 503/u.test(line)),
+  );
+
+  // Попытка 2: ход вернул failed -> запись в журнал, в чат ничего, строка остаётся abandoned.
+  assert.equal(
+    await runReminderFire(
+      "flaky",
+      deps({
+        send,
+        runTurn: turn("failed", "provider timeout").runTurn,
+        now: () => at + 60_000,
+        log,
+      }),
+      "abandoned",
+    ),
+    1,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal((await list())[0]?.delivered, null);
+  assert.equal((await list())[0]?.error, REMINDER_ABANDONED);
+  assert.ok(
+    logs.some((line) =>
+      /abandoned retry 2\/3 failed: .*provider timeout/u.test(line),
+    ),
+  );
+
+  // Попытка 3: снова провал -> в чат ничего, одна строка в 40-open-failures, повторы прекращаются.
+  assert.equal(
+    await runReminderFire(
+      "flaky",
+      deps({
+        send,
+        runTurn: () => Promise.reject(new Error("stream reset")),
+        now: () => at + 120_000,
+        log,
+      }),
+      "abandoned",
+    ),
+    1,
+  );
+  assert.equal(calls.length, 0, "ни одна попытка не прислала ничего в чат");
+  const [failedRow] = await list();
+  assert.ok(failedRow);
+  assert.equal(failedRow.delivered, false);
+  assert.match(String(failedRow.error), /failed after 3 retries/u);
+  assert.doesNotMatch(String(failedRow.error), /SECRET_INTERNAL_INSTRUCTIONS/u);
+  assert.equal(owesAlert(failedRow), false);
+
+  const failures = openReminderFailures([failedRow], at + 120_000);
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0]?.name, "reminder-flaky");
+  const md = openFailuresMarkdown(failures);
+  assert.equal(
+    md.split("\n").filter((line) => line.startsWith("- ")).length,
+    1,
+    "ровно одна строка в 40-open-failures",
+  );
+  assert.doesNotMatch(md, /SECRET_INTERNAL_INSTRUCTIONS/u);
+
+  // 4-й вызов не запускает ход и ничего не шлёт.
+  let fourthTurns = 0;
+  assert.equal(
+    await runReminderFire(
+      "flaky",
+      deps({
+        send,
+        runTurn: () => {
+          fourthTurns += 1;
+          return Promise.resolve({
+            status: "completed" as const,
+            message: "x",
+            feedback: () => Promise.resolve(undefined),
+          });
+        },
+        now: () => at + 180_000,
+        log,
+      }),
+      "abandoned",
+    ),
+    0,
+  );
+  assert.equal(fourthTurns, 0);
+  assert.equal(calls.length, 0);
+});
+
+void test("T2304: 3 жёстких обрыва процесса повтора закрывают строку в 40-open-failures без 4-го хода", async () => {
+  await add({
+    id: "sigkilled",
+    text: "INTERNAL_TASK_PROMPT",
+    schedule: { kind: "at", atMs: NOW },
+  });
+  await fireDue(NOW, 10);
+  const at = NOW + 31 * 60_000;
+  await closeAbandoned(at);
+  // Имитируем 3 процесса повтора, убитых SIGKILL после claimAbandonedRetry.
+  await claimAbandonedRetry("sigkilled", NOW);
+  await claimAbandonedRetry("sigkilled", NOW);
+  await claimAbandonedRetry("sigkilled", NOW);
+
+  const { calls, send } = makeSend();
+  let turns = 0;
+  assert.equal(
+    await runReminderFire(
+      "sigkilled",
+      deps({
+        send,
+        runTurn: () => {
+          turns += 1;
+          return Promise.resolve({
+            status: "completed" as const,
+            message: "x",
+            feedback: () => Promise.resolve(undefined),
+          });
+        },
+        now: () => at + 60_000,
+      }),
+      "abandoned",
+    ),
+    1,
+  );
+  assert.equal(turns, 0, "4-й ход не запускается");
+  assert.equal(calls.length, 0, "в чат ничего не ушло");
+  const [row] = await list();
+  assert.equal(row?.delivered, false);
+  assert.match(String(row?.error), /failed after 3 retries/u);
+  assert.equal(openReminderFailures(row ? [row] : [], at + 60_000).length, 1);
+});
