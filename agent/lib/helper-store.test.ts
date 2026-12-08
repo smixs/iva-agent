@@ -220,6 +220,32 @@ test("delivered close frees its row and directory, foreign chat cannot close it"
   assert.equal((await s.readHelpers()).rows.length, 20);
 });
 
+test("closeHelpersForChat stops pending and running helpers of this chat only", async (t) => {
+  await data(t);
+  const pending = await added(1000);
+  const runningRow = await added(1001);
+  const claimed = await s.claimHelper(
+    runningRow.id,
+    { ownerStartedAt: 1 },
+    1100,
+  );
+  assert.ok(claimed?.run);
+  const foreign = await s.addHelper({ task: "foreign", may: "", chat: other }, 1002);
+  assert.ok(foreign.ok);
+
+  const closed = await s.closeHelpersForChat(chat, 2000);
+  assert.equal(closed, 2);
+  const afterPending = await s.getHelper(pending.id);
+  const afterRunning = await s.getHelper(runningRow.id);
+  const afterForeign = await s.getHelper(foreign.row.id);
+  assert.equal(afterPending?.outcome, "stopped");
+  assert.equal(afterPending?.status, "closed");
+  assert.equal(afterRunning?.stop, "closed");
+  assert.equal(afterRunning?.run?.firedAt, 1100);
+  assert.equal(afterForeign?.stop, null);
+  assert.equal(afterForeign?.outcome, null);
+});
+
 test("admission preserves pending, unread and Goal rows and reuses closed rows; seed 20261020", async (t) => {
   const dir = await data(t);
   const template = await added();
