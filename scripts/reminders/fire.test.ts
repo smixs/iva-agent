@@ -3,7 +3,13 @@
 // промолчал — код шлёт текст напоминания как есть и называет причину в строке. Оба шва
 // Ход — двойник; доставка проверяется и двойником, и настоящим Outbox с подменённым fetch.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { beforeEach } from "node:test";
@@ -21,6 +27,7 @@ const {
   list,
   needsAbandonedRetry,
   reminderPhase,
+  reminderRetryFile,
 } = await import("#lib/reminder-store.ts");
 const { openFailuresMarkdown, openReminderFailures } =
   await import("#lib/open-failures.ts");
@@ -1373,4 +1380,93 @@ void test("T2304: 3 жёстких обрыва процесса повтора 
   assert.equal(row?.delivered, false);
   assert.match(String(row?.error), /failed after 3 retries/u);
   assert.equal(openReminderFailures(row ? [row] : [], at + 60_000).length, 1);
+});
+
+void test("T2307 P2: если Telegram принял повтор, а recordFact вернул false, счётчик не снимается и следующий тик не шлёт текст второй раз", async () => {
+  await add({
+    id: "personal-lock",
+    text: "напомни выпить воду",
+    schedule: { kind: "at", atMs: NOW },
+  });
+  await fireDue(NOW, 10);
+  const at = NOW + 31 * 60_000;
+  await closeAbandoned(at);
+
+  const { calls, send } = makeSend();
+  let turns = 0;
+  const runTurn: ReminderFireDependencies["runTurn"] = () => {
+    turns += 1;
+    return Promise.resolve({
+      status: "completed" as const,
+      message: "Пора выпить воду!",
+      feedback: () => Promise.resolve(undefined),
+    });
+  };
+  const failRecord: ReminderFireDependencies["recordDelivery"] = () =>
+    Promise.reject(new Error("store is locked"));
+  const logs: string[] = [];
+  const log = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+
+  // Тик 1: Telegram принял текст, но запись факта не легла -> код 1, счётчик не снят.
+  assert.equal(
+    await runReminderFire(
+      "personal-lock",
+      deps({ send, runTurn, recordDelivery: failRecord, now: () => at, log }),
+      "abandoned",
+    ),
+    1,
+  );
+  assert.equal(turns, 1);
+  assert.equal(calls.length, 1, "текст отправлен ровно один раз");
+  assert.equal(
+    existsSync(reminderRetryFile()),
+    true,
+    "счётчик повторов не снят молча до записи факта",
+  );
+  assert.equal((await list())[0]?.delivered, null);
+  assert.equal((await list())[0]?.error, REMINDER_ABANDONED);
+
+  // Тик 2 (запись всё ещё занята): повторного хода и повторной отправки в Telegram нет.
+  assert.equal(
+    await runReminderFire(
+      "personal-lock",
+      deps({
+        send,
+        runTurn,
+        recordDelivery: failRecord,
+        now: () => at + 60_000,
+        log,
+      }),
+      "abandoned",
+    ),
+    1,
+  );
+  assert.equal(turns, 1, "второй ход модели не запускается");
+  assert.equal(
+    calls.length,
+    1,
+    "повторной отправки текста на следующем тике нет",
+  );
+  assert.equal(existsSync(reminderRetryFile()), true);
+
+  // Тик 3 (таблица освободилась): дописывается delivered=true без повторной отправки, счётчик снят.
+  assert.equal(
+    await runReminderFire(
+      "personal-lock",
+      deps({ send, runTurn, now: () => at + 120_000, log }),
+      "abandoned",
+    ),
+    0,
+  );
+  assert.equal(turns, 1, "ход модели всё ещё ровно один");
+  assert.equal(calls.length, 1, "в Telegram ушло ровно одно сообщение");
+  assert.equal(
+    existsSync(reminderRetryFile()),
+    false,
+    "счётчик снят после записи факта",
+  );
+  const [settled] = await list();
+  assert.equal(settled?.delivered, true);
+  assert.equal(settled?.error, null);
+  assert.equal(needsAbandonedRetry(settled), false);
 });

@@ -46,7 +46,9 @@ import {
   ABANDONED_RETRY_LIMIT,
   claimAbandonedRetry,
   clearAbandonedRetry,
+  isAbandonedRetryDelivered,
   list,
+  markAbandonedRetryDelivered,
   needsAbandonedRetry,
   reminderContent,
   recordDelivery,
@@ -603,6 +605,23 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
     return 0;
   }
   const firedAt = row.firedAt;
+  const finishDelivered = async (): Promise<number> => {
+    deps.log(
+      `reminders: ${row.id} abandoned retry already delivered, recording fact without re-sending`,
+    );
+    const recorded = await recordFact(
+      row,
+      { delivered: true, error: null },
+      null,
+      deps,
+    );
+    if (!recorded) return 1;
+    await clearAbandonedRetry(row.id);
+    return 0;
+  };
+  if (isAbandonedRetryDelivered(row.id, firedAt)) {
+    return finishDelivered();
+  }
   if (shouldSkipAbandonedRetry(row, deps.now())) {
     deps.log(
       `reminders: ${row.id} abandoned retry skipped: next scheduled run is closer than half its interval`,
@@ -620,6 +639,9 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
   }
 
   const claim = await claimAbandonedRetry(row.id, firedAt);
+  if (claim.delivered) {
+    return finishDelivered();
+  }
   if (claim.exhausted) {
     const reasonText = `abandoned: failed after ${ABANDONED_RETRY_LIMIT} retries`;
     deps.log(`reminders: ${row.id} ${reasonText}`);
@@ -663,12 +685,13 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
   }
   if (outcome.cancelled === true) {
     noteTurnFailure(row, outcome, deps);
-    await recordFact(
+    const recorded = await recordFact(
       row,
       { delivered: false, error: null },
       outcome.error,
       deps,
     );
+    if (!recorded) return 1;
     await clearAbandonedRetry(row.id);
     return 0;
   }
@@ -721,7 +744,17 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
   if (!sent.delivered) {
     return recordRetryFailure(sent.error ?? "delivery failed");
   }
-  await recordFact(row, sent, null, deps);
+  const recorded = await recordFact(row, sent, null, deps);
+  if (!recorded) {
+    try {
+      await markAbandonedRetryDelivered(row.id, firedAt);
+    } catch (error) {
+      deps.log(
+        `reminders: ${row.id} abandoned retry delivery mark not recorded: ${message(error)}`,
+      );
+    }
+    return 1;
+  }
   await clearAbandonedRetry(row.id);
   return 0;
 }
