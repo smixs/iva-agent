@@ -12,7 +12,10 @@ const runStatus = await import("./run-status.ts");
 const presence = await import("./telegram-presence.ts");
 
 type Edit = { id: number; text: string };
-function io(postId = 77, editResults: Array<{ ok: boolean; retryAfterMs?: number }> = []) {
+function io(
+  postId = 77,
+  editResults: Array<{ ok: boolean; retryAfterMs?: number }> = [],
+) {
   const posts: string[] = [];
   const edits: Edit[] = [];
   return {
@@ -59,7 +62,10 @@ await test("accept posts immediately, becomes the live status and closes before 
   });
   assert.ok(p);
   assert.deepEqual(fake.posts, [presence.TELEGRAM_PRESENCE_ACCEPT_TEXT]);
-  assert.equal(runStatus.progressMessageOf(runStatus.getChatStatus(key)), "shown");
+  assert.equal(
+    runStatus.progressMessageOf(runStatus.getChatStatus(key)),
+    "shown",
+  );
   assert.equal(runStatus.getChatStatus(key)?.firstOutputAt, now);
 
   now += 10_000;
@@ -150,4 +156,71 @@ await test("a closed status is not reused: the next turn posts a fresh message",
   assert.deepEqual(second.posts, [presence.TELEGRAM_PRESENCE_ACCEPT_TEXT]);
   assert.equal(runStatus.getChatStatus(key)?.progressMessageId, 85);
   await p2.close("completed");
+});
+
+await test("a second message during a live turn is acknowledged in the same status message", async () => {
+  let now = 5_000_000;
+  const key = "presence-followup:";
+  claim(key, now);
+  const fake = io(86);
+  const first = await presence.startTelegramPresence({
+    chatKey: key,
+    updateKey: "tg:1:7",
+    io: fake.io,
+    now: () => now,
+  });
+  assert.ok(first);
+
+  now += 2_000;
+  const second = await presence.startTelegramPresence({
+    chatKey: key,
+    updateKey: "tg:1:8",
+    io: fake.io,
+    now: () => now,
+  });
+  assert.equal(second, first);
+  await first.flush();
+
+  assert.deepEqual(fake.posts, [presence.TELEGRAM_PRESENCE_ACCEPT_TEXT]);
+  assert.equal(fake.edits.length, 1);
+  assert.equal(fake.edits[0]?.id, 86);
+  assert.match(
+    fake.edits[0]?.text ?? "",
+    new RegExp(presence.TELEGRAM_PRESENCE_FOLLOWUP_STEP),
+  );
+  await first.close("completed");
+});
+
+await test("step dictionary speaks in simple Russian and never leaks tool names or paths", () => {
+  const expected: Array<[string, string]> = [
+    ["bash", "выполняю команду"],
+    ["read_file", "читаю"],
+    ["write_file", "пишу"],
+    ["memory_search", "ищу в памяти"],
+    ["web_search", "ищу в интернете"],
+    ["web_fetch", "ищу в интернете"],
+    ["glob", "ищу"],
+    ["goal", "уточняю задачу"],
+    ["grep", "ищу"],
+    ["helper", "помощник делает задачу"],
+    ["send_file", "отправляю файл"],
+    ["remind", "ставлю напоминание"],
+    ["schedule", "планирую"],
+    ["tasks", "смотрю задачи"],
+    ["write_card", "записываю"],
+    ["colleague", "передаю коллеге"],
+  ];
+  for (const [toolName, phrase] of expected) {
+    assert.equal(presence.presenceStepOfAction({ toolName }), phrase, toolName);
+  }
+  assert.equal(
+    presence.presenceStepOfAction({ toolName: "unknown_tool" }),
+    "работаю",
+  );
+  assert.equal(presence.presenceStepOfAction({ kind: "read_file" }), "читаю");
+  assert.equal(presence.presenceStepOfAction(null), "работаю");
+  for (const [, phrase] of expected) {
+    assert.doesNotMatch(phrase, /[a-z_]/u);
+    assert.doesNotMatch(phrase, /[\\/]/u);
+  }
 });

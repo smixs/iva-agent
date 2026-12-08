@@ -2,7 +2,6 @@
 // (`scripts/poller/*`) без импорта серверного канала, `colleague-assignments.ts` и `outbox.ts`.
 import { randomBytes } from "node:crypto";
 import type { TurnPolicy } from "eve/channels";
-import { readSettings } from "./settings.ts";
 import { TELEGRAM_QUEUE_RECEIPT_FIELD } from "./telegram-parts.ts";
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -21,10 +20,10 @@ export function validReceipt(value: unknown): value is string {
   return typeof value === "string" && RECEIPT_PATTERN.test(value);
 }
 
-export function telegramTurnPolicy(
-  settings: Record<string, unknown> = readSettings(),
-): TurnPolicy {
-  return settings.turnPolicy === "steer" ? "steer" : "queue";
+export function telegramTurnPolicy(): TurnPolicy {
+  // W1005: новое сообщение не отменяет живой ход. Telegram поэтому никогда не
+  // просит eve steer: доставка в занятую сессию встаёт за текущим ходом.
+  return "queue";
 }
 
 export function addTelegramQueueReceipt<T extends Record<string, unknown>>(

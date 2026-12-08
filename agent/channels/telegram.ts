@@ -121,7 +121,6 @@ import {
   preparePeerBotWebhookRequest,
   TELEGRAM_ACCEPTANCE_ROUTE,
   wrapTelegramQueueOnMessage,
-  telegramTurnPolicy,
 } from "../lib/telegram-acceptance.js";
 import {
   abandonTelegramEarlyStatus,
@@ -136,6 +135,7 @@ import {
 import {
   closeTelegramPresence,
   closeTelegramPresenceForSession,
+  presenceStepOfAction,
   startTelegramPresence,
   telegramPresence,
   type TelegramPresenceIo,
@@ -178,21 +178,6 @@ function telegramApiError(body: unknown, fallback: unknown): string {
     if (typeof description === "string" && description) return description;
   }
   return fallback instanceof Error ? fallback.message : String(fallback);
-}
-
-function presenceStepOfAction(action: unknown): string {
-  const value =
-    typeof action === "object" && action !== null
-      ? ((action as { toolName?: unknown; kind?: unknown }).toolName ??
-        (action as { kind?: unknown }).kind)
-      : null;
-  const name = typeof value === "string" ? value.toLowerCase() : "";
-  if (name === "bash") return "выполняю команду";
-  if (name === "read") return "читаю";
-  if (name === "grep" || name === "search" || name === "websearch") return "ищу";
-  if (name === "write" || name === "edit") return "пишу";
-  if (name === "helper") return "помощник делает задачу";
-  return name ? `вызываю ${name}` : "работаю";
 }
 
 function helperChatOfSession(
@@ -1163,8 +1148,7 @@ export function createTelegramChannel(
       const ingressId = randomUUID();
       const receivedState = chatState(getChatStatus(chatKey));
       const receivedDuringTurn =
-        telegramTurnPolicy() === "steer" &&
-        (receivedState === "turn" || receivedState === "accepted");
+        receivedState === "turn" || receivedState === "accepted";
       const botUsername = bot?.username ?? tg.botUsername;
       const unaddressedGroup =
         colleaguesActive &&
@@ -1205,8 +1189,8 @@ export function createTelegramChannel(
               getStatusImpl: getChatStatus,
               setStatusIfImpl: setChatStatusIf,
             });
-            if (claimed && !unaddressedGroup && !quietEligible) {
-              startTelegramAcceptedTyping(tg, claimed);
+            if (!unaddressedGroup && !quietEligible) {
+              if (claimed) startTelegramAcceptedTyping(tg, claimed);
               void startTelegramPresence({
                 chatKey,
                 updateKey: `tg:${message.chat.id}:${message.messageId}`,

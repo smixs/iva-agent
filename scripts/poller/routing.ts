@@ -387,6 +387,8 @@ export async function routeMessageUpdate(
     const queue = await loadQueueImpl();
     // Прямая доставка не обгоняет очередь чата (specs/QueueDrain.tla, свидетель -switch)
     // и не стартует второй бот в той же группе одновременно (specs/GroupAndAssignments.tla).
+    // Режим steer здесь только минует Bridge FIFO: сама доставка в eve всегда идёт с
+    // turnPolicy queue (W1005), поэтому живой ход не отменяется.
     const mustQueue =
       resetPending ||
       otherBotGroupBusy ||

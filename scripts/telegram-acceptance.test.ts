@@ -187,11 +187,8 @@ const { drainReadyQueueHeads } = (await import(pollModulePath)) as {
   drainReadyQueueHeads: DrainReadyQueueHeads;
 };
 
-test("turn policy defaults to queue and accepts only the steer setting", () => {
-  assert.equal(telegramTurnPolicy({}), "queue");
-  assert.equal(telegramTurnPolicy({ turnPolicy: "queue" }), "queue");
-  assert.equal(telegramTurnPolicy({ turnPolicy: "steer" }), "steer");
-  assert.equal(telegramTurnPolicy({ turnPolicy: "junk" }), "queue");
+test("turn policy is always queue: a new message never cancels the live turn", () => {
+  assert.equal(telegramTurnPolicy(), "queue");
 });
 
 const privateUpdate = (updateId: number, text?: string): TestMessageUpdate => ({

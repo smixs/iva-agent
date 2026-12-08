@@ -4,6 +4,40 @@ import { traceOutbox, traceStatus } from "./trace.ts";
 export const TELEGRAM_PRESENCE_TICK_MS = 10_000;
 const TELEGRAM_PRESENCE_WAKE_MS = 1_000;
 export const TELEGRAM_PRESENCE_ACCEPT_TEXT = "Принял.";
+export const TELEGRAM_PRESENCE_FOLLOWUP_STEP = "принял ещё сообщение";
+
+export function presenceStepOfAction(action: unknown): string {
+  const value =
+    typeof action === "object" && action !== null
+      ? ((action as { toolName?: unknown; kind?: unknown }).toolName ??
+        (action as { kind?: unknown }).kind)
+      : null;
+  const name = typeof value === "string" ? value.toLowerCase() : "";
+  const phrases: Record<string, string> = {
+    bash: "выполняю команду",
+    read: "читаю",
+    read_file: "читаю",
+    grep: "ищу",
+    glob: "ищу",
+    goal: "уточняю задачу",
+    search: "ищу",
+    memory_search: "ищу в памяти",
+    websearch: "ищу в интернете",
+    web_search: "ищу в интернете",
+    web_fetch: "ищу в интернете",
+    write: "пишу",
+    write_file: "пишу",
+    edit: "пишу",
+    helper: "помощник делает задачу",
+    send_file: "отправляю файл",
+    remind: "ставлю напоминание",
+    schedule: "планирую",
+    tasks: "смотрю задачи",
+    write_card: "записываю",
+    colleague: "передаю коллеге",
+  };
+  return phrases[name] ?? "работаю";
+}
 
 export type TelegramPresenceIo = {
   post: (
@@ -103,6 +137,12 @@ export class TelegramPresence {
     if (!clean) return;
     this.#step = { label: clean, at: this.#now() };
     void this.flush();
+  }
+
+  noteFollowUp(): void {
+    if (this.#closed) return;
+    this.#step = { label: TELEGRAM_PRESENCE_FOLLOWUP_STEP, at: this.#now() };
+    void this.flush(true);
   }
 
   elapsed(now = this.#now()): number {
@@ -212,7 +252,10 @@ export async function startTelegramPresence({
   now?: () => number;
 }): Promise<TelegramPresence | null> {
   const existing = active.get(chatKey);
-  if (existing) return existing;
+  if (existing) {
+    existing.noteFollowUp();
+    return existing;
+  }
   const startedAt = now();
   const result = await traceOutbox(
     { turn: updateKey, source: "telegram" },
@@ -258,8 +301,6 @@ export async function closeTelegramPresence(
   await presence.close(end);
   return true;
 }
-
-
 export async function closeTelegramPresenceForSession(
   sessionId: string,
   end: PresenceEnd,
@@ -272,4 +313,3 @@ export async function closeTelegramPresenceForSession(
     }
   return closed;
 }
-

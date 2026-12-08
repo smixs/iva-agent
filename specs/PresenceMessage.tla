@@ -4,6 +4,9 @@
 \* it is edited in place with the current step and elapsed time, then closed in place.
 \* The final answer is another message in `done`; in `stopped` there is no final answer.
 \*
+\* A follow-up can arrive while the first turn is active. It enters `queued`: the
+\* user-visible acknowledgement is part of that atomic transition, and the turn itself
+\* starts only after the earlier turn releases the single live presence message.
 \* rec = [pair, claimed, id], as in ProgressMessage.tla: pair is the live turn,
 \* claimed is progressClaimed, id is progressMessageId. A closed message is not deleted:
 \* its id leaves the record after the close edit is answered, and the message enters
@@ -17,6 +20,7 @@ vars == <<rec, msgs, closedMsgs, nextId, phase, ops, posts, steps, finalSent,
 
 Turns == 1..2
 Active(t) == phase[t] \in {"accepted", "working"}
+EarlierStarted(t) == \E p \in 1..(t - 1) : phase[p] # "none"
 ClosedPhase(t) == phase[t] \in {"done", "stopped"}
 Inflight(t) == \E o \in ops : o.t = t /\ o.k \in {"post", "edit"} /\ o.st = "pend"
 CloseInflight(t) == \E o \in ops : o.t = t /\ o.k = "close" /\ o.st = "pend"
@@ -32,6 +36,37 @@ Init ==
   /\ finalSent = [t \in Turns |-> FALSE]
   /\ faults = 0 /\ late = FALSE /\ badClear = FALSE /\ stopFinal = FALSE
   /\ editClosed = FALSE /\ overId = FALSE /\ leaked = FALSE
+
+Followup(t) ==
+  /\ t > 1
+  /\ phase[t] = "none"
+  /\ \E p \in 1..(t - 1) : Active(p)
+  /\ posts[t] = 0
+  \* The queued state includes the immediate user-visible acknowledgement: the
+  \* bridge answers the follow-up before the earlier turn finishes.
+  /\ phase' = [phase EXCEPT ![t] = "queued"]
+  /\ UNCHANGED <<rec, msgs, closedMsgs, nextId, ops, posts, steps, finalSent,
+                 faults, late, badClear, stopFinal, editClosed, overId, leaked>>
+
+StartQueued(t) ==
+  /\ phase[t] = "queued"
+  /\ rec.pair = 0 /\ ~rec.claimed
+  /\ posts[t] = 0
+  /\ overId' = (overId \/ rec.id # 0)
+  /\ rec' = [pair |-> t, claimed |-> TRUE, id |-> rec.id]
+  /\ ops' = ops \cup {NewOp("post", t, 0)}
+  /\ posts' = [posts EXCEPT ![t] = 1]
+  /\ phase' = [phase EXCEPT ![t] = "accepted"]
+  /\ UNCHANGED <<msgs, closedMsgs, nextId, steps, finalSent, faults, late,
+                 badClear, stopFinal, editClosed, leaked>>
+
+SteerCancel(t) ==
+  /\ Mutant = "steer-cancel"
+  /\ Active(t)
+  /\ \E u \in Turns : u > t /\ phase[u] = "none"
+  /\ phase' = [phase EXCEPT ![t] = "steerCancelled"]
+  /\ UNCHANGED <<rec, msgs, closedMsgs, nextId, ops, posts, steps, finalSent,
+                 faults, late, badClear, stopFinal, editClosed, overId, leaked>>
 
 Accept(t) ==
   /\ phase[t] = "none"
@@ -146,7 +181,8 @@ UserDeletes ==
                  faults, late, badClear, stopFinal, editClosed, overId, leaked>>
 
 Next ==
-  \/ \E t \in Turns : Accept(t) \/ Step(t) \/ FinalSend(t) \/ Finish(t)
+  \/ \E t \in Turns : Accept(t) \/ Followup(t) \/ StartQueued(t) \/ Step(t)
+                       \/ FinalSend(t) \/ Finish(t) \/ SteerCancel(t)
                        \/ (\E outcome \in {"done", "stopped"} : Close(t, outcome))
   \/ \E o \in ops : TgAccept(o) \/ Deliver(o)
   \/ UserDeletes
@@ -156,9 +192,13 @@ Spec == Init /\ [][Next]_vars
 TypeOK ==
   /\ rec.pair \in 0..2 /\ rec.claimed \in BOOLEAN /\ rec.id \in 0..MaxMsgId
   /\ msgs \subseteq 1..MaxMsgId /\ closedMsgs \subseteq 1..MaxMsgId
-  /\ \A t \in Turns : phase[t] \in {"none", "accepted", "working", "done", "stopped", "finished"}
+  /\ \A t \in Turns : phase[t] \in {"none", "queued", "accepted", "working", "done", "stopped",
+                 "finished", "steerCancelled"}
 
 Once == \A t \in Turns : posts[t] <= 1
+QueuedFollowupBehindWork ==
+  \A t \in Turns : phase[t] = "queued" => EarlierStarted(t)
+NoSteerCancel == \A t \in Turns : phase[t] # "steerCancelled"
 NoPostOverId == ~overId
 NoStatusAfterFinal == ~late
 NoEditAfterClose == ~editClosed

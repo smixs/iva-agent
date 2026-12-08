@@ -35,5 +35,6 @@ check PresenceMessage none
 check PresenceMessage-edit-after-close NoStatusAfterFinal
 check PresenceMessage-stop-final StopSilencesFinal
 check PresenceMessage-clear-on-error ClearOnlyByAnswer
+check PresenceMessage-steer-cancel NoSteerCancel
 echo "presence-message-check: ok=$ok failed=$failed"
 [ "$failed" -eq 0 ]
