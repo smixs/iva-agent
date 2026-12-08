@@ -1,0 +1,744 @@
+# Движок под Ивой: обещания eve и что из них держит iva-core
+
+Опись для R280 (T2336, сценарии P1–P3). Вопрос владельца: где замена eve на iva-core
+выкинула часть движка, на которую опирается Ива, не проверив, что та работает иначе;
+и какие неявные машины состояний есть в коде. Этот файл — вход для задач B (модели по
+подсистемам), C (картинки) и D (свод находок).
+
+## Как читать
+
+**Коммиты.**
+
+- eve — вендорный `eve/packages/eve` на `951deb0c` (последний выпуск до замены). Ссылки даны
+  полным путём от корня репозитория: `eve/packages/eve/src/…:строка`. Открыть:
+  `git show 951deb0c:eve/packages/eve/src/<путь> | sed -n '<строка>p'`.
+- Ива и iva-core — на `c3835f97` (origin/beta). Ветку задачи диспетчер в 03:06:50 перевёл
+  fast-forward с базы задачи `03895940` на `c3835f97` (T2334, круг 3, выложен на c1). Между
+  ними изменились только `packages/iva-core/src/server.ts`, `scripts/lib/reminder-turn.ts` и
+  тесты; класс T2334 ниже описан на обоих коммитах. Решение — D4560.
+- Строки вне git помечены отдельно (Nitro в `node_modules`).
+
+**Охват.** 22 входа eve, которые импортирует Ива. Сверка:
+
+```sh
+git grep -h -o -E "from ['\"]eve(/[a-z_/.-]+)?['\"]" origin/beta -- agent scripts bin services | sort -u
+```
+
+17 входов были в Иве и на `951deb0c`; пять `eve/core/*` появились с iva-core (в `exports`
+eve их не было). Импорты лежат в 61 нетестовом файле, вместе с тестами — в 121.
+
+**Вердикты.**
+
+| Вердикт | Значит |
+|---|---|
+| держит | iva-core даёт то же поведение, что ждёт Ива |
+| изменено | поведение другое; после вердикта — как и чем это грозит Иве |
+| ВЫКИНУТО | обещания eve в iva-core нет; Ива на него опирается |
+| новое | в eve этого входа не было, это машина iva-core (раздел P2) |
+
+Каждый вердикт «изменено» и «ВЫКИНУТО» заканчивается одной фразой: что из-за него
+происходит в Иве.
+
+## Сводка по 22 входам
+
+| # | Вход | eve, 951deb0c | iva-core, c3835f97 | Нетестовые места Ивы | Итог |
+|---|---|---|---|---|---|
+| 1 | `eve` | `src/index.ts`, `harness/*`, `execution/*` | `src/index.ts`, `definitions.ts:24`, `server.ts` | `agent/agent.ts` | изменено, 4 × ВЫКИНУТО |
+| 2 | `eve/client` | `src/client/*` | `src/client.ts` | `agent/lib/helper-tick.ts`, `scripts/lib/reminder-turn.ts`, `scripts/smoke/iva-core-agy-live.ts` | изменено |
+| 3 | `eve/tools` | `src/public/tools/index.ts`, `harness/tools.ts`, `execution/tools/*` | `src/tools.ts`, `tool-broker.ts` | 16 инструментов `agent/tools/*`, `scripts/fixtures/grep-deadline.ts` | изменено, ВЫКИНУТО `ask_question` |
+| 4 | `eve/tools/web_fetch` | `src/tools/provided/web-fetch.ts:9-33`, `execution/web-fetch/execute.ts:63-138`, `request.ts:32-150` | `src/web-fetch.ts` | `agent/tools/web_fetch.ts` | изменено |
+| 5 | `eve/channels` | `src/channel/*`, `execution/*` | `src/channels.ts`, `server.ts` | 7 в `agent/`, 3 фикстуры | изменено, 3 × ВЫКИНУТО |
+| 6 | `eve/channels/eve` | `src/public/channels/eve.ts:1`, `eve-channel/index.ts:97-611` | `definitions.ts:333`, `server.ts:998` | `agent/channels/eve.ts` | изменено, ВЫКИНУТО `inputResponses` (не задето) |
+| 7 | `eve/channels/auth` | `src/public/channels/auth.ts:330-337`, `:702-849`, `:1093-1110` | `src/auth.ts` | `agent/lib/eve-auth.ts`, 3 фикстуры | изменено |
+| 8 | `eve/channels/telegram` | `src/public/channels/telegram/*` | `src/telegram.ts` | 7 в `agent/` | изменено, 2 × ВЫКИНУТО |
+| 9 | `eve/connections` | `src/runtime/connections/mcp-client.ts` | `src/mcp-client.ts` | `agent/connections/telegram-userbot.ts` и созданные сборкой связи плагинов | ВЫКИНУТО для прокси плагинов, риск для userbot |
+| 10 | `eve/extension` | `src/public/extension/index.ts`, `discover/extensions.ts` | `src/extension.ts` | монтаж `agent/extensions/<ns>.ts` из `scripts/lib/plugin-build.ts` | ВЫКИНУТО |
+| 11 | `eve/hooks` | `context/hook-lifecycle.ts`, `execution/workflow-steps.ts:430` | `src/hooks.ts`, `server.ts:359` | 4 хука `agent/hooks/*` | изменено |
+| 12 | `eve/instructions` | `context/dynamic-instruction-lifecycle.ts` | `src/instructions.ts`, `server.ts:142` | 11 файлов `agent/instructions/*` | держит |
+| 13 | `eve/instrumentation` | `src/public/instrumentation/index.ts:146-203`, `instrumentation/config.ts:15-35`, `instrumentation/runtime.ts:383-395` | `src/instrumentation.ts`, `server.ts:343` | `agent/instrumentation.ts` | держит; телеметрии модели нет (не задето) |
+| 14 | `eve/sandbox` | `src/public/sandbox/index.ts`, `execution/sandbox/*` | `src/sandbox.ts` | `agent/sandbox.ts` | изменено |
+| 15 | `eve/sandbox/just-bash` | `src/public/sandbox/just-bash.ts` | `definitions.ts:125` | `agent/sandbox.ts`, `scripts/fixtures/sandbox-session-reattach.ts` | изменено |
+| 16 | `eve/schedules` | `channel/schedule.ts`, `internal/nitro/routes/schedule-task.ts` | `src/schedules.ts`, `server.ts:1176` | 4 расписания `agent/schedules/*` | изменено |
+| 17 | `eve/skills` | `execution/tools/load-skill.ts` | `src/skills.ts`, `server.ts:513`, `tool-broker.ts:435` | `agent/skills/custom.ts` | ВЫКИНУТО |
+| 18 | `eve/core/tool-loop` | нет; заменяет `harness/tool-loop.ts` | `src/tool-loop.ts` | `agent/provider.ts:56` | новое |
+| 19 | `eve/core/compaction` | нет; заменяет `harness/compaction.ts`, `harness/background-compaction.ts` | `src/compaction.ts` | только тесты | новое |
+| 20 | `eve/core/tool-broker` | нет; заменяет сборку инструментов `harness/tools.ts`, `execution/node-step.ts` | `src/tool-broker.ts` | только тесты; ACP ходит в него по HTTP | новое |
+| 21 | `eve/core/server` | нет; заменяет Nitro-хост и workflow-рантайм | `src/server.ts` | только тесты; `packages/iva-core/bin/eve.js:103` пишет вход сервера | новое |
+| 22 | `eve/core/mcp-client` | нет; заменяет `runtime/connections/mcp-client.ts` | `src/mcp-client.ts` | только тесты | новое |
+
+## Что ВЫКИНУТО — коротко
+
+Полный текст с файлами и строками — в разделах входов. Номер — вход из таблицы.
+
+1. **Вопрос владельцу (`ask_question`) и весь HITL** — 3, 5, 6, 8. Инструмента нет в списке,
+   `input.requested`/`input.resolved` никто не шлёт, `respond()` ничего не делает. Ива больше не
+   может спросить с кнопками, обработчики `agent/channels/telegram.ts:616-655` мертвы.
+2. **Порядок и ожидание обработчиков событий канала и хуков** — 5, 11. eve ждал обработчик
+   канала до записи события в поток, iva-core зовёт их без ожидания и параллельно. Отправка
+   ответа, снятие сообщения о ходе и запись чата идут наперегонки.
+3. **Последний шаг без инструментов и предел входных токенов хода** — 1. Ход, упёршийся в
+   предел шагов, кончается без итога; это прямо нарушает определение Ceiling в `CONTEXT.md`.
+4. **`reasoning` агента** — 1. `/think` для Ollama Cloud, OpenCode Go и custom до модели не доходит.
+5. **Склейка сообщений, пришедших во время хода, в один следующий ход** — 5. Каждое сообщение
+   теперь получает свой ход и свой ответ.
+6. **Тело динамических скиллов** — 17. `load_skill` отдаёт `content`, а скиллы владельца и
+   плагинов несут `markdown`: модель получает пустую инструкцию.
+7. **Extension-монтаж плагинов** — 10. `agent/extensions/*.ts` никто не грузит: инструменты
+   кодовых плагинов пропали.
+8. **MCP-рукопожатие и заголовки связи** — 9. Без `initialize` прокси плагинов отвечает 400,
+   а iva-core глотает ошибку: MCP-инструменты плагинов молча пропадают.
+9. **Список дел сессии (`todo`)** — 3. Живёт один ход, а не всю сессию, и свёртку не переживает.
+10. **`turn.completed.reason = "step-limit"`, `session.started`, `message.received`,
+    `step.failed`** — 1. Помощник не видит, что упёрся в предел; Trace теряет точку приёма.
+
+## Входы
+
+### 1. `eve` — `defineAgent`, `defineDynamic`; машина сессии и хода
+
+**Что берёт Ива.** `agent/agent.ts:83-133`: модель — динамический резолвер на `step.started`
+(`agent/agent.ts:91-111`), `reasoning` (`agent/agent.ts:114`), `compaction.thresholdPercent`
+(`agent/agent.ts:120-122`), `limits.sessionTimeoutMs` и `maxInputTokensPerSession: false`
+(`agent/agent.ts:129-132`). Через этот вход Ива получает и всю машину хода: события
+`turn.*`/`step.*`/`session.*`, по которым живут канал, хуки и клиенты (входы 2, 5, 11).
+
+**Машины и обещания eve.**
+
+- Машина событий хода (`eve/packages/eve/src/harness/emission.ts`): преамбула
+  `session.started` один раз за сессию → `turn.started` → `message.received`
+  (`emission.ts:76-106`); `step.started` на каждый вызов модели (`emission.ts:112-127`);
+  провал — `step.failed` → `turn.failed` → `session.failed` (терминальный,
+  `emission.ts:162-178`) или `session.waiting` (восстановимый, `emission.ts:180-198`);
+  эпилог — `turn.completed` (с `reason: "step-limit"`, если ход упёрся в предел) →
+  `session.waiting`/`session.completed` (`emission.ts:211-240`); отмена — `session.waiting`
+  (`eve/packages/eve/src/harness/cancelled-turn-emission.ts:25`). Номер хода и `turnId`
+  связаны: `turn_<sequence>` (`emission.ts:83`).
+- Граница хода — только `session.*` (`eve/packages/eve/src/protocol/message.ts:797-804`,
+  `isCurrentTurnBoundaryEvent`).
+- Предел хода (патч Ивы внутри вендорного eve, `eve/packages/eve/src/harness/tool-loop.ts:1136-1150`):
+  атрибуты `iva_max_steps` и `iva_max_input_tokens` из auth; на последнем шаге
+  инструменты снимаются (`tool-loop.ts:1371`, `:1387`, `:1429`) и модель получает указание
+  написать итог и назвать предел (`tool-loop.ts:1361-1363`).
+- `reasoning` агента уходит в каждый вызов модели (`tool-loop.ts:1511`).
+- Срок жизни сессии `sessionTimeoutMs`: сессия durable workflow истекает
+  (`eve/packages/eve/src/execution/workflow-entry.ts:274-278`), следующее сообщение
+  открывает новую.
+- Потолок входных токенов сессии `maxInputTokensPerSession`: у корневой сессии по умолчанию
+  40 млн (`eve/packages/eve/src/execution/session.ts:15`, `:344-349`), `false` снимает
+  потолок (`session.ts:377-382`). Перед вызовом модели превышение паркует ход запросом ввода
+  `session-limit` или валит сессию без HITL
+  (`eve/packages/eve/src/harness/session-limit-enforcement.ts:104-125`).
+- Резолвер модели зовётся на `step.started` перед каждым вызовом
+  (`tool-loop.ts:1151-1163`).
+
+**iva-core.** Конфиг — `packages/iva-core/src/definitions.ts:24-40`, тип —
+`packages/iva-core/src/types.ts:578-592`. Ход — `packages/iva-core/src/server.ts:454-662`,
+цикл шагов — `packages/iva-core/src/tool-loop.ts:207-541`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Модель на каждом шаге из динамического резолвера | держит: `server.ts:414-452`, `tool-loop.ts:235`; окно и порог свёртки берутся из ответа резолвера (`server.ts:432-438`). |
+| `compaction.thresholdPercent` агента | изменено: читается только из резолвера модели (`server.ts:433`), статическое поле не читается; Ива задаёт оба одинаково (`agent/agent.ts:105`, `:121`). Следствие: сейчас не задето; правка одного `compaction.thresholdPercent` ничего не изменит. |
+| `reasoning` | ВЫКИНУТО: в `streamText` нет `reasoning` (`tool-loop.ts:355-361`), поле объявлено и не читается (`types.ts:580`). Следствие: `/think` для Ollama Cloud, OpenCode Go и custom (`agent/provider.ts:277-296`) до модели не доходит. |
+| Предел шагов `iva_max_steps` | изменено: читается (`server.ts:552-556`), но для хода без атрибута действует 60 (`server.ts:556`), а в eve такого предела не было. Следствие: длинный чатовый ход в Telegram обрывается на 60-м шаге. |
+| Последний шаг без инструментов и итог | ВЫКИНУТО: цикл просто кончается на `maxSteps` (`tool-loop.ts:230`, `:481`), последний `message.completed` несёт `finishReason: "tool-calls"`. Следствие: канал принимает его за промежуточный текст (`agent/channels/telegram.ts:832-860`) — владелец не получает ни итога, ни слов о пределе, вопреки определению Ceiling в `CONTEXT.md`. |
+| Потолок сессии `maxInputTokensPerSession: false` | держит: Ива снимает потолок (`agent/agent.ts:131`), а в iva-core его нет вовсе — поле есть только в типе (`types.ts:589`) и нигде не читается, проверки перед вызовом модели нет (`tool-loop.ts:230-361`). Ход сессии не останавливается на 40 млн, как Ива и задумала; ветка `session-limit` — в классе T2334. |
+| Предел входных токенов `iva_max_input_tokens` | ВЫКИНУТО: атрибут пишет `agent/lib/eve-auth.ts:125`, iva-core его не читает. Следствие: фоновые ходы и помощники не останавливаются на 4 млн входных токенов. |
+| `turn.completed.reason = "step-limit"` | ВЫКИНУТО: `server.ts:597-607` поля не шлёт. Следствие: `agent/lib/helper-snapshot.ts:83-86` не ставит исход `ceiling` — упёршийся помощник выглядит завершённым или пустым. |
+| `session.started` | ВЫКИНУТО: событие не шлётся. Следствие: потребителей в Иве нет, кроме Trace; выбор модели на `session.started` (`agent/agent.ts:87-90`) и так запрещён. |
+| `message.received` | ВЫКИНУТО. Следствие: `agent/hooks/trace.ts:183-207` (замер реплея durable-сессии) мёртв; без durable-реплея он и не нужен. |
+| `step.failed` и восстановимый провал | изменено: любая ошибка хода даёт `turn.failed` + `session.failed` (`server.ts:633-655`), `step.failed` и путь «`turn.failed` → `session.waiting`» исчезли. Следствие: каждая ошибка модели выглядит смертью сессии — канал зовёт `dropQueuedStatus` и `discardHelperOutcomes` для всей сессии (`agent/channels/telegram.ts:932-967`), а `reminder-turn` и `helper-snapshot` теряют `failureInfo` из `step.failed`. |
+| `turnId` ↔ `sequence` | изменено: `turn_0` идёт с `sequence: 1` (`packages/iva-core/src/sessions.ts:203`, `server.ts:473`). Следствие: сейчас никто не сравнивает; `agent/hooks/trace.ts:197` ждёт `sequence === 0` у первого хода. |
+| `step.started.modelId` | изменено: шлётся `providerModelId` (`tool-loop.ts:318-322`). Следствие: `helper-snapshot.ts:59-60` не видит модель на старте, модель берётся из `step.completed`. |
+| Срок жизни сессии `sessionTimeoutMs` | изменено: поле не читается, сессия iva-core живёт, пока её не сбросят (`sessions.ts:243-259`). Следствие: чат Telegram годами ведёт одну сессию, историю держит только свёртка; комментарий `agent/agent.ts:123-127` больше не про этот код. |
+
+### 2. `eve/client` — `Client`, `ClientError`, `MessageStreamEvent`
+
+**Что берёт Ива.** Ход напоминания: создать сессию, читать поток до границы, сбросить
+(`scripts/lib/reminder-turn.ts:1-12`, разбор событий — `:249-310`, граница — `:461-469`).
+Помощник: снимок сессии и отмена (`agent/lib/helper-tick.ts:112-135`). Живой смоук
+`scripts/smoke/iva-core-agy-live.ts:24`.
+
+**Машины и обещания eve.**
+
+- Клиентская сессия помнит индекс потока: следующий `send()` читает события только после
+  уже прочитанных (`eve/packages/eve/src/client/session.ts:225-241`).
+- Поток закрывается на границе хода `session.*` (`protocol/message.ts:797-804`).
+- Отмена отвечает `accepted` или `no_active_turn`
+  (`eve/packages/eve/src/protocol/cancel-turn.ts:7-9`); сброс — `reset` или
+  `no_active_session` (`protocol/reset-session.ts:4`); `/compact` — `accepted` или
+  `no_active_session` (`protocol/compact-session.ts:4`).
+
+**iva-core.** `packages/iva-core/src/client.ts`: ленивый поток `:215-265`, снимок через
+`/stream?includeTailIndex=1` `:307-338`; сервер — `server.ts:1040-1154`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Поток хода с границей `session.*` | держит на `c3835f97` (класс T2334, раздел ниже): поток ждёт границу (`server.ts:1068-1113`). |
+| Индекс потока между ходами | изменено: GET `/stream` всегда отдаёт все хранимые события сессии с начала (`server.ts:1065-1067`), индекса у клиента нет (`client.ts:228`). Следствие: второй ход той же сессии через `Client` видит и `message.completed` прошлого хода; сейчас Ива так не делает — ход напоминания каждый раз открывает новую сессию. |
+| Снимок помощника | изменено: в журнале сессии не больше 400 событий и нет дельт (`sessions.ts:34`, `:150-152`, `:164-169`). Следствие: у долгого помощника снимок теряет ранние `step.completed`, и `helper-snapshot.ts` недосчитывает токены до Ceiling. |
+| Отмена `accepted`/`no_active_turn` | изменено: iva-core отвечает `cancelling`, `already_settled`, `no_active_session` (`sessions.ts:222-233`). Следствие: `agent/lib/helper-tick.ts:131-133` не считает отмену доставленной, помощник ждёт тика с `turn.cancelled` или срока; `/stop` — во входе 5. |
+| `/compact` | изменено: свёртка идёт сразу и отвечает `compacted`/`nothing_to_compact` (`server.ts:703-860`). Следствие: Ива под это переписана (`agent/lib/telegram-compact-route.ts:26-50`) — держит. |
+
+### 3. `eve/tools` — `defineTool`, `ToolContext`; инструменты рантайма
+
+**Что берёт Ива.** 16 авторских инструментов (`agent/tools/*.ts`) с `ctx.session`,
+`ctx.channel`, `ctx.abortSignal`. Ива ждёт от рантайма ещё четыре встроенных инструмента:
+`todo`, `load_skill`, `ask_question`, `connection_search` (`scripts/smoke/wire.smoke.ts:63-72`).
+
+**Машины и обещания eve.**
+
+- `ask_question` виден модели, когда сессия умеет спрашивать человека
+  (`eve/packages/eve/src/harness/tools.ts:42-45`, `channel/types.ts:430-441`); вызов
+  паркует ход запросом ввода, ответ возвращается через `respond()`.
+- `todo` — durable-состояние сессии, переживает свёртку
+  (`eve/packages/eve/src/execution/tools/todo.ts:18-60`).
+- Выходы инструментов, ошибки ввода, частичные результаты — `action.*` события с
+  `sequence` и `stepIndex`.
+
+**iva-core.** Список — `packages/iva-core/src/tool-broker.ts:283-353`, вызов —
+`tool-broker.ts:355-539`, AI SDK — `tool-loop.ts:187-205`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Авторские инструменты, валидация ввода | держит: `tool-broker.ts:525-538`; большой вывод уходит в файл (`tool-broker.ts:131-159`). |
+| `ask_question` | ВЫКИНУТО: в списке нет (`tool-broker.ts:301-338`), ветка вызова есть только при `grant.onAskQuestion` (`tool-broker.ts:498`), а `server.ts:541-549` его не задаёт. Следствие: модель не может задать вопрос с кнопками; вызов дал бы «Unknown tool». |
+| `todo` сессии | изменено: список живёт в гранте одного хода (`tool-broker.ts:45`, `:251`, `:453-477`). Следствие: план работы пропадает между ходами, хотя описание обещает «surviving compaction» (`tool-broker.ts:69`). |
+| `stepIndex` и `sequence` у `actions.requested`/`action.result` | изменено: `stepIndex` всегда 0, `sequence` нет (`tool-broker.ts:365-418`). Следствие: черновик в Telegram (`agent/channels/telegram.ts:770-820`) привязывает действия к шагу 0. |
+
+### 4. `eve/tools/web_fetch` — `webFetch`
+
+**Что берёт Ива.** `agent/tools/web_fetch.ts:2`, `:43`, `:54`: схему и `execute`. Обёртка
+намеренно опирается на защиту движка: https, отсев приватных адресов по DNS, ручной
+redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибку ждёт результатом
+со `status`, сбой запроса — исключением (`:22-24`, `:53-74`).
+
+**Машины и обещания eve.**
+
+- Схема входа `format`/`timeout`/`url` и выхода `content`/`contentType`/`status`/`truncated`/`url`
+  (`eve/packages/eve/src/tools/provided/web-fetch.ts:9-33`); вход `eve/tools/web_fetch` их
+  реэкспортирует (`eve/packages/eve/src/public/tools/web-fetch.ts:1-11`).
+- Таймаут 30 с, не больше 120, ответ до 5 МБ
+  (`eve/packages/eve/src/execution/web-fetch/execute.ts:9-11`, `:69-78`); браузерный
+  User-Agent и повтор с честным при вызове Cloudflare (`execute.ts:17-18`, `:87-99`).
+- Редиректы: до 10 переходов, каждый адрес заново проверяется на https и публичность
+  (`eve/packages/eve/src/execution/web-fetch/request.ts:9-10`, `:38-58`).
+- DNS: сокет соединяется ровно с проверенными адресами (`request.ts:132-150`), подмена
+  адреса между проверкой и соединением не проходит.
+- Ответ не 2xx — результат со `status` и телом страницы, не исключение (`execute.ts:116-137`).
+
+**iva-core.** `packages/iva-core/src/web-fetch.ts:6-30` (схема), `:158-208` (`executeWebFetch`),
+`:210-221` (инструмент); проверка адреса — `web-fetch.ts:72-98`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Схема входа и выхода, https, 5 МБ, 30/120 с, отсев приватных адресов | держит: `web-fetch.ts:6-30`, `:35`, `:162`, `:72-98`. |
+| Редиректы | изменено: на 3xx с `Location` iva-core бросает «URL redirected to …» и не идёт дальше (`web-fetch.ts:179-185`). Следствие: страница за редиректом (`www`, косая черта на конце, короткая ссылка) до модели не доходит — модель получает ошибку с адресом и должна сама звать `web_fetch` второй раз. |
+| Проверенный адрес = адрес соединения | изменено: адрес проверяет отдельный `lookup` (`web-fetch.ts:90-96`), а `fetch` резолвит имя заново (`web-fetch.ts:170`). Следствие: имя, которое между двумя запросами DNS сменит адрес на приватный (DNS rebinding), проходит защиту, на которую ссылается обёртка Ивы (`agent/tools/web_fetch.ts:11-13`). |
+| Ответ не 2xx результатом | изменено: iva-core бросает «Request failed with status code: N» без тела (`web-fetch.ts:186-188`). Следствие: обёртка Ивы превращает и это в `{ error }` (`agent/tools/web_fetch.ts:55-61`), но модель больше не видит текст страницы ошибки. |
+| Браузерный User-Agent | изменено: `Iva/1.0`, повтора для Cloudflare нет (`web-fetch.ts:175`). Следствие: сайты, отдающие ботам урезанную страницу или отказ, отдают их Иве. |
+
+### 5. `eve/channels` — `POST`, `defineChannel`, `ChannelSource`, `RouteHandlerArgs`, `AttachSessionFn`, `TurnPolicy`
+
+**Что берёт Ива.** Свои роуты приёма, сброса, `/compact`, отмены
+(`agent/channels/telegram.ts:1153-1186`); `from(token).send/respond`, `resolveSession`,
+`attachSession`, `waitUntil` (`agent/lib/telegram-acceptance.ts:662-780`); отмена хода
+(`agent/lib/eve-cancel.ts:24-35`); политику хода `steer`/`queue`
+(`agent/lib/telegram-acceptance-wire.ts:24-28`). Через канал Ива получает события хода —
+это главный потребитель машины событий (`agent/channels/telegram.ts:615-968`).
+
+**Машины и обещания eve.**
+
+- **Доставка события каналу.** `emit` ждёт обработчик канала, сохраняет состояние канала и
+  только потом пишет событие в поток (`eve/packages/eve/src/execution/workflow-steps.ts:395-407`);
+  ошибка обработчика логируется и глотается (`eve/packages/eve/src/channel/adapter.ts:250-272`).
+  События идут строго по одному.
+- **Входящий ящик сессии.** Команды `send`/`cancel`/`compact`/`clear`/`reset`
+  (`channel/types.ts:202-227`). Сообщение во время хода буферизуется; при `steer` ход
+  отменяется (`eve/packages/eve/src/execution/turn-control-receiver.ts:140-148`). После хода
+  все накопленные сообщения склеиваются в **один** следующий ход
+  (`eve/packages/eve/src/execution/parked-delivery-wait.ts:143-171`, `:270-298`).
+- **Политика по умолчанию** — `steer` (`channel/types.ts:197-200`).
+- **Ответ на запрос ввода** `respond()` закрывает ожидающий запрос и будит ход.
+- **Сброс** посреди хода отменяет ход и ставится в буфер: сессия сбрасывается после того,
+  как ход закончится (`turn-control-receiver.ts:129-136`).
+
+**iva-core.** Аргументы роута — `server.ts:881-933`; API сессии — `server.ts:862-879`;
+очередь — `server.ts:664-694`; доставка событий — `server.ts:373-412`, `:497-503`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Порядок и ожидание обработчиков канала | ВЫКИНУТО: `emit` пишет событие в журнал и зовёт обработчик канала через `void` (`server.ts:497-503`, `:373-412`), следующее событие не ждёт предыдущее. Следствие: асинхронные `turn.started` (снятие старого сообщения о ходе и публикация нового, `agent/channels/telegram.ts:663-668`), `message.completed` (отправка ответа через Outbox) и `turn.completed`/`session.waiting` (закрытие сообщения о ходе и статуса чата, `agent/lib/telegram-draft.ts:804-835`) идут параллельно; статус чата может закрыться до того, как ответ ушёл, а поток клиента — закрыться раньше доставки. |
+| Склейка сообщений во время хода | ВЫКИНУТО: каждое `send()` ставит отдельный ход в цепочку (`server.ts:681-694`). Следствие: три сообщения во время долгого хода дают три хода и три ответа; спасает только склейка в Bridge (`QueueDrain.tla`), а прямой webhook её не имеет. |
+| `steer` | изменено: отменяет текущий ход и ставит новый в очередь (`server.ts:686-688`); `cancel` и `steer` неразличимы. Следствие: поведение для Bridge то же. |
+| Политика по умолчанию | изменено: без `turnPolicy` iva-core ставит в очередь (`server.ts:686`), в eve — `steer`. Следствие: прямой webhook `/eve/v1/telegram` (`packages/iva-core/src/telegram.ts:975-981`, Ива `turnPolicy` в `telegramChannel()` не передаёт) больше не перебивает ход новым сообщением; путь Bridge передаёт политику явно (`telegram-acceptance.ts:673`, `:677`). |
+| `reject` | ВЫКИНУТО: значение есть в типе (`types.ts:106`) и нигде не обрабатывается. Следствие: в Иве не используется. |
+| `respond()` | ВЫКИНУТО: возвращает `accepted` и ничего не делает (`server.ts:870`, `:901-910`). Следствие: ответ на вопрос, нажатие кнопки HITL и reply на вопрос бота теряются молча; путь Bridge отправляет их в `active.respond` (`telegram-acceptance.ts:731`), если `run-status` помнит открытый запрос. |
+| `clear()` | ВЫКИНУТО: отвечает `cleared` и ничего не делает (`server.ts:872`, `:911`). Следствие: в Иве не вызывается, только пробрасывается (`agent/channels/telegram.ts:536`). |
+| Отмена хода из `/stop` | изменено: для живого хода ответ `cancelling` (`sessions.ts:232`), а `agent/lib/telegram-cancel-client.ts:48-54` принимает только `accepted`/`no_active_turn`. Следствие: ход останавливается, но каждый «Стоп» пишет в журнал «invalid response» (`agent/lib/telegram-stop.ts:205-212`); при устаревшем `turnId` или удалённой сессии владелец видит «Останавливаю…» вместо «Сейчас ничего не выполняется». |
+| Сброс посреди хода | изменено: `reset()` отменяет ход и сразу удаляет сессию (`sessions.ts:243-259`), не дожидаясь конца хода; ход дописывает файл со `status: "reset"` (`server.ts:583-584`). Следствие: файл-призрак на диске; следующий `send()` откроет новую сессию — держит. |
+
+### 6. `eve/channels/eve` — `eveChannel`
+
+**Что берёт Ива.** HTTP API сессий для своих клиентов с авторизацией `createEveAuth()`
+(`agent/channels/eve.ts:1-6`).
+
+**Машины и обещания eve.** Вход `eve/packages/eve/src/public/channels/eve.ts:1` реэкспортирует
+`eve/packages/eve/src/eve-channel/index.ts`; `eveChannel` — `index.ts:97-611`, пути —
+`eve/packages/eve/src/protocol/routes.ts:23-41`.
+
+- Каждый маршрут сессии сначала проходит `routeAuth` (`eve-channel/index.ts:135-137`,
+  `:289-291`, `:372-373`, `:408-409`, `:440-441`, `:472-473`, `:501-503`).
+- `initiator` ставится один раз при создании сессии, `current` — на каждом ходе:
+  `buildRunContext` задаёт оба (`eve/packages/eve/src/execution/runtime-context.ts:51-52`),
+  доставка следующего хода переписывает только `AuthKey`
+  (`eve/packages/eve/src/execution/workflow-steps.ts:186-190`).
+- `POST /eve/v1/session/:id` принимает `turnPolicy` `queue`/`steer`
+  (`eve-channel/request.ts:136-185`, `index.ts:324-337`) и `inputResponses` — ответ на запрос
+  ввода через `respond()` (`index.ts:338-341`).
+
+**iva-core.** `definitions.ts:333-346` хранит только `auth`; маршруты `/eve/v1/session*` —
+`server.ts:998-1154`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Авторизация `/eve/v1/session*` | держит: `server.ts:999-1003`. |
+| `initiator` и `current` у auth | изменено: каждый `send` перезаписывает оба (`server.ts:459-464`, `:1004`). Следствие: сессия помощника, продолженная другим клиентом, теряет признак «начал помощник» (`agent/lib/eve-auth.ts:58-62` читает оба). |
+| `POST /eve/v1/session/:id` с `turnPolicy` | держит: `server.ts:1020-1038`. |
+| `inputResponses` в `POST /eve/v1/session/:id` | ВЫКИНУТО: тело читается только как `message`/`turnPolicy`, вместо ответа ставится ход с пустым сообщением (`server.ts:1028-1029`). Следствие: HTTP-клиенты Ивы `inputResponses` не шлют (их шлёт только путь Telegram внутри процесса, вход 5) — сейчас не задето. |
+
+### 7. `eve/channels/auth` — `extractBearerToken`, `UnauthenticatedError`, `localDev`, `placeholderAuth`, `vercelOidc`
+
+**Что берёт Ива.** `agent/lib/eve-auth.ts:1-169`: bearer Ивы с атрибутами хода
+(`eve-auth.ts:111-136`), `UnauthenticatedError` на неверном `x-iva-helper`
+(`eve-auth.ts:129-131`), список стратегий: bearer → `vercelOidc()` → `localDev()` только при
+`EVE_DEV=1` → `placeholderAuth()` (`eve-auth.ts:161-169`).
+
+**Машины и обещания eve** (`eve/packages/eve/src/public/channels/auth.ts` на `951deb0c`).
+
+- Обход `routeAuth`: стратегии по порядку, первая не-`null` побеждает; исключение с полем
+  `response` (`UnauthenticatedError`) становится ответом, любое другое уходит сбоем маршрута;
+  пустой обход — 401 с `www-authenticate` от объявленных схем и `error="invalid_token"`, если
+  bearer был (`auth.ts:702-735`, `:743-765`).
+- `UnauthenticatedError` — JSON `{ ok: false, code, error }` и `cache-control: no-store`
+  (`auth.ts:486-494`, `:413-436`).
+- `extractBearerToken` — `Bearer <token>` без учёта регистра, пустой — `null` (`auth.ts:330-337`).
+- `localDev()` — свойство процесса, не запроса: принципал `principalType: "local-dev"` только
+  под `eve dev` (`EVE_DEV=1`) или `vercel dev`; `Host` решения не меняет (`auth.ts:812-849`,
+  флаг — `eve/packages/eve/src/internal/application/dev-environment.ts:5-7`).
+- `placeholderAuth()` — при `VERCEL_ENV=production` намеренный 401
+  `eve_production_auth_not_configured`, иначе `null` (`auth.ts:767-791`).
+- `vercelOidc()` — проверка OIDC-токена Vercel со схемой `Bearer` (`auth.ts:1093-1110`,
+  проверка — `:911-980`).
+
+**iva-core.** `packages/iva-core/src/auth.ts:1-80`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| `extractBearerToken` | держит: тот же разбор (`auth.ts:13-20`). |
+| Bearer и атрибуты `iva_turn`/`iva_max_*` | держит: `auth.ts:13-20`, `server.ts:999-1004`. |
+| Обход и ошибка стратегии | изменено: порядок и «первая не-`null`» те же (`auth.ts:68-71`), но любое исключение — и `UnauthenticatedError`, и сбой самой стратегии — даёт голый 401 `unauthorized` без JSON и `www-authenticate` (`auth.ts:72-79`). Следствие: неверный `x-iva-helper` (`eve-auth.ts:129-131`) — 401, как и задумано; клиенты Ивы смотрят только статус, но упавшая стратегия теперь неотличима от чужого токена. |
+| `localDev()` | изменено: кроме `EVE_DEV=1` требует loopback в `Host` (`auth.ts:35-43`), путь `vercel dev` пропал, принципал `principalType: "developer"` вместо `local-dev` (`auth.ts:44-49`). Следствие: Ива включает `localDev()` только при `EVE_DEV=1` (`eve-auth.ts:165-166`), а его ставит лишь `eve dev` (`packages/iva-core/bin/eve.js:119`); под `eve dev` запрос с нелокальным `Host` (адрес в LAN, туннель) теперь получает 401, а `principalType` локального принципала в Иве никто не читает (`agent/lib/helper-tool.ts:34-35`, `agent/lib/colleague-tool.ts:126-127` ждут `user`). |
+| `placeholderAuth()` | изменено: всегда `null` (`auth.ts:53-55`), намеренного 401 при `VERCEL_ENV=production` нет. Следствие: обход и так кончается 401 (`auth.ts:79`), а self-host `VERCEL_ENV` не задаёт — не задето. |
+| `vercelOidc()` | изменено: всегда `null` (`auth.ts:57-59`). Следствие: bearer Ивы — не OIDC-токен Vercel, и в eve эта стратегия на нём тоже давала `null`; для self-host не задето. |
+
+### 8. `eve/channels/telegram` — `telegramChannel` и помощники HITL
+
+**Что берёт Ива.** Канал с событиями (`agent/channels/telegram.ts:589-1042`), обёртку
+адаптера (`agent/channels/telegram.ts:1044-1075`), разбор апдейта (`agent/lib/telegram-acceptance.ts:10`),
+проверку секрета (`agent/lib/telegram-cancel-route.ts:1`, `telegram-compact-route.ts:5`,
+`telegram-reset-route.ts:2`, `telegram-stop.ts:6`), рендер вопроса и токен продолжения
+(`agent/lib/telegram-question.ts:1-9`, `:312`, `:374`, `:495`).
+
+**Машины и обещания eve.**
+
+- Webhook: проверка секрета → разбор → `waitUntil(dispatch)`
+  (`eve/packages/eve/src/public/channels/telegram/telegramChannel.ts:286-327`).
+- Сообщения ботов отбрасываются (`telegramChannel.ts:603`).
+- Reply на сообщение бота уходит в `respond()` (`telegramChannel.ts:643-669`); если
+  ожидающего запроса нет, `deliver` превращает ответ обратно в сообщение
+  (`telegramChannel.ts:746-766`).
+- Кнопки HITL: префикс `eve:` → `answerCallbackQuery("Answer received.")` → `respond()`
+  с сопоставлением по состоянию сессии (`telegramChannel.ts:703-723`,
+  `public/channels/telegram/hitl.ts:56-188`).
+- Кнопки авторизации связей (`telegramChannel.ts:689-701`).
+- Якорь беседы в группах: первый ответ бота перепривязывает токен продолжения
+  (`telegramChannel.ts:403-419`).
+- Вложения: `fetchFile` и политика загрузки (`telegramChannel.ts:276-280`, `:622-626`).
+- Проактивный вход `receive()` (`telegramChannel.ts:331-374`).
+
+**iva-core.** `packages/iva-core/src/telegram.ts:854-1027`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Webhook, секрет, разбор апдейта | держит: `telegram.ts:887-904`, `:432-451`, `:347-388`. |
+| Якорь беседы в группах | держит: `telegram.ts:771-780`. |
+| Отбрасывание сообщений ботов | изменено: iva-core пропускает их в `onMessage` (`telegram.ts:906-985`). Следствие: держит фильтр входного пайплайна Ивы (`agent/lib/telegram-inbound.ts:251`). |
+| Reply на бота → `respond()` → обратно в сообщение | ВЫКИНУТО на пути прямого webhook: reply уходит в `respond()` (`telegram.ts:955-973`), а тот пуст (вход 5). Следствие: при webhook без Bridge любой reply на сообщение Ивы теряется молча; путь Bridge перенаправляет его как новое сообщение, если открытых запросов нет (`telegram-acceptance.ts:683-726`). |
+| Кнопки HITL | ВЫКИНУТО: `telegram.ts:1000-1008` зовёт пустой `respond()`; состояние кнопок берётся из свежего `initialTelegramState` (`telegram.ts:989-997`), а не из сессии. Следствие: даже будь вопрос, нажатие ничего бы не дало. |
+| `input.requested`/`input.resolved` в канал | ВЫКИНУТО (класс T2334): событий нет. Следствие: `agent/channels/telegram.ts:616-655`, `telegram-question.ts:312-505` и наблюдатель открытых запросов в Trace (`agent/hooks/trace.ts:221-234`) не срабатывают никогда. |
+| Авторизация связей (`authorization.*`) | ВЫКИНУТО: событий и кнопок нет. Следствие: обёртка адаптера Ивы для этих событий (`agent/channels/telegram.ts:1044-1047`) не нужна; связь, требующая входа, просто не работает. |
+| Вложения через eve | изменено: `fetchFile` нет. Следствие: не задето — Ива ставит `uploadPolicy: "disabled"` и качает файлы сама (`agent/channels/telegram.ts:591-596`). |
+| `receive()` | ВЫКИНУТО: у канала нет `receive`. Следствие: в Иве не используется. |
+
+### 9. `eve/connections` — `defineMcpClientConnection`
+
+**Что берёт Ива.** Связь userbot (`agent/connections/telegram-userbot.ts:36-45`, url + `auth.getToken`)
+и связи MCP-серверов плагинов, которые пишет сборка
+(`scripts/lib/plugin-build.ts:537-553`: url, `auth.getToken`, верхнеуровневые `headers`).
+
+**Машины и обещания eve.** Клиент `@ai-sdk/mcp` по HTTP: одно подключение на связь с
+`initialize` и сессией MCP (`eve/packages/eve/src/runtime/connections/mcp-client.ts:54-80`);
+заголовки и токен; события `authorization.*` при отказе.
+
+**iva-core.** `packages/iva-core/src/mcp-client.ts:18-111`; тип связи —
+`types.ts:609-620`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Рукопожатие MCP | ВЫКИНУТО: `tools/list` и `tools/call` уходят без `initialize` и `Mcp-Session-Id` (`mcp-client.ts:18-52`). Прокси плагинов на такой запрос отвечает 400 «Server not initialized» (`services/mcp-proxy/proxy.ts:300-316`), а `listTools` глотает ошибку и отдаёт пустой список (`mcp-client.ts:95-97`). Следствие: MCP-инструменты плагинов молча пропадают; userbot (`services/telegram-userbot/serve.py:269`, FastMCP) отвечает так же, если сервер не stateless — проверить в B. |
+| Верхнеуровневые `headers` связи | ВЫКИНУТО: тип знает только `auth.headers` (`types.ts:616-619`). Следствие: ключи плагинов из `headers` (`plugin-build.ts:547`) до сервера не доходят. |
+| Кеш списка инструментов | новое: 30 с (`mcp-client.ts:75`). |
+
+### 10. `eve/extension` — `defineExtension`
+
+**Что берёт Ива.** Сборка плагина монтирует его extension в версию как
+`agent/extensions/<ns>.ts` (`scripts/lib/plugin-build.ts:104`, `:455-470`); в git вход
+используется только тестами (`scripts/lib/plugin-build-eve.test.ts:154`).
+**eve.** Монтаж `extensions/<ns>.ts` находит discover (`eve/packages/eve/src/discover/extensions.ts:124-148`).
+**iva-core.** `packages/iva-core/src/extension.ts:1-3` — только `defineExtension`;
+`loadAgentApp` (`server.ts:167-284`) папку `agent/extensions` не читает.
+`packages/iva-core/bin/eve.js:60-101` пишет инструменты extension в `.eve/agent-summary.json`, но сервер их не
+регистрирует.
+
+**Вердикт.** ВЫКИНУТО. Следствие: инструменты кодовых плагинов не попадают к модели,
+хотя сводка сборки их перечисляет.
+
+### 11. `eve/hooks` — `defineHook`, `HookContext`
+
+**Что берёт Ива.** `agent/hooks/trace.ts:528-556` (`*`), `agent/hooks/usage.ts:127-170`
+(`step.completed`, `subagent.event`), `agent/hooks/transcript.ts:13-17`
+(`message.completed`), `agent/hooks/model-auth.ts:6-20` (`turn.failed`, `step.completed`).
+
+**eve.** Хуки зовутся после канала и записи в поток, с ожиданием, по одному событию
+(`eve/packages/eve/src/execution/workflow-steps.ts:430`); у события есть `meta.id`
+(одна печать на событие, `protocol/message.ts:1694-1700`).
+
+**iva-core.** `server.ts:359-371`, вызов — `void dispatchHooks` (`server.ts:499`).
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| Хуки по типу и `*` | держит: `server.ts:361-368`. |
+| Ожидание и порядок | изменено: без ожидания (`server.ts:499`). Следствие: строки Trace и расхода одного хода могут лечь не по порядку, а Trace о `turn.completed` — после следующего хода. |
+| `meta` события | ВЫКИНУТО: `meta` не ставится (`types.ts:564`, необязательное). Следствие: в Иве `meta` не читается — не задето. |
+| `subagent.event` | изменено: не шлётся, субагентов нет. Следствие: ветки `trace.ts:547-552` и `usage.ts:147-170` мертвы. |
+
+### 12. `eve/instructions` — `defineDynamic`, `defineInstructions`
+
+**Что берёт Ива.** 11 динамических инструкций на `turn.started`; две из них с
+`role: "user"` (`agent/instructions/now.ts:38`, `agent/instructions/41-helper-outcomes.ts:11`).
+**eve.** Новая карта на каждый ход, системные куски держатся до конца хода, куски `user`
+ложатся в историю перед ходом
+(`eve/packages/eve/src/context/dynamic-instruction-lifecycle.ts:100-165`,
+`execution/workflow-steps.ts:520-524`).
+**iva-core.** `server.ts:118-165`, вставка `user`-кусков перед сообщением хода —
+`server.ts:526-531`.
+
+**Вердикт.** держит: та же точка (`turn.started`), те же роли, `user`-куски так же
+остаются в истории. Ошибка резолвера глотается (`server.ts:155`), как в eve.
+
+### 13. `eve/instrumentation` — `defineInstrumentation`
+
+**Что берёт Ива.** `agent/instrumentation.ts:39-117`: `recordInputs: false`,
+`recordOutputs: false` (`:40-41`) — чтобы содержимое ходов не попало в телеметрию — и
+`setup()` до приёма HTTP (`:42-116`: TZ, `ASSISTANT_DATA_DIR`, миграция расписаний после
+проверки здоровья). OTel-экспортёр Ива не регистрирует (`agent/instrumentation.ts:22-26`).
+
+**Машины и обещания eve.**
+
+- `defineInstrumentation` помечает объявление
+  (`eve/packages/eve/src/public/instrumentation/index.ts:199-203`); поля `functionId`,
+  `events["step.started"]`, `recordInputs`/`recordOutputs` (по умолчанию `false`),
+  `traceChannelRequests`, `setup` (`index.ts:146-182`).
+- Сгенерированный плагин сервера на старте регистрирует конфиг и ждёт `setup(context)` до
+  первого запроса, ошибку не перехватывает
+  (`eve/packages/eve/src/internal/application/compiled-artifacts.ts:511-526`,
+  `eve/packages/eve/src/instrumentation/config.ts:15-35`).
+- `recordInputs`/`recordOutputs` уходят в `experimental_telemetry` каждого вызова модели с
+  `isEnabled: true` (`config.ts:24-29`, `eve/packages/eve/src/instrumentation/runtime.ts:349-362`,
+  `:383-395`); без экспортёра спаны никуда не пишутся.
+
+**iva-core.** `defineInstrumentation` — `packages/iva-core/src/definitions.ts:236-240` (тип
+знает только `setup`); загрузка — `server.ts:263-268`; вызов — `server.ts:343-347`.
+
+**Вердикты.**
+
+| Обещание | Вердикт |
+|---|---|
+| `setup()` до приёма запросов | держит: `await` до `listen` (`server.ts:343-347`); аргумента `context` нет, `setup()` Ивы его не берёт. |
+| Ошибка `setup()` | изменено: пишется в журнал, сервер стартует (`server.ts:344-346`). Следствие: не задето — `setup()` Ивы ловит свои ошибки сам (`agent/instrumentation.ts:73-116`). |
+| `recordInputs: false`, `recordOutputs: false` | держит: поля не читаются, телеметрии AI SDK нет вовсе — в `streamText` нет `experimental_telemetry` (`tool-loop.ts:355-361`). Содержимое ходов никуда не пишется, как Ива и задумала. |
+| Телеметрия вызова модели (`isEnabled`, `functionId`, `events["step.started"]`, `traceChannelRequests`) | изменено: ничего из этого нет. Следствие: Ива этих полей не задаёт — сейчас не задето; подключить OTel-экспортёр к ходам модели теперь нечем. |
+
+### 14–15. `eve/sandbox`, `eve/sandbox/just-bash` — `defineSandbox`, `justbash`
+
+**Что берёт Ива.** `agent/sandbox.ts:9-11`: песочница just-bash «только для стейджинга
+вложений и сидинга файлов скиллов» (`agent/sandbox.ts:4-8`).
+**eve.** `execution/sandbox/*`; файлы динамических скиллов лежат в песочнице
+(`eve/packages/eve/src/execution/tools/load-skill.ts:31-38`).
+**iva-core.** `definitions.ts:119-234` описывает just-bash, но `loadAgentApp` файл
+`agent/sandbox.ts` не грузит и `create()` никто не зовёт; `getSandbox` всегда отказывает
+(`server.ts:494`).
+
+**Вердикт.** изменено: песочницы нет. Следствие: вложения не задеты (вход 8), файлы
+скиллов не сеются (вход 17).
+
+### 16. `eve/schedules` — `defineSchedule`
+
+**Что берёт Ива.** Четыре расписания с `run({ waitUntil })`:
+`agent/schedules/jobs-watchdog.ts:10-14`, `memory-night.ts:6-9`, `proactive.ts:17-21`,
+`reminders.ts:16-22`.
+
+**eve.** Расписание — задача Nitro. Диспетчер ждёт все `waitUntil` до конца задачи
+(`eve/packages/eve/src/internal/nitro/routes/schedule-task.ts:58-62`,
+`channel/schedule.ts:84-115`). Nitro не запускает задачу с тем же именем, пока прошлая жива
+(`node_modules/nitro/dist/runtime/internal/task.mjs:13-39`, nitro 3.0.260610-beta, вне git).
+
+**iva-core.** `croner` без защиты, `waitUntil` — `void` (`server.ts:1176-1193`); при
+`IVA_HEALTH_PROBE` расписания не стартуют (`server.ts:1178`).
+
+**Вердикт.** изменено: наложение запусков движок больше не запрещает. Следствие: держат
+только собственные замки Ивы — бронь Job (`JobRun.tla`, `agent/lib/schedule-runner.ts`) и
+сериализация тика напоминаний (`agent/schedules/reminders.ts:25`); расписание без
+своего замка стартует поверх живого.
+
+### 17. `eve/skills` — `defineDynamic`, `defineSkill`
+
+**Что берёт Ива.** Живые скиллы владельца и плагинов на каждый ход
+(`agent/skills/custom.ts:67-75`); у записи поля `description`, `markdown`, `files`
+(`agent/lib/custom-skills.ts:29-34`).
+**eve.** `load_skill` для динамического скилла читает пакет из песочницы, для авторского —
+`markdown` (`eve/packages/eve/src/execution/tools/load-skill.ts:21-46`).
+**iva-core.** Каталог в system-части — `server.ts:513-538`; `load_skill` отдаёт
+`skill.content` и имена файлов (`tool-broker.ts:435-451`).
+
+**Вердикт.** ВЫКИНУТО: у динамического скилла нет `content`, есть `markdown`. Следствие:
+модель видит скилл владельца или плагина в каталоге, зовёт `load_skill` и получает пустую
+инструкцию; файлы пакета — только имена. Статические скиллы `agent/skills/*/SKILL.md`
+разбираются в `content` (`server.ts:85-98`) и держат.
+
+### 18. `eve/core/tool-loop` — `getActiveBrokerEnv` (в тестах ещё `runToolLoop`, `createToolLoopHarness`, `classifyModelCallError`, `emitRecoverableFailedTurn`)
+
+**Что берёт Ива.** ACP-модель берёт адрес и токен брокера, эпоху свёртки и колбэк прогресса
+из `AsyncLocalStorage` текущего шага (`agent/provider.ts:56`, `:993-1003`, `:1078-1081`).
+**В eve** входа не было; цикл шагов был `eve/packages/eve/src/harness/tool-loop.ts`.
+**iva-core.** `tool-loop.ts:21-27`, установка — `tool-loop.ts:345-353`.
+**Вердикт.** новое. Машина цикла шагов — P2.
+
+### 19. `eve/core/compaction` — `compactMessages`, `renderResumptionReplay` (только тесты)
+
+**В eve** входа не было; свёртка — `eve/packages/eve/src/harness/compaction.ts`,
+фоновая — `harness/background-compaction.ts`.
+**iva-core.** `packages/iva-core/src/compaction.ts`.
+**Вердикт.** новое. Отличия от eve, которые задевают Иву:
+
+| Обещание eve | Вердикт |
+|---|---|
+| Прошлый пересказ идёт отдельным блоком (`harness/compaction.ts:370-391`) | изменено: блок всегда `(none)` (`compaction.ts:436-438`), прошлый пересказ попадает в стенограмму как обычное сообщение и режется до 3 800 знаков (`compaction.ts:253`). Следствие: каждая свёртка теряет хвост прошлого пересказа — факты старше двух свёрток тают. |
+| Хвост без следов инструментов (`harness/compaction.ts:398-420`) | изменено: хвост хранит `tool`-сообщения, режется только по границе `tool` (`compaction.ts:217-225`). Следствие: держит пары вызов/результат, хвост тяжелее. |
+| Фоновый пересказ сверяется отпечатком истории (`harness/background-compaction.ts:63-67`) | изменено: сверка по эпохе и числу сообщений (`tool-loop.ts:29-64`, `:508`). Следствие: покрыто `specs/AcpCompactionRotation.tla`. |
+| Описание в `CONTEXT.md`: «`/compact` ставит пометку, своей свёртки между ходами у Ивы нет» | изменено: `/compact` сворачивает сразу (`server.ts:703-860`), фоновая свёртка идёт между ходами (`tool-loop.ts:481-535`). Следствие: глоссарий отстал от кода. |
+
+### 20. `eve/core/tool-broker` — `ToolBroker`, `createActionResultEvent` (только тесты)
+
+**В eve** входа не было; инструменты собирались в `harness/tools.ts` и
+`execution/node-step.ts`. ACP-агент ходит в брокер по HTTP `/iva/v1/broker/*`
+(`server.ts:958-986`) с токеном из входа 18.
+**Вердикт.** новое; машина грантов — P2.
+
+### 21. `eve/core/server` — `startIvaServer` (только тесты)
+
+**В eve** входа не было: хостом был Nitro, сессией — durable workflow
+(`eve/packages/eve/src/execution/*`). Боевой вход сервера пишет `packages/iva-core/bin/eve.js:103-114`.
+**Вердикт.** новое; машины сессий, очереди и потока — P2.
+
+### 22. `eve/core/mcp-client` — `rankConnectionTools` (только тест)
+
+**В eve** входа не было; поиск связей — `eve/packages/eve/src/execution/tools/connection-search.ts`.
+**Вердикт.** новое; клиент — вход 9.
+
+## Класс T2334: граница хода и запрос ввода
+
+Обещание eve: поток хода кончается на `session.waiting`, `session.completed` или
+`session.failed` (`eve/packages/eve/src/protocol/message.ts:797-804`); каждый исход хода
+заканчивается одним из них (`harness/emission.ts:166-240`, `harness/cancelled-turn-emission.ts:25`);
+ход, ждущий человека, шлёт `input.requested`, ответ — `input.resolved`
+(`protocol/message.ts:268-305`); ход на пределе сессии паркуется запросом ввода
+`kind: "session-limit"` (`harness/session-limit-continuation.ts:15-18`).
+
+Кто в Иве на это опирается:
+
+- `scripts/lib/reminder-turn.ts:296-310` (граница), `:249-263` (`session-limit`), `:461-469`
+  («stream ended without a session boundary»);
+- `agent/lib/helper-snapshot.ts:18-26` (`input.requested` → `failed`, «помощник ждал
+  ответа»), `:49` (`sequence` у `turn.*`);
+- `agent/channels/telegram.ts:616-655` (вопрос и его закрытие), `:732-746` (`session.waiting`);
+- `agent/lib/run-status.ts:580` и `agent/lib/telegram-acceptance.ts:694` (открытые запросы
+  решают, reply — ответ или новое сообщение);
+- `agent/hooks/trace.ts:221-234` (учёт открытых запросов).
+
+| Событие | eve, 951deb0c | iva-core, 03895940 | iva-core, c3835f97 | Вердикт на c3835f97 |
+|---|---|---|---|---|
+| `session.waiting` после `turn.completed` | да | да | да (`server.ts:608-612`) | держит |
+| `session.waiting` после `turn.cancelled` | да | нет | да (`server.ts:591-595`, `:628-632`) | держит |
+| `session.failed` после `turn.failed` | да или `session.waiting` | нет | да, всегда (`server.ts:645-654`) | изменено: восстановимый провал тоже терминальный. Следствие: сбой модели снимает очередь и исходы помощников всей сессии (вход 1) |
+| Поток ждёт границу `session.*` | да | закрывался на `turn.*` | да (`server.ts:1068-1113`) | держит |
+| `sequence` у `turn.*` | да | нет у `completed`/`cancelled`/`failed` | да | держит (сдвиг на единицу — вход 1) |
+| `input.requested` / `input.resolved` | да | нет | нет | ВЫКИНУТО. Следствие: Ива не может спросить владельца, `helper-snapshot` никогда не ставит исход «ждал ответа» (входы 3, 5, 8) |
+| `input.requested` `kind: "session-limit"` | да | нет | нет | ВЫКИНУТО намеренно (`d86a661a`): предела сессии нет. Следствие: ветка `reminder-turn.ts:249-263` мертва, её можно снять |
+
+На `03895940` (после отката `7acd039a`) iva-core слал `session.waiting` только после
+`turn.completed`, а поток закрывался на `turn.*`. Отменённый и проваленный ход напоминания
+падал с «stream ended without a session boundary»; `03895940` обходил это в `reminder-turn`,
+принимая `turn.completed` за границу, и спасал только завершённый ход. Потом `ce04b4f2`
+откатил обход, а `c3835f97` заново применил `cc10e9d8`: iva-core шлёт `session.*` на всех
+исходах, поток ждёт границу. Хвост класса на `c3835f97` — запрос ввода: его нет.
+
+## P2. Новые неявные машины iva-core
+
+Каждая — состояние, которое iva-core держит само и которого в eve не было в таком виде.
+
+### Сессия — `SessionManager.status`
+
+`packages/iva-core/src/sessions.ts:14-26`. Состояния: `idle`, `running`, `waiting`, `reset`.
+
+- `idle → running` — `beginTurn` (`sessions.ts:196-208`); `running → idle` — `endTurn`
+  (`sessions.ts:210-220`); любое → `reset` — `reset` (`sessions.ts:243-259`).
+- `waiting` объявлено и нигде не ставится.
+- Холодная загрузка после рестарта: `running → idle`, `backgroundInFlight → false`
+  (`sessions.ts:84-93`).
+- Файл с `status: "reset"` читается как «сессии нет» (`sessions.ts:83`).
+- Инварианты-кандидаты: один активный ход на сессию; после `reset` ни один ход не
+  пишет историю сессии; `status = running` ⇒ ход есть в `activeTurns`.
+
+### Активный ход и отмена — `activeTurns`
+
+`sessions.ts:28-32`, `:46`. `cancelTurn` (`sessions.ts:222-233`): нет сессии →
+`no_active_session`; нет хода → `no_active_turn`; чужой `turnId` → `already_settled`;
+иначе отзыв гранта и `abort` → `cancelling`. Счётчик ходов `turnSeq` растёт до создания
+`turnId` (`sessions.ts:203`).
+
+### Очередь сессии — `sessionQueues`
+
+`server.ts:664-694`. Цепочка промисов на сессию: ходы и `/compact` (`server.ts:707`)
+идут строго по одному, ошибка не рвёт цепочку, хвост удаляется, когда цепочка пуста.
+`cancel`/`steer` сначала отменяют текущий ход (`server.ts:686-688`). Склейки нет (вход 5).
+
+### Токены продолжения — `continuations.json`
+
+`sessions.ts:48-69`, `:131-146`, `:254-257`. Карта «токен → сессия» на диске. `rekey`
+добавляет токен, старые не убирает (`sessions.ts:143-146`); сброс удаляет все токены
+сессии. В группах каждый ответ бота добавляет запись (`packages/iva-core/src/telegram.ts:771-780`),
+карта растёт без предела.
+
+### Журнал и поток событий
+
+`sessions.ts:161-194`, `server.ts:1044-1114`. В журнале не больше 400 событий
+(`sessions.ts:34`), дельты `message.appended`/`reasoning.appended` не хранятся
+(`sessions.ts:164-169`). Поток закрывается, когда одновременно: сессия не `running`,
+очереди нет, в журнале есть граница (`server.ts:1068-1077`, `:1094-1106`); живой подписчик
+закрывается на первой новой границе (`server.ts:1090-1092`).
+
+### Гранты брокера — `ToolBroker.grants`
+
+`packages/iva-core/src/tool-broker.ts:230`, `:246-281`. Грант выдаётся на ход
+(`server.ts:541-550`), отзывается в `finally` (`server.ts:657`) и при отмене
+(`sessions.ts:230`). Отзыв делает `abort` контроллера хода (`tool-broker.ts:258-264`).
+Срок — 30 минут (`tool-broker.ts:252`); `verifyGrant` удаляет протухшие при проверке
+(`tool-broker.ts:266-281`). Следствие: ход ACP дольше 30 минут получает 401 на вызовы
+инструментов через HTTP-брокер, хотя ход жив; вызовы из AI SDK идут мимо проверки
+(`tool-loop.ts:197-199`).
+
+### Свёртка — `SessionCompactionState`
+
+`tool-loop.ts:86-96`, `:23` (`activeBackgroundCompactions`, память процесса). Поля:
+`compactionEpoch`, `manualRequested`, `backgroundInFlight` (в файл не пишется,
+`sessions.ts:153-154`), `pendingSummary`/`pendingCompactedCount`/`pendingAtMessageCount`,
+`lastKnown*`. Переходы: пересказ перед шагом (`tool-loop.ts:270-316`), фоновый пересказ
+после хода (`tool-loop.ts:481-535`), применение готового (`tool-loop.ts:29-64`), `/compact`
+сразу (`server.ts:703-860`), ожидание фонового при `/compact` (`tool-loop.ts:259-268`).
+Модель: `specs/AcpCompactionRotation.tla`. `sessions.requestCompaction`
+(`sessions.ts:235-241`) нигде не зовётся.
+
+### Цикл шагов
+
+`tool-loop.ts:230-538`. Шаг: отмена? → модель → свёртка перед шагом → `step.started` →
+до трёх попыток вызова модели с паузами 5 и 10 с (`tool-loop.ts:338-427`, классификатор —
+`:142-181`) → история → `step.completed` → `message.completed`, если был текст → выход,
+если `finishReason` не `tool-calls`. Точки отмены: `tool-loop.ts:231`, `:264`, `:339`, `:363`.
+Повторная попытка шлёт дельты заново: канал получает текст прерванной попытки дважды
+(`tool-loop.ts:342`, `:379-383`). Инструменты AI SDK выполняет внутри потока
+(`tool-loop.ts:197-199`), поэтому сбой потока после вызова инструмента повторит и вызов —
+проверить в B на инструментах с побочным действием (отправка, запись в Vault).
+
+### Список дел — `grant.todos`
+
+`tool-broker.ts:45`, `:453-477`. Живёт ровно один ход (вход 3).
+
+### Кеш MCP
+
+`mcp-client.ts:58-98`. Кеш списка на 30 с; при ошибке — прошлый кеш или пустой список
+без сообщения.
+
+### Расписания
+
+`server.ts:1176-1201`. `croner` на каждое расписание; остановка — `close()`; без защиты от
+наложения (вход 16).
+
+### Состояние канала в сессии
+
+`server.ts:465-467`, `:373-412`. `channelState` сливается с `opts.state` на каждом `send`;
+обработчик события получает тот же объект и сохраняет сессию после себя
+(`server.ts:408`). Параллельные обработчики пишут один объект без порядка (вход 5).
+
+## P3. Подсистемы с состоянием и модели в specs/
+
+Вход для задач B. «Модель есть» — файл в `specs/`; «расходится» — модель описывает eve или
+код до R277, и её надо сверить с iva-core.
+
+| Подсистема с состоянием | Код | Модель в specs/ | Что сверить или смоделировать |
+|---|---|---|---|
+| Машина событий хода и граница | `server.ts:454-662`, `tool-loop.ts:207-541` | `TurnLifecycle.tla` (сторона клиента), `ReminderSilence.tla` | Модели нет у стороны iva-core: порядок `turn.*` → `session.*` на всех исходах |
+| Сессия, активный ход, отмена, сброс | `sessions.ts` | нет; Ива-сторона сброса — `ResetEpoch.tla` | Новая модель: `status`, `activeTurns`, `reset` посреди хода, холодная загрузка |
+| Очередь сессии и политика хода | `server.ts:664-694` | `QueueDrain.tla` (Bridge) | Новая модель: цепочка, `steer`/`queue`, отсутствие склейки |
+| Доставка событий каналу и хукам | `server.ts:359-412`, `:497-503` | нет; `TelegramProgress.tla`, `ProgressMessage.tla`, `ChatRecord.tla`, `DraftStop.tla` моделируют сторону Ивы | Новая модель: параллельные обработчики против записи чата и сообщения о ходе |
+| Вопрос владельцу (HITL) | нет в iva-core; Ива — `agent/lib/telegram-question.ts`, `agent/channels/telegram.ts:616-655` | `ButtonTap.tla` (кнопки Bridge), `TelegramProgress.tla` (`input.requested`) — расходятся | Решить: вернуть HITL или снять мёртвый код; модель после решения |
+| Предел хода и последний шаг | `server.ts:552-556`, `tool-loop.ts:230` | `TurnLimitCompaction.tla` — описывает eve, расходится; `HelperRun.tla` | Сверить с iva-core: нет итога на пределе, нет `step-limit`, нет предела токенов |
+| Свёртка и ротация ACP | `tool-loop.ts:23-96`, `:259-316`, `:481-535`, `compaction.ts`, `server.ts:703-860` | `AcpCompactionRotation.tla`, `AcpSessionLifecycle.tla` | Добавить потерю прошлого пересказа и `/compact` во время хода |
+| Гранты брокера | `tool-broker.ts:246-281` | нет | Новая модель: срок 30 минут против долгого хода ACP, отзыв и `abort` |
+| Токены продолжения | `sessions.ts:131-146`, `telegram.ts:771-780` | `GroupAndAssignments.tla` (группы со стороны Ивы) | Новая модель: рост карты, сброс, `rekey` в группах |
+| Расписания | `server.ts:1176-1193` | `JobRun.tla`, `ScheduleTool.tla`, `Proactive.tla`, `ReminderLifecycle.tla` | Сверить, что каждое расписание держит свой замок без защиты Nitro |
+| MCP-связи | `mcp-client.ts` | `UserbotLogin.tla` (вход userbot), `PluginMode.tla` | Проверить `initialize`; модель не нужна, нужна правка или тест |
+| Скиллы и `load_skill` | `server.ts:513-538`, `tool-broker.ts:435-451` | нет | Модель не нужна: правка поля `markdown` и тест |
+| Список дел `todo` | `tool-broker.ts:453-477` | нет | Решить, нужен ли список сессии |
+| Помощник: снимок и отмена | `agent/lib/helper-tick.ts`, `helper-snapshot.ts`, `client.ts:258-338` | `HelperRun.tla`, `HelperOutcome.tla` | Сверить статусы отмены и окно журнала в 400 событий |
+| Запись чата и Bridge | `agent/lib/run-status.ts`, `scripts/poller/*` | `ChatRecord.tla`, `QueueDrain.tla`, `MultiBotPoll.tla`, `RestartRecovery.tla`, `DeferredRestart.tla` | Сверить `RestartRecovery.tla`: карантина workflow-хранилища больше нет |
