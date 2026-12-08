@@ -8,13 +8,15 @@ import fc from "fast-check";
 const dir = mkdtempSync(join(tmpdir(), "iva-schedule-store-"));
 process.env.ASSISTANT_DATA_DIR = dir;
 const store = await import("./reminder-store.ts");
-const { recordAlert } = await import("../../packages/alert-state/index.ts");
-/** Ребёнок с Alert о брошенном срабатывании отработал: дроссель хранит факт отправки. */
-async function alerted(id: string): Promise<void> {
+/** Тихий повтор брошенного срабатывания отработал и записал исход в строку. */
+async function retried(id: string): Promise<void> {
   const row = (await store.list()).find((candidate) => candidate.id === id);
   assert.ok(row);
-  const { key, essence } = store.abandonedAlertKey(row, false);
-  assert.equal(recordAlert(dir, key, essence), true);
+  await store.recordDelivery(id, {
+    firedAt: row.firedAt,
+    delivered: true,
+    error: null,
+  });
 }
 after(() => rmSync(dir, { recursive: true, force: true }));
 beforeEach(() => {
@@ -169,9 +171,9 @@ test("text claim expires at the existing run-status stale boundary", async () =>
   // За границей срабатывание без исхода закрывает тик; до этого строку заново не берут.
   assert.deepEqual(await store.fireDue(now + RUN_STALE_MS, 5), []);
   assert.equal((await store.closeAbandoned(now + RUN_STALE_MS)).length, 1);
-  // Закрытую строку не берут, пока Alert о брошенном срабатывании не ушёл (AlertBeforeDrop).
+  // Закрытую строку не берут, пока тихий повтор брошенного срабатывания не завершился (RetryBeforeDrop).
   assert.deepEqual(await store.fireDue(now + RUN_STALE_MS, 5), []);
-  await alerted("r-expire");
+  await retried("r-expire");
   assert.equal((await store.fireDue(now + RUN_STALE_MS, 5)).length, 1);
 });
 
@@ -200,7 +202,7 @@ test("a live text session pulse extends overlap protection beyond its initial st
     1,
   );
   assert.deepEqual(await store.fireDue(now + 2 * RUN_STALE_MS - 1, 5), []);
-  await alerted("r-long");
+  await retried("r-long");
   assert.equal((await store.fireDue(now + 2 * RUN_STALE_MS - 1, 5)).length, 1);
 });
 

@@ -19,7 +19,15 @@ import {
   recordFact,
   type JobFact,
 } from "./job-facts.ts";
-import { REMINDER_ABANDONED, type Reminder } from "./reminder-store.ts";
+import {
+  REMINDER_ABANDONED,
+  add as addReminder,
+  closeAbandoned,
+  commandFile,
+  fireDue,
+  recordDelivery,
+  type Reminder,
+} from "./reminder-store.ts";
 import { tempDir } from "../../scripts/fixtures/temp-dir.ts";
 
 const NOW = Date.UTC(2026, 8, 13, 12, 0, 0);
@@ -332,12 +340,20 @@ test("снятое расписание не попадает в открыты�
   assert.equal(openFailuresMarkdown(failures), "");
 });
 
-test("брошенное срабатывание, закрытое тиком, — открытый провал; опоздавший факт его снимает", () => {
+test("брошенное срабатывание не открывает 40-open-failures до 3 неудач повтора; после 3 неудач появляется 1 строка", () => {
   const abandoned = reminder({ delivered: null, error: REMINDER_ABANDONED });
+  // До исчерпания 3 попыток тихого повтора строка в 40-open-failures не попадает.
+  assert.deepEqual(openReminderFailures([abandoned], NOW), []);
+  // После 3 неудач повтора (delivered=false, error) — одна строка в 40-open-failures.
+  const exhausted = reminder({
+    delivered: false,
+    error: "abandoned: failed after 3 retries (HTTP 503)",
+  });
   assert.deepEqual(
-    openReminderFailures([abandoned], NOW).map((failure) => failure.reason),
-    [REMINDER_ABANDONED],
+    openReminderFailures([exhausted], NOW).map((failure) => failure.reason),
+    ["abandoned: failed after 3 retries (HTTP 503)"],
   );
+  // Успешный повтор или опоздавший факт доставки снимают провал.
   assert.deepEqual(
     openReminderFailures([{ ...abandoned, delivered: true }], NOW),
     [],
@@ -350,4 +366,66 @@ test("брошенное срабатывание, закрытое тиком, 
     ),
     [],
   );
+});
+
+test("T2307 P1: провал команды в commandFile виден в openFailures и 40-open-failures только после 3 неудач повтора", async () => {
+  const dir = tempDir("t2307-command-open-failures-");
+  const previous = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = dir;
+  try {
+    const file = commandFile();
+    const start = Date.now() - 10 * 60_000;
+    await addReminder(
+      {
+        id: "c-abandoned",
+        text: "exit 7",
+        schedule: { kind: "at", atMs: start },
+      },
+      { file },
+    );
+    await fireDue(start, 5, file);
+    const abandonedAt = start + 5 * 60_000;
+    await closeAbandoned(abandonedAt, file);
+
+    // До 3 неудач повтора (delivered=null, error=REMINDER_ABANDONED) -> ноль строк.
+    assert.deepEqual(await openFailures({ dir, now: abandonedAt }), []);
+
+    // После 3 неудач повтора command.ts записывает delivered=false и error про 3 повтора.
+    await recordDelivery(
+      "c-abandoned",
+      {
+        firedAt: start,
+        delivered: false,
+        error: "abandoned: failed after 3 retries (exit 7)",
+      },
+      { file },
+    );
+    const failures = await openFailures({ dir, now: abandonedAt + 60_000 });
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0]?.source, "reminder");
+    assert.equal(failures[0]?.name, "reminder-c-abandoned");
+    assert.equal(
+      failures[0]?.reason,
+      "abandoned: failed after 3 retries (exit 7)",
+    );
+
+    const instruction = await import("../instructions/40-open-failures.ts");
+    const resolve = instruction.default.events["turn.started"];
+    assert.ok(resolve, "инструкция слушает turn.started");
+    const resolved = await resolve(null, {} as never);
+    const markdown = (resolved as { markdown?: string } | null)?.markdown ?? "";
+    const bullets = markdown
+      .split("\n")
+      .filter((entry) => entry.startsWith("- "));
+    assert.equal(
+      bullets.length,
+      1,
+      `ожидалась 1 строка, получили:\n${markdown}`,
+    );
+    assert.match(bullets[0] ?? "", /reminder-c-abandoned/u);
+    assert.match(bullets[0] ?? "", /abandoned: failed after 3 retries/u);
+  } finally {
+    if (previous === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = previous;
+  }
 });

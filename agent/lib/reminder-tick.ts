@@ -11,11 +11,9 @@
 //
 // Тик живёт в процессе агента и умирает вместе с ним. Своих идущих детей он держит в памяти
 // (TickMemory): такое срабатывание срок жизни не закрывает. Строку, которую взял упавший агент,
-// следующий тик закрывает причиной, когда срок жизни истёк. Alert о ней тик отдаёт ребёнку на
-// каждом проходе, пока дроссель Alert (packages/alert-state) не хранит факт отправки: падение
-// между причиной и ребёнком долг не стирает. Пока долг не погашен, строку не берут на новый
-// срок и не убирают (alertOwed). Текст напоминания заново не уходит
-// (specs/ReminderLifecycle.tla).
+// следующий тик закрывает причиной, когда срок жизни истёк, и молча повторяет обычным ходом
+// (или пропускает близкий cron), без системного Alert владельцу. Пока повтор не завершился,
+// строку не берут на новый срок и не убирают (needsAbandonedRetry, specs/ReminderLifecycle.tla).
 //
 // Пульс тика — mtime файла data/reminders.tick: он обновляется после удачного взятия, и по
 // нему `iva doctor` и remind list говорят, жив ли диспетчер.
@@ -23,14 +21,17 @@ import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir } from "./data-dir.ts";
 import {
+  ABANDONED_RETRY_LIMIT,
   ReminderStoreError,
+  claimAbandonedRetry,
+  clearAbandonedRetry,
   commandFile,
   commandTimeoutMs,
   reminderFile,
-  alertOwed,
   closeAbandoned,
   fireDue,
   list,
+  needsAbandonedRetry,
   recordDelivery,
   sweepFired,
   type Reminder,
@@ -48,8 +49,6 @@ import {
 
 /** Строк за тик; остальное заберёт следующий тик. */
 export const REMINDER_CLAIM_LIMIT = 5;
-/** Срок ребёнка с Alert о брошенной строке: одной отправке в Telegram его хватает с запасом. */
-const ALERT_TIMEOUT_MS = 120_000;
 /** Тик старше этого — планировщик не жив. */
 export const REMINDER_TICK_STALE_MS = 3 * 60_000;
 
@@ -76,14 +75,14 @@ export function readTickPulse(dir?: string): number | null {
 }
 
 /**
- * Дети этого процесса агента, которые ещё идут: ребёнок срабатывания и ребёнок с Alert, по
- * ключу «файл, id, firedAt». Память умирает вместе с агентом; после перезапуска действует срок.
+ * Дети этого процесса агента, которые ещё идут (срабатывание или тихий повтор брошенной
+ * строки), по ключу «файл, id, firedAt». Память умирает вместе с агентом; после перезапуска
+ * действует срок жизни.
  */
 export type TickMemory = {
   readonly firing: Set<string>;
-  readonly alerting: Set<string>;
 };
-const memory: TickMemory = { firing: new Set(), alerting: new Set() };
+const memory: TickMemory = { firing: new Set() };
 const childKey = (file: string, row: Reminder) =>
   `${file}\0${row.id}\0${row.firedAt}`;
 
@@ -291,50 +290,79 @@ async function fireAndFill(
 }
 
 /**
- * Alert о брошенной строке: ребёнок перечитывает строку, шлёт и пишет факт в дроссель Alert.
- * Пока он идёт, следующий проход второго не зовёт.
+ * Тихий повтор брошенной строки: ребёнок перечитывает строку, запускает обычный ход (или
+ * пропускает близкий cron) и дописывает исход. Пока он идёт, следующий проход второго не зовёт.
  */
-async function alertAbandoned(
+async function retryAbandoned(
   row: Reminder,
   file: string,
   command: boolean,
-  { root, nodeBin, runJob, log, memory: { alerting } }: TickWiring,
+  { root, nodeBin, runJob, log, memory: { firing } }: TickWiring,
 ): Promise<null> {
   const key = childKey(file, row);
-  alerting.add(key);
-  const result = await fireOnce(
-    {
-      name: `reminder-${row.id}-abandoned`,
-      argv: command
-        ? [
-            "scripts/reminders/command.ts",
-            row.id,
-            String(row.firedAt),
-            "abandoned",
-          ]
-        : ["scripts/reminders/fire.ts", row.id, "abandoned"],
-      root,
-      nodeBin,
-      timeoutMs: ALERT_TIMEOUT_MS,
-      log,
-    },
-    runJob,
-  ).finally(() => alerting.delete(key));
-  if (!result.ok)
-    log(
-      `reminders: ${row.id} abandoned, alert not sent: ${fireFailure(result)}`,
+  firing.add(key);
+  try {
+    const result = await fireOnce(
+      {
+        name: `reminder-${row.id}-retry`,
+        argv: command
+          ? [
+              "scripts/reminders/command.ts",
+              row.id,
+              String(row.firedAt),
+              "abandoned",
+            ]
+          : ["scripts/reminders/fire.ts", row.id, "abandoned"],
+        root,
+        nodeBin,
+        timeoutMs: command ? commandTimeoutMs(row) + 10_000 : null,
+        killGraceMs: command ? 0 : undefined,
+        log,
+      },
+      runJob,
     );
-  return null;
+    const after = (await list(file)).find(
+      (candidate) => candidate.id === row.id,
+    );
+    if (
+      after === undefined ||
+      after.firedAt !== row.firedAt ||
+      !needsAbandonedRetry(after)
+    )
+      return null;
+    if (result.ok) return null;
+    releaseReminderStatus(after, log);
+    const failure = fireFailure(result);
+    if (result.error !== undefined && row.firedAt !== null) {
+      const claim = await claimAbandonedRetry(row.id, row.firedAt, file);
+      if (claim.exhausted || claim.attempt >= ABANDONED_RETRY_LIMIT) {
+        const recorded = await recordOutcome(
+          row,
+          {
+            delivered: false,
+            error: `abandoned: failed after ${ABANDONED_RETRY_LIMIT} retries (${failure})`,
+          },
+          log,
+          file,
+        );
+        if (recorded) await clearAbandonedRetry(row.id, file);
+      }
+    }
+    log(`reminders: ${row.id} abandoned retry failed: ${failure}`);
+    return null;
+  } finally {
+    firing.delete(key);
+  }
 }
 
-/** Закрытые строки без факта Alert и без идущего ребёнка с Alert: им Alert должен сейчас. */
-function owedAlerts(
+/** Закрытые как брошенные строки без идущего ребёнка: их нужно молча повторить сейчас. */
+function pendingAbandonedRetries(
   rows: readonly Reminder[],
   file: string,
-  alerting: ReadonlySet<string>,
+  firing: ReadonlySet<string>,
 ): Reminder[] {
   return rows.filter(
-    (row) => alertOwed(row, file) && !alerting.has(childKey(file, row)),
+    (row) => needsAbandonedRetry(row) && !firing.has(childKey(file, row)),
   );
 }
 
@@ -371,14 +399,14 @@ export async function runReminderTick(
   }
 
   // После взятия и уборки: закрытая сейчас строка доживает до следующего тика, и ребёнок
-  // с Alert успевает её прочитать. Долг Alert читается из таблицы, а не из закрытых сейчас.
+  // повтора успевает её прочитать. Ожидающие повтора строки читаются из таблицы.
   let abandoned: Reminder[] = [];
-  let owed: Reminder[] = [];
+  let retries: Reminder[] = [];
   try {
     abandoned = await closeAbandoned(nowMs, file, (row) =>
       memory.firing.has(childKey(file, row)),
     );
-    owed = owedAlerts(await list(file), file, memory.alerting);
+    retries = pendingAbandonedRetries(await list(file), file, memory.firing);
   } catch (error) {
     log(`reminders: closing abandoned rows failed: ${message(error)}`);
   }
@@ -397,7 +425,7 @@ export async function runReminderTick(
 
   const completion = Promise.allSettled([
     ...rows.map((row) => fireRow(row, file, command, wiring)),
-    ...owed.map((row) => alertAbandoned(row, file, command, wiring)),
+    ...retries.map((row) => retryAbandoned(row, file, command, wiring)),
   ]).then((outcomes) => {
     outcomes.forEach((outcome, index) => {
       if (outcome.status === "fulfilled") {
@@ -406,9 +434,8 @@ export async function runReminderTick(
         return;
       }
       filled += 1;
-      log(
-        `reminders: ${rows[index]?.id} tick handler threw: ${message(outcome.reason)}`,
-      );
+      const id = rows[index]?.id ?? retries[index - rows.length]?.id;
+      log(`reminders: ${id} tick handler threw: ${message(outcome.reason)}`);
     });
   });
   if (!options.dispatchOnly) await completion;

@@ -305,7 +305,6 @@ parsing, real timer deadlines and the live Telegram client have separate checks.
 LOG_DIR="$PWD/.scratch/draft-stop-results" specs/draft-stop-check.sh
 ```
 
-
 ## ButtonTap
 
 `ButtonTap.tla` models the Bridge's answer to a tap on a model's button (ADR-0015) and was written before the code (`scripts/poller/control.ts`): one button of one message, taps that arrive as updates with new `update_id`s, the in-process memory of taps (button key to the `update_id` that became a message), the edit that marks the button in flight, landing or failing, admission to the queue with the outcomes `owned` and `write-failed` (Telegram hands the same update out again), and restarts of the Bridge that empty the memory. A tap on an already marked button is allowed: that clients refuse a tap on a `disabled` button is not proven, so only the memory guards against a second message.
@@ -765,47 +764,48 @@ steer racing a failing Telegram. Both are rare and neither is repaired by the re
 
 ## ReminderLifecycle
 
-`ReminderLifecycle.tla` models one row of `data/reminders.json` through its firings: a Reminder (`Kind = "at"`) or a Routine (`Kind = "cron"`). The processes that share the row: the minute tick inside the agent (`agent/lib/reminder-tick.ts`, in order: `fireDue`, `sweepFired`, `closeAbandoned`, then the owed Alerts), the fire child (`scripts/reminders/fire.ts`), the Alert children (the same script called with `abandoned`, two slots per firing, so that a child which outlived the agent can meet a new one) and the tick's in-memory continuations, which die with the agent. The agent may crash and restart at any step; a child may die at any step and may also outlive the agent. The liveness window of a firing (`reminderPhase` says `running` until it passes) is one `Expire` step that may happen while the child is still alive. `firing` stands for `firedAt`, the identity every `recordDelivery` compares before it writes. Sending is two steps: Telegram accepts the message, then the sender gets the answer; a lost answer or a transient refusal makes the transport (`scripts/lib/telegram-send.ts`) wait and send the same message again, and the turn never runs again.
+`ReminderLifecycle.tla` models one row of `data/reminders.json` through its firings: a Reminder (`Kind = "at"`) or a Routine (`Kind = "cron"`). The processes that share the row: the second tick inside the agent (`agent/lib/reminder-tick.ts`, in order: `fireDue`, `sweepFired`, `closeAbandoned`, then the pending silent retries), the fire child (`scripts/reminders/fire.ts`), the silent retry children (the same script called with `abandoned`, two slots per firing, so that a child which outlived the agent can meet a new one) and the tick's in-memory continuations, which die with the agent. The agent may crash and restart at any step; a child may die at any step and may also outlive the agent. The liveness window of a firing (`reminderPhase` says `running` until it passes) is one `Expire` step that may happen while the child is still alive. `firing` stands for `firedAt`, the identity every `recordDelivery` compares before it writes. Sending is two steps: Telegram accepts the message, then the sender gets the answer; a lost answer or a transient refusal makes the transport (`scripts/lib/telegram-send.ts`) wait and send the same message again.
 
 The decisions the model carries:
 
-1. A firing left with neither a fact nor a reason is closed by the tick with a reason, and the owner gets an Alert. The row text is not sent again, because the table cannot tell whether the dead child had already sent it.
+1. A firing left with neither a fact nor a reason is closed by the tick with `REMINDER_ABANDONED`, and NEVER sends a system Alert to the owner (`NoSystemAlert`). Instead, it runs one silent retry using the normal reminder turn (or skips quietly for a Routine whose next scheduled run is closer than half its interval). The accepted trade-off is a possible duplicate personal reminder if the previous child delivered text and died before recording the fact.
 2. A firing whose child this agent still runs (`TickMemory`) is not closed by the window: a turn without the chat watch sends no pulse. After a restart the agent knows no children, and the window applies.
-3. The Alert is owed while the row is closed with `REMINDER_ABANDONED`, has no late fact, and the Alert throttle (`packages/alert-state`) holds no fact "Alert sent" for this firing. Every tick pass hands an owed Alert to a child, unless a child this agent runs already has it. A crash erases no debt, and neither does the table: while the row owes its Alert, `fireDue` does not take it again and `sweepFired` does not remove it. A Routine fires its next due after the Alert about the previous one.
-4. The Alert child reads the row and the Alert fact before every attempt of the transport, the repeats after a backoff included (`beforeAttempt`): a fact that landed while the transport waited stops the Alert.
-5. Delivery at the transport is at least once: a lost reminder is worse than a doubled one. One capture is one delivery attempt; the text, or the Alert, goes out again only when Telegram accepted it and the answer was lost, or when its sender died or was forgotten before it recorded the fact.
+3. A retry is pending while the row is closed with `REMINDER_ABANDONED` and has no outcome (`needsAbandonedRetry`). Every tick pass hands a pending retry to a child, unless a child this agent runs already has it. A crash erases no pending retry, and neither does the table: while the row needs its retry, `fireDue` does not take it again and `sweepFired` does not remove it (`RetryBeforeDrop`). A Routine fires its next due after the retry settles (delivered, quietly skipped, exhausted to `40-open-failures`, or resolved by a late fact).
+4. The retry child reads the row before every attempt of the transport, the repeats after a backoff included (`beforeAttempt`): a late fact that landed while the transport waited stops the retry (`NoFalseRetry`).
+5. Delivery at the transport is at least once: a lost reminder is worse than a doubled one. Within one fire child, one capture is one delivery attempt (`OneAttemptPerCapture`); an abandoned firing gets at most one retry delivery (`RetryOnce`), repeated only when the retry child lost track of a send it had made (lost answer, death after Telegram accepted, or an agent crash under a running retry child).
 
 Checked properties:
 
-1. `DeliveredOrReason`: a firing that is over went out or carries its reason.
+1. `DeliveredOrReason`: a firing that is over went out, was silently retried, or carries its reason.
 2. `BoundedOutcome`: no tick walks past an open firing whose window has passed and whose child this agent does not run. `EveryFiringConcludes` (liveness, weak fairness on the tick, the restart, the clock and the children): every taken row gets its outcome, across crashes and restarts too.
 3. `FactOfThisFiring`: the fact in the row is the fact of the firing the row shows; a late result of an older firing is dropped.
 4. `OncePerDue`: one due, one firing.
-5. `OneAttemptPerCapture`: the text of one firing reaches the chat once, and again only after a lost answer.
-6. `AlertOnce`: one abandoned firing, one Alert; a repeat only when a sender lost track of an Alert it had sent (lost answer, death after Telegram accepted, or an agent crash under a running sender).
-7. `NoFalseAlert`: no attempt of an Alert child, first or repeated, goes out for a firing whose fact the row already holds or whose child this agent still runs.
-8. `AlertBeforeDrop`: an abandoned firing does not leave the row before its Alert: neither the next firing of a Routine nor the sweep takes away a firing that still owes it.
-9. `AbandonedAlerted` (liveness): the Alert about an abandoned firing goes out after any crash, unless a late fact of that firing lands first.
+5. `OneAttemptPerCapture`: the initial fire child sends at most once, and again only after a lost answer.
+6. `NoSystemAlert`: no system Alert is ever sent to the owner for an abandoned firing.
+7. `RetryOnce`: one abandoned firing, at most one retry delivery; a repeat only when a retry child lost track of a send it had made (lost answer, death after Telegram accepted, or an agent crash under a running retry child).
+8. `NoFalseRetry`: no attempt of a retry child, first or repeated, goes out for a firing whose fact the row already holds or whose fire child this agent still runs.
+9. `RetryBeforeDrop`: an abandoned firing does not leave the row before its retry settles: neither the next firing of a Routine nor the sweep takes away a firing that still needs its retry.
+10. `AbandonedRetried` (liveness): every abandoned firing settles after any crash (retried, skipped, exhausted to durable failure, or resolved by a late fact).
 
 | Config                            | Mutation                                                | Fails                  |
 | --------------------------------- | ------------------------------------------------------- | ---------------------- |
 | `ReminderLifecycle-nopickup`      | the tick does not close abandoned firings               | `BoundedOutcome`       |
 | `ReminderLifecycle-nopickup-live` | the same, checked as liveness                           | `EveryFiringConcludes` |
-| `ReminderLifecycle-resend`        | the Alert child sends the row text as is                | `OneAttemptPerCapture` |
+| `ReminderLifecycle-sysalert`      | the retry child sends a system Alert to the owner       | `NoSystemAlert`        |
 | `ReminderLifecycle-stale`         | a result is written without comparing `firedAt`         | `FactOfThisFiring`     |
 | `ReminderLifecycle-recapture`     | taking the row leaves it on the same due                | `OncePerDue`           |
 | `ReminderLifecycle-sweepopen`     | the sweep removes a row that has no outcome             | `DeliveredOrReason`    |
-| `ReminderLifecycle-closelive`     | the window closes a firing whose child this agent runs  | `NoFalseAlert`         |
-| `ReminderLifecycle-alertblind`    | the Alert child does not read the row before sending    | `NoFalseAlert`         |
-| `ReminderLifecycle-nofact`        | the fact "Alert sent" is never recorded                 | `AlertOnce`            |
-| `ReminderLifecycle-forget`        | the Alert goes out only in the pass that closed the row | `AbandonedAlerted`     |
-| `ReminderLifecycle-sweepfirst`    | the sweep removes a row that still owes its Alert       | `AlertBeforeDrop`      |
-| `ReminderLifecycle-takefirst`     | a Routine is taken again while it owes its Alert        | `AlertBeforeDrop`      |
-| `ReminderLifecycle-retryblind`    | a repeat of the transport goes without the check        | `NoFalseAlert`         |
+| `ReminderLifecycle-closelive`     | the window closes a firing whose child this agent runs  | `NoFalseRetry`         |
+| `ReminderLifecycle-blindcheck`    | the retry child does not read the row before sending    | `NoFalseRetry`         |
+| `ReminderLifecycle-nofact`        | the delivery fact is never recorded after retry         | `RetryOnce`            |
+| `ReminderLifecycle-forget`        | the retry goes out only in the pass that closed the row | `AbandonedRetried`     |
+| `ReminderLifecycle-sweepfirst`    | the sweep removes a row that still needs its retry      | `RetryBeforeDrop`      |
+| `ReminderLifecycle-takefirst`     | a Routine is taken again while it still needs its retry | `RetryBeforeDrop`      |
+| `ReminderLifecycle-retryblind`    | a repeat of the transport goes without the check        | `NoFalseRetry`         |
 
-`ReminderLifecycle.cfg` checks a Reminder with two crashes and `ReminderLifecycle-routine.cfg` a Routine with two dues and one crash (two crashes give 759 429 states and ten minutes); both allow one transport or sender fault (`MaxFaults`). The conformance tests in `scripts/reminders/lifecycle.test.ts` carry the property names and replay the counterexamples on the real store, tick, child and transport.
+`ReminderLifecycle.cfg` checks a Reminder with two crashes and `ReminderLifecycle-routine.cfg` a Routine with two dues and one crash; both allow one transport or retry fault (`MaxFaults`). The conformance tests in `scripts/reminders/lifecycle.test.ts` carry the property names and replay the counterexamples on the real store, tick, child and transport.
 
-Outside the model: `move` and `run_now` (`ScheduleTool`), the turn itself (`TurnLifecycle`, `ReminderSilence`), the per-tick claim limit, a damaged table, a Telegram answer that lies about delivery, the weekly throttle of command Alerts, and the milliseconds between the Alert child's check and the attempt it lets through: a fact that lands there is the same case as a text that went out before its fact was written, and the Alert says so ("if it is not above in this chat, it did not arrive").
+Outside the model: `move` and `run_now` (`ScheduleTool`), the turn itself (`TurnLifecycle`, `ReminderSilence`), the per-tick claim limit, a damaged table, a Telegram answer that lies about delivery, the 3-attempt counter file (`reminder-abandoned-retries.json`), and the milliseconds between the retry child's check and the attempt it lets through.
 
 ```sh
 specs/reminder-lifecycle-check.sh

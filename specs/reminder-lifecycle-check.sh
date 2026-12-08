@@ -21,17 +21,17 @@ check ReminderLifecycle none
 check ReminderLifecycle-routine none
 check ReminderLifecycle-nopickup BoundedOutcome
 check ReminderLifecycle-nopickup-live EveryFiringConcludes
-check ReminderLifecycle-resend OneAttemptPerCapture
+check ReminderLifecycle-sysalert NoSystemAlert
 check ReminderLifecycle-stale FactOfThisFiring
 check ReminderLifecycle-recapture OncePerDue
 check ReminderLifecycle-sweepopen DeliveredOrReason
-check ReminderLifecycle-closelive NoFalseAlert
-check ReminderLifecycle-alertblind NoFalseAlert
-check ReminderLifecycle-nofact AlertOnce
-check ReminderLifecycle-forget AbandonedAlerted
-check ReminderLifecycle-sweepfirst AlertBeforeDrop
-check ReminderLifecycle-takefirst AlertBeforeDrop
-check ReminderLifecycle-retryblind NoFalseAlert
+check ReminderLifecycle-closelive NoFalseRetry
+check ReminderLifecycle-blindcheck NoFalseRetry
+check ReminderLifecycle-nofact RetryOnce
+check ReminderLifecycle-forget AbandonedRetried
+check ReminderLifecycle-sweepfirst RetryBeforeDrop
+check ReminderLifecycle-takefirst RetryBeforeDrop
+check ReminderLifecycle-retryblind NoFalseRetry
 
 check ReminderLifecycle-text-ok none
 check ReminderLifecycle-text TextRetainsDelivery
