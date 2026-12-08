@@ -81,6 +81,16 @@ export class SessionManager {
     try {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as StoredSessionRecord;
       if (parsed.status === "reset") return null;
+      // Cold load after process restart: clear volatile in-process run/compaction state
+      // so a crash mid-turn or mid-background-compaction never wedges future turns.
+      if (parsed.status === "running") {
+        parsed.status = "idle";
+      }
+      if (!parsed.compaction || typeof parsed.compaction !== "object") {
+        parsed.compaction = { compactionEpoch: 0 };
+      } else {
+        parsed.compaction.backgroundInFlight = false;
+      }
       this.cache.set(sessionId, parsed);
       return parsed;
     } catch {
@@ -140,7 +150,12 @@ export class SessionManager {
     if (record.events.length > MAX_STORED_EVENTS) {
       record.events = record.events.slice(-MAX_STORED_EVENTS);
     }
-    writeJsonAtomic(this.sessionFile(record.id), record);
+    const durableCompaction: SessionCompactionState = { ...record.compaction };
+    delete durableCompaction.backgroundInFlight;
+    writeJsonAtomic(this.sessionFile(record.id), {
+      ...record,
+      compaction: durableCompaction,
+    });
   }
 
   emitEvent(sessionId: string, event: MessageStreamEvent): void {

@@ -1068,7 +1068,6 @@ export function makeAntigravityModel(
   const root = process.cwd();
   const rawVault = (env.ASSISTANT_VAULT_DIR ?? "").trim();
   const vault = resolve(root, rawVault || "vault");
-  const activeBroker = getActiveBrokerEnv();
   return makeAntigravityAcpModel(model, {
     sessionId: options.sessionId,
     dataDir: resolve(root, dataDir()),
@@ -1076,9 +1075,11 @@ export function makeAntigravityModel(
     thinkingEffort: antigravityThinkingEffort(env),
     permissions: antigravityPermissions(env),
     env,
-    compactionEpoch: activeBroker?.compactionEpoch,
+    compactionEpoch: () => getActiveBrokerEnv()?.compactionEpoch,
     compactionThresholdTokens: compactionThreshold(providerConfig.contextWindow),
-    onProgress: activeBroker?.onProgress,
+    onProgress: (label, phase) => {
+      getActiveBrokerEnv()?.onProgress?.(label, phase);
+    },
     mcpServers:
       options.withTools === false
         ? []

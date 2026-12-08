@@ -19,6 +19,7 @@ import {
   shouldCompact,
 } from "eve/core/compaction";
 import { runToolLoop, type SessionCompactionState } from "eve/core/tool-loop";
+import { SessionManager } from "../packages/iva-core/src/sessions.ts";
 import {
   AcpSessionStore,
   friendlyAcpProgressLabel,
@@ -499,6 +500,184 @@ for await (const line of rl) {
     const resumeCalls = calls.filter((c) => c.method === "session/resume");
     assert.equal(newCalls.length, 2, "second turn after crossing 250k threshold must rotate to session/new");
     assert.equal(resumeCalls.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AcpCompactionRotation NoZombieBgInFlight & PostRestartTurnCompletes: SessionManager clears volatile backgroundInFlight and running status across restart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "iva-session-restart-bg-"));
+  try {
+    const mgr1 = new SessionManager(dir);
+    const rec = mgr1.create({ channelKind: "channel:telegram" });
+    rec.status = "running";
+    rec.compaction.backgroundInFlight = true;
+    mgr1.save(rec);
+
+    // Raw file on disk should not persist volatile backgroundInFlight
+    const raw = JSON.parse(
+      readFileSync(join(dir, `${rec.id}.json`), "utf8"),
+    ) as { compaction?: { backgroundInFlight?: boolean } };
+    assert.equal(raw.compaction?.backgroundInFlight, undefined);
+
+    // Also simulate legacy file on disk that still had backgroundInFlight: true and status: "running"
+    writeFileSync(
+      join(dir, `${rec.id}.json`),
+      JSON.stringify({
+        ...rec,
+        status: "running",
+        compaction: { ...rec.compaction, backgroundInFlight: true },
+      }),
+      "utf8",
+    );
+
+    // Cold load in a new SessionManager (process restart) must clear both
+    const mgr2 = new SessionManager(dir);
+    const loaded = mgr2.get(rec.id);
+    assert.ok(loaded);
+    assert.equal(loaded.status, "idle");
+    assert.equal(loaded.compaction.backgroundInFlight, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AcpCompactionRotation SingleCompactionPerSession: manual /compact waits for in-flight background compaction instead of running two compactions in parallel", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "iva-single-compaction-"));
+  try {
+    const broker = new ToolBroker({ spillDir: join(dir, "spill") });
+    const compaction: SessionCompactionState = { compactionEpoch: 0 };
+
+    let activeCompactions = 0;
+    let maxActiveCompactions = 0;
+    let compactionCalls = 0;
+    let releaseFirstCompaction!: () => void;
+    const firstCompactionStarted = new Promise<void>((resolve) => {
+      releaseFirstCompaction = resolve;
+    });
+    let unblockBgCompaction!: () => void;
+    const bgGate = new Promise<void>((resolve) => {
+      unblockBgCompaction = resolve;
+    });
+
+    const slowCompactionModel = {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "test-compactor",
+      supportedUrls: {},
+      async doGenerate() {
+        compactionCalls += 1;
+        activeCompactions += 1;
+        maxActiveCompactions = Math.max(maxActiveCompactions, activeCompactions);
+        if (compactionCalls === 1) {
+          releaseFirstCompaction();
+          await bgGate;
+        }
+        activeCompactions -= 1;
+        return {
+          content: [{ type: "text", text: `Summary #${compactionCalls}` }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: {
+            inputTokens: { total: 50, noCache: 50, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 10, text: 10, reasoning: 0 },
+          },
+          warnings: [],
+        };
+      },
+    } as unknown as LanguageModel;
+
+    const replyModel = makeFakeModel((idx) => ({
+      text: `Reply ${idx}`,
+      inputTokens: 9_000, // >= 85% of 10k effective threshold -> triggers background compaction
+      outputTokens: 20,
+    }));
+
+    // Build messages (~9k tokens, between 85% bg threshold and 100% pre-step threshold)
+    const messages: ModelMessage[] = [
+      { role: "user", content: "Old fact alpha " + "x".repeat(16_000) },
+      { role: "assistant", content: "Saved alpha " + "y".repeat(16_000) },
+      { role: "user", content: "Question 1" },
+    ];
+
+    const grant1 = broker.issueGrant({
+      sessionId: "sess-single-compact",
+      turnId: "turn_1",
+      auth: null,
+      channelKind: "channel:telegram",
+      abortController: new AbortController(),
+      skills: new Map(),
+      emit: () => undefined,
+    });
+    const res1 = await runToolLoop({
+      sessionId: "sess-single-compact",
+      turnId: "turn_1",
+      messages,
+      systemPrompt: "You are Iva.",
+      broker,
+      grant: grant1,
+      brokerUrl: "http://127.0.0.1:0",
+      compaction,
+      resolveStepModel: () =>
+        Promise.resolve({
+          model: replyModel,
+          compactionModel: slowCompactionModel,
+          contextWindowTokens: 100_000,
+          compactionThresholdTokens: 10_000,
+        }),
+      maxSteps: 3,
+      emit: () => undefined,
+    });
+    broker.revokeGrant(grant1.token);
+
+    // Wait until background compaction has actually entered doGenerate
+    await firstCompactionStarted;
+    assert.equal(compaction.backgroundInFlight, true);
+
+    // Now request manual /compact and start Turn 2 WHILE background compaction is in flight
+    compaction.manualRequested = true;
+    const grant2 = broker.issueGrant({
+      sessionId: "sess-single-compact",
+      turnId: "turn_2",
+      auth: null,
+      channelKind: "channel:telegram",
+      abortController: new AbortController(),
+      skills: new Map(),
+      emit: () => undefined,
+    });
+    const turn2Promise = runToolLoop({
+      sessionId: "sess-single-compact",
+      turnId: "turn_2",
+      messages: [...res1.messages, { role: "user", content: "Turn 2 with /compact" }],
+      systemPrompt: "You are Iva.",
+      broker,
+      grant: grant2,
+      brokerUrl: "http://127.0.0.1:0",
+      compaction,
+      resolveStepModel: () =>
+        Promise.resolve({
+          model: replyModel,
+          compactionModel: slowCompactionModel,
+          contextWindowTokens: 100_000,
+          compactionThresholdTokens: 10_000,
+        }),
+      maxSteps: 3,
+      emit: () => undefined,
+    });
+
+    // Give Turn 2 time to reach the pre-step compaction check, then release bg compaction
+    await new Promise((r) => setTimeout(r, 60));
+    unblockBgCompaction();
+
+    const res2 = await turn2Promise;
+    broker.revokeGrant(grant2.token);
+
+    assert.equal(res2.cancelled, false);
+    assert.equal(
+      maxActiveCompactions,
+      1,
+      "at most one compaction may run concurrently for a session",
+    );
+    assert.ok(compaction.compactionEpoch >= 1, "checkpoint must be applied");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

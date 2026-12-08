@@ -20,8 +20,67 @@ export interface ActiveBrokerEnv {
 
 export const activeBrokerStorage = new AsyncLocalStorage<ActiveBrokerEnv>();
 
+const activeBackgroundCompactions = new Map<string, Promise<void>>();
+
 export function getActiveBrokerEnv(): ActiveBrokerEnv | undefined {
   return activeBrokerStorage.getStore();
+}
+
+function applyPendingBackgroundCheckpoint(
+  messages: ModelMessage[],
+  compaction: SessionCompactionState,
+  onSaveState?: () => void,
+): ModelMessage[] {
+  if (
+    !compaction.pendingSummary ||
+    !compaction.pendingCompactedCount ||
+    compaction.pendingCompactedCount <= 0 ||
+    compaction.pendingCompactedCount >= messages.length
+  ) {
+    return messages;
+  }
+  const tail = messages.slice(compaction.pendingCompactedCount);
+  const nextMessages: ModelMessage[] = [
+    {
+      role: "user",
+      content: [
+        "<!-- eve:compaction-checkpoint -->",
+        "<compacted_conversation_checkpoint>",
+        compaction.pendingSummary,
+        "</compacted_conversation_checkpoint>",
+        "Continue the conversation naturally from the compacted checkpoint above.",
+      ].join("\n"),
+    },
+    ...tail,
+  ];
+  compaction.compactionEpoch += 1;
+  compaction.pendingSummary = undefined;
+  compaction.pendingCompactedCount = undefined;
+  compaction.manualRequested = false;
+  compaction.lastKnownInputTokens = estimateTokens(nextMessages);
+  compaction.lastKnownPromptMessageCount = nextMessages.length;
+  onSaveState?.();
+  return nextMessages;
+}
+
+async function waitForInFlightBackgroundCompaction(
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const inflight = activeBackgroundCompactions.get(sessionId);
+  if (!inflight || signal.aborted) return;
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = () => resolve();
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([inflight, aborted]);
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
 }
 
 export interface SessionCompactionState {
@@ -166,34 +225,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   let steps = 0;
 
   // Apply any precomputed background compaction checkpoint before step 0
-  if (
-    compaction.pendingSummary &&
-    compaction.pendingCompactedCount &&
-    compaction.pendingCompactedCount > 0 &&
-    compaction.pendingCompactedCount < messages.length
-  ) {
-    const tail = messages.slice(compaction.pendingCompactedCount);
-    messages = [
-      {
-        role: "user",
-        content: [
-          "<!-- eve:compaction-checkpoint -->",
-          "<compacted_conversation_checkpoint>",
-          compaction.pendingSummary,
-          "</compacted_conversation_checkpoint>",
-          "Continue the conversation naturally from the compacted checkpoint above.",
-        ].join("\n"),
-      },
-      ...tail,
-    ];
-    compaction.compactionEpoch += 1;
-    compaction.pendingSummary = undefined;
-    compaction.pendingCompactedCount = undefined;
-    compaction.manualRequested = false;
-    compaction.lastKnownInputTokens = estimateTokens(messages);
-    compaction.lastKnownPromptMessageCount = messages.length;
-    onSaveState?.();
-  }
+  messages = applyPendingBackgroundCheckpoint(messages, compaction, onSaveState);
 
   for (let stepIndex = 0; stepIndex < maxSteps; stepIndex++) {
     if (grant.abortController.signal.aborted) {
@@ -221,11 +253,32 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       Math.min(20_000, Math.floor(effectiveThreshold * 0.25)),
     );
 
+    // Never launch a second concurrent compaction for the same session:
+    // if manual /compact arrives while a background compaction is in flight,
+    // wait for the in-flight pass to settle (respecting abortSignal) and apply it.
+    if (
+      compaction.manualRequested === true &&
+      (compaction.backgroundInFlight === true || activeBackgroundCompactions.has(sessionId))
+    ) {
+      await waitForInFlightBackgroundCompaction(sessionId, grant.abortController.signal);
+      if (grant.abortController.signal.aborted) {
+        return { messages, finalText, steps, finishReason: "cancelled", cancelled: true };
+      }
+      messages = applyPendingBackgroundCheckpoint(messages, compaction, onSaveState);
+    }
+
     const hasPriorAssistantTurn = messages.some((m) => m.role === "assistant");
+    const bgActive =
+      compaction.backgroundInFlight === true || activeBackgroundCompactions.has(sessionId);
     if (
       (hasPriorAssistantTurn || compaction.manualRequested === true) &&
-      (!compaction.backgroundInFlight || compaction.manualRequested === true) &&
-      shouldCompact(messages, compactCfg)
+      !bgActive &&
+      shouldCompact(messages, {
+        ...compactCfg,
+        lastKnownInputTokens: compaction.lastKnownInputTokens,
+        lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
+        manualRequested: compaction.manualRequested,
+      })
     ) {
       emit({
         type: "compaction.requested",
@@ -431,6 +484,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       if (
         !compaction.pendingSummary &&
         !compaction.backgroundInFlight &&
+        !activeBackgroundCompactions.has(sessionId) &&
         shouldCompact(messages, {
           threshold: bgThreshold,
           lastKnownInputTokens: compaction.lastKnownInputTokens,
@@ -445,7 +499,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           timestamp: new Date().toISOString(),
           data: { sessionId, turnId, mode: "background" },
         });
-        void compactMessages({
+        const bgPromise = compactMessages({
           messages: snapshotMsgs,
           model: stepModel.compactionModel ?? stepModel.model,
           tailBudgetTokens: scaledTailBudget,
@@ -473,7 +527,11 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           .catch(() => undefined)
           .finally(() => {
             compaction.backgroundInFlight = false;
+            if (activeBackgroundCompactions.get(sessionId) === bgPromise) {
+              activeBackgroundCompactions.delete(sessionId);
+            }
           });
+        activeBackgroundCompactions.set(sessionId, bgPromise);
       }
       break;
     }

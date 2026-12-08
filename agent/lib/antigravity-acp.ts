@@ -164,8 +164,8 @@ export type AntigravityAcpModelOptions = {
   readonly cancelGraceMs?: number;
   /** Grace period between SIGTERM and SIGKILL on process shutdown (default 1_000ms). */
   readonly exitGraceMs?: number;
-  /** Durable compaction epoch from Iva session store; forces fresh session/new when incremented. */
-  readonly compactionEpoch?: number;
+  /** Durable compaction epoch from Iva session store (or lazy getter); forces fresh session/new when incremented. */
+  readonly compactionEpoch?: number | (() => number | undefined);
   /** Per-request input-token threshold above which the ACP session rotates cleanly (default 250_000). */
   readonly compactionThresholdTokens?: number;
   /** Structured side-channel callback for ACP tool_call/plan progress (T3 Code pattern). */
@@ -2212,6 +2212,7 @@ async function runAcpTurn(params: {
       pendingCompaction !== undefined &&
       pendingCompactionCheckpointIndex >= 0 &&
       (!isRepeatedAppliedCompaction || !repeatedCompactionInputRemains);
+    let rejectedPendingSummary: string | undefined;
     if (
       pendingCompactionKey !== undefined &&
       pendingCompaction !== undefined &&
@@ -2222,6 +2223,7 @@ async function runAcpTurn(params: {
       // When the checkpoint is absent, this is an intervening old-history turn
       // racing the background pass: keep the prepared summary so the next turn,
       // where Eve applies that checkpoint, can still rotate the ACP session.
+      rejectedPendingSummary = pendingCompactionSummary;
       pendingCompactionCheckpoints.delete(pendingCompactionKey);
     }
     const storedBefore =
@@ -2230,10 +2232,15 @@ async function runAcpTurn(params: {
       pendingCompactionSummary === undefined
         ? storedBefore?.pendingCheckpointSummary?.trim()
         : undefined;
+    const rawCompactionEpoch =
+      typeof modelOptions.compactionEpoch === "function"
+        ? modelOptions.compactionEpoch()
+        : modelOptions.compactionEpoch;
+    const resolvedCompactionEpoch = asNonNegativeInt(rawCompactionEpoch);
     const epochChanged =
-      modelOptions.compactionEpoch !== undefined &&
+      resolvedCompactionEpoch !== undefined &&
       storedBefore !== undefined &&
-      modelOptions.compactionEpoch > (storedBefore.compactionEpoch ?? 0);
+      resolvedCompactionEpoch > (storedBefore.compactionEpoch ?? 0);
     const thresholdTokens = modelOptions.compactionThresholdTokens ?? 250_000;
     const contextOverThreshold =
       storedBefore !== undefined &&
@@ -2348,23 +2355,41 @@ async function runAcpTurn(params: {
       sessionIdToSave: string,
       extra?: {
         readonly pendingCheckpointSummary?: string;
+        readonly clearConsumedSummary?: string;
         readonly lastPeakInputTokens?: number;
       },
     ): void => {
       if (store === undefined) return;
+      const latestOnDisk = store.get(normalizedSessionId);
+      const existingSummary = latestOnDisk?.pendingCheckpointSummary?.trim();
+      const keptPendingSummary =
+        extra?.pendingCheckpointSummary !== undefined
+          ? extra.pendingCheckpointSummary
+          : existingSummary !== undefined &&
+              existingSummary.length > 0 &&
+              existingSummary !== extra?.clearConsumedSummary
+            ? existingSummary
+            : undefined;
+      const effectiveEpoch =
+        resolvedCompactionEpoch !== undefined
+          ? Math.max(
+              resolvedCompactionEpoch,
+              latestOnDisk?.compactionEpoch ??
+                storedBefore?.compactionEpoch ??
+                0,
+            )
+          : (latestOnDisk?.compactionEpoch ?? storedBefore?.compactionEpoch);
       store.set(normalizedSessionId, {
         acpSessionId: sessionIdToSave,
         model: trimmedModel || "default",
         ...(resolvedThoughtLevel !== undefined
           ? { thoughtLevel: resolvedThoughtLevel }
           : {}),
-        ...(modelOptions.compactionEpoch !== undefined
-          ? { compactionEpoch: modelOptions.compactionEpoch }
-          : storedBefore?.compactionEpoch !== undefined
-            ? { compactionEpoch: storedBefore.compactionEpoch }
-            : {}),
-        ...(extra?.pendingCheckpointSummary !== undefined
-          ? { pendingCheckpointSummary: extra.pendingCheckpointSummary }
+        ...(effectiveEpoch !== undefined
+          ? { compactionEpoch: effectiveEpoch }
+          : {}),
+        ...(keptPendingSummary !== undefined
+          ? { pendingCheckpointSummary: keptPendingSummary }
           : {}),
         ...(extra?.lastPeakInputTokens !== undefined
           ? { lastPeakInputTokens: extra.lastPeakInputTokens }
@@ -2375,6 +2400,7 @@ async function runAcpTurn(params: {
 
     if (isDurable && !rotateForDurableCompaction) {
       saveDurableRecord(acpSessionId, {
+        clearConsumedSummary: rejectedPendingSummary,
         lastPeakInputTokens: storedBefore?.lastPeakInputTokens,
       });
     }
@@ -2493,18 +2519,26 @@ async function runAcpTurn(params: {
     );
 
     if (rotateForDurableCompaction) {
-      saveDurableRecord(acpSessionId, { lastPeakInputTokens: 0 });
-      if (pendingCompactionKey !== undefined) {
-        if (durablePendingSummary !== undefined) {
-          rememberAppliedCompactionCheckpoint(
-            pendingCompactionKey,
-            durablePendingSummary,
-          );
+      saveDurableRecord(acpSessionId, {
+        clearConsumedSummary: durablePendingSummary,
+        lastPeakInputTokens: 0,
+      });
+      if (pendingCompactionKey !== undefined && durablePendingSummary !== undefined) {
+        rememberAppliedCompactionCheckpoint(
+          pendingCompactionKey,
+          durablePendingSummary,
+        );
+        if (
+          pendingCompactionCheckpoints
+            .get(pendingCompactionKey)
+            ?.summary.trim() === durablePendingSummary
+        ) {
+          pendingCompactionCheckpoints.delete(pendingCompactionKey);
         }
-        pendingCompactionCheckpoints.delete(pendingCompactionKey);
       }
     } else if (isDurable) {
       saveDurableRecord(acpSessionId, {
+        clearConsumedSummary: rejectedPendingSummary,
         lastPeakInputTokens: observedPeakTokens,
       });
     }

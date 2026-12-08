@@ -3218,3 +3218,235 @@ rl.on("line", (line) => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("AcpCompactionRotation PendingSummaryDurableUntilDelivered: intervening turn before restart preserves pendingCheckpointSummary on disk", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["Initial reply"],
+  });
+
+  try {
+    const storePath = join(harness.dataDir, ACP_SESSIONS_FILENAME);
+    const store = new AcpSessionStore(storePath);
+    const eveSessionId = "eve-intervening-restart-keeps-pending";
+    const makeModel = () =>
+      makeAntigravityAcpModel("gemini-4-neon", {
+        sessionId: eveSessionId,
+        cwd: harness.dir,
+        dataDir: harness.dataDir,
+        command: process.execPath,
+        baseArgs: [harness.serverPath, harness.configPath],
+      });
+
+    const first = await makeModel().doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        { role: "user", content: [{ type: "text", text: "Hello" }] },
+      ],
+    });
+    await collectStream(first.stream);
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-1");
+
+    // Background compaction persists pendingCheckpointSummary to disk
+    harness.updateConfig({
+      textChunks: ["Checkpoint summary: survive intervening turn and restart."],
+    });
+    const conversation: ModelMessage[] = [
+      { role: "user", content: `OLD_Q ${"x".repeat(30_000)}` },
+      { role: "assistant", content: `OLD_A ${"y".repeat(30_000)}` },
+      { role: "user", content: `Remember amber-912. ${"tail ".repeat(500)}` },
+      { role: "assistant", content: "Amber-912 saved." },
+      { role: "user", content: "Next question?" },
+    ];
+    const compacted = await compactMessages(conversation, makeModel(), {
+      threshold: 10_000,
+      recentWindowTokens: 8_000,
+      summaryMaxOutputTokens: 100,
+    });
+    assert.ok(compacted !== null);
+    assert.equal(
+      store.get(eveSessionId)?.pendingCheckpointSummary,
+      "Checkpoint summary: survive intervening turn and restart.",
+    );
+
+    // Intervening old-history turn runs before Eve applies the checkpoint
+    harness.updateConfig({ textChunks: ["Intervening reply"] });
+    const intervening = await makeModel().doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        ...compactionResultPrompt([
+          ...conversation,
+          { role: "user", content: "Quick follow-up before checkpoint lands" },
+        ]),
+      ],
+    });
+    await collectStream(intervening.stream);
+    assert.equal(
+      store.get(eveSessionId)?.pendingCheckpointSummary,
+      "Checkpoint summary: survive intervening turn and restart.",
+      "intervening non-rotating turn must NOT erase pendingCheckpointSummary from disk",
+    );
+
+    // Simulate full process restart: wipes in-memory pendingCompactionCheckpoints
+    resetAcpRuntimeForTests();
+    const storeAfterRestart = new AcpSessionStore(storePath);
+    assert.equal(
+      storeAfterRestart.get(eveSessionId)?.pendingCheckpointSummary,
+      "Checkpoint summary: survive intervening turn and restart.",
+    );
+
+    // Post-restart turn with Eve-applied checkpoint MUST rotate via session/new
+    harness.updateConfig({ textChunks: ["Post-restart rotated reply"] });
+    const postRestart = await makeModel().doStream({
+      prompt: [
+        { role: "system", content: "Iva core instructions" },
+        ...compactionResultPrompt([
+          ...compacted,
+          { role: "user", content: "Continue after restart" },
+        ]),
+      ],
+    });
+    await collectStream(postRestart.stream);
+    assert.equal(
+      storeAfterRestart.get(eveSessionId)?.acpSessionId,
+      "acp-sess-3",
+      "post-restart turn must rotate to a fresh session/new",
+    );
+    assert.equal(
+      storeAfterRestart.get(eveSessionId)?.pendingCheckpointSummary,
+      undefined,
+      "pendingCheckpointSummary is cleared only after session/new + prompt delivery",
+    );
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("AcpCompactionRotation PendingSummaryDurableUntilDelivered: threshold rotation does not wipe a concurrently persisted pendingCheckpointSummary", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["Turn 1 reply"],
+    usage: { inputTokens: 300_000, outputTokens: 20 },
+  });
+
+  try {
+    const storePath = join(harness.dataDir, ACP_SESSIONS_FILENAME);
+    const store = new AcpSessionStore(storePath);
+    const eveSessionId = "eve-threshold-race-preserves-bg-summary";
+    const model = makeAntigravityAcpModel("gemini-4-neon", {
+      sessionId: eveSessionId,
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+      compactionThresholdTokens: 250_000,
+    });
+
+    // Turn 1 crosses threshold (300k >= 250k) -> lastPeakInputTokens persisted
+    const t1 = await model.doStream({
+      prompt: [
+        { role: "system", content: "System" },
+        { role: "user", content: [{ type: "text", text: "Hello" }] },
+      ],
+    });
+    await collectStream(t1.stream);
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-1");
+    assert.ok((store.get(eveSessionId)?.lastPeakInputTokens ?? 0) >= 250_000);
+
+    // Hold Turn 2 (threshold-triggered rotation with no pendingSummary at start)
+    // while a concurrent background compaction writes pendingCheckpointSummary mid-prompt!
+    harness.updateConfig({
+      promptDelayMs: 400,
+      textChunks: ["Rotated reply"],
+      usage: { inputTokens: 5_000, outputTokens: 20 },
+    });
+    const turn2Promise = (async () => {
+      const s = await model.doStream({
+        prompt: [
+          { role: "system", content: "System" },
+          { role: "user", content: [{ type: "text", text: "Turn 2 over threshold" }] },
+        ],
+      });
+      return collectStream(s.stream);
+    })();
+
+    // Wait deterministically until Turn 2 has already sent session/new (without any summary)
+    // and is in-flight on session/prompt, then simulate concurrent bg compaction writing to disk.
+    const deadline = Date.now() + 5_000;
+    while (
+      harness
+        .readLogs()
+        .filter((e) => e.event === "request" && e.method === "session/prompt")
+        .length < 2 &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const currentBeforeBg = store.get(eveSessionId);
+    assert.ok(currentBeforeBg);
+    store.set(eveSessionId, {
+      ...currentBeforeBg,
+      pendingCheckpointSummary: "Fresh concurrent bg summary",
+    });
+
+    await turn2Promise;
+    assert.equal(
+      store.get(eveSessionId)?.pendingCheckpointSummary,
+      "Fresh concurrent bg summary",
+      "threshold rotation that did not consume the concurrent summary must preserve it on disk",
+    );
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("AcpCompactionRotation RotationAfterCompactionOrThreshold: lazy compactionEpoch callback forces session/new rotation", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["Reply"],
+  });
+
+  try {
+    const store = new AcpSessionStore(
+      join(harness.dataDir, ACP_SESSIONS_FILENAME),
+    );
+    const eveSessionId = "eve-lazy-epoch-rotation";
+    let currentEpoch = 0;
+    const model = makeAntigravityAcpModel("gemini-4-neon", {
+      sessionId: eveSessionId,
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+      compactionEpoch: () => currentEpoch,
+    });
+
+    const t1 = await model.doStream({
+      prompt: [
+        { role: "system", content: "System" },
+        { role: "user", content: [{ type: "text", text: "Turn 1" }] },
+      ],
+    });
+    await collectStream(t1.stream);
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-1");
+    assert.equal(store.get(eveSessionId)?.compactionEpoch, 0);
+
+    // Pre-step fallback compaction bumps epoch without calling ACP directly
+    currentEpoch = 1;
+    const t2 = await model.doStream({
+      prompt: [
+        { role: "system", content: "System" },
+        { role: "user", content: [{ type: "text", text: "Turn 2 after fallback compaction" }] },
+      ],
+    });
+    await collectStream(t2.stream);
+    assert.equal(
+      store.get(eveSessionId)?.acpSessionId,
+      "acp-sess-2",
+      "lazy compactionEpoch increment must rotate ACP session via session/new",
+    );
+    assert.equal(store.get(eveSessionId)?.compactionEpoch, 1);
+  } finally {
+    harness.cleanup();
+  }
+});
