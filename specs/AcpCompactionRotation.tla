@@ -1,53 +1,87 @@
 ---- MODULE AcpCompactionRotation ----
-\* Auto-compaction, durable ACP session rotation (`data/acp-sessions.json`),
-\* and crash/restart recovery across Iva Core (`packages/iva-core/src/`) and
-\* Antigravity ACP (`agent/lib/antigravity-acp.ts`, `agent/provider.ts`).
+\* Свёртка, предел шагов и ротация ACP-сессии: iva-core (`packages/iva-core/src/`)
+\* и Antigravity ACP (`agent/lib/antigravity-acp.ts`, `agent/provider.ts`).
+\* Код сверен на коммите 75548b70 (origin/beta); обещания eve — на 951deb0c.
+\* Скилл проверки: specs/skills/iva-verify-limit-compaction/SKILL.md.
 \*
-\* Model actions -> code:
-\*   RequestManualCompact      packages/iva-core/src/sessions.ts:SessionManager.requestCompaction
-\*   StartTurn                 packages/iva-core/src/sessions.ts:SessionManager.beginTurn
-\*                             packages/iva-core/src/server.ts:runSessionTurn
-\*   ApplyPendingSummary       packages/iva-core/src/tool-loop.ts:runToolLoop (apply pendingSummary)
-\*   PreStepStartCompact       packages/iva-core/src/tool-loop.ts:runToolLoop (pre-step guard)
-\*                             packages/iva-core/src/compaction.ts:shouldCompact
-\*   PreStepSkipCompact        packages/iva-core/src/tool-loop.ts:runToolLoop (below threshold or bg active)
-\*   PreStepCompactDoneAcp     packages/iva-core/src/compaction.ts:compactMessages (LLM summary via ACP)
-\*                             agent/lib/antigravity-acp.ts:runAcpTurn (isCompactionCheckpoint persist)
-\*   PreStepCompactDoneFallback packages/iva-core/src/compaction.ts:deterministicFallbackSummary
-\*   AcquireAcpLockAndDecide   agent/lib/antigravity-acp.ts:acquireSessionTurnLock, runAcpTurn
-\*                             (rotateForDurableCompaction, epochChanged, contextOverThreshold)
-\*                             agent/provider.ts:makeAntigravityModel (lazy compactionEpoch)
-\*   AcpSessionNew             agent/lib/antigravity-acp.ts:runAcpTurn (createNewSession / session/new)
-\*   AcpSessionResumeOk        agent/lib/antigravity-acp.ts:runAcpTurn (session/resume + updated_turn_context)
-\*   AcpSessionResumeFallback  agent/lib/antigravity-acp.ts:runAcpTurn (isRecoverableResumeError -> session/new)
-\*   AcpSessionPromptComplete  agent/lib/antigravity-acp.ts:runAcpTurn (session/prompt)
-\*   AcpStoreWriteCommit       agent/lib/antigravity-acp.ts:AcpSessionStore.set, saveDurableRecord
-\*                             agent/lib/fs-atomic.ts:writeFileAtomicSync
-\*   FinishTurn                packages/iva-core/src/sessions.ts:SessionManager.endTurn
-\*                             packages/iva-core/src/tool-loop.ts:runToolLoop (schedule background compaction)
-\*   BgAcpWriteStart           packages/iva-core/src/tool-loop.ts:runToolLoop (background compactMessages)
-\*                             agent/lib/antigravity-acp.ts:runAcpTurn (isCompactionCheckpoint)
-\*   BgAcpWriteCommit          agent/lib/antigravity-acp.ts:AcpSessionStore.set (pendingCheckpointSummary)
-\*   BgCompactionFail          packages/iva-core/src/tool-loop.ts:runToolLoop (background .catch/.finally)
-\*   BgRecordSession           packages/iva-core/src/tool-loop.ts:runToolLoop (background .then/.finally)
-\*                             packages/iva-core/src/sessions.ts:SessionManager.save
-\*   Crash                     SIGKILL / process crash at any boundary (wipes volatile memory)
-\*   Restart                   packages/iva-core/src/sessions.ts:SessionManager.get (cold load from disk)
-\*                             agent/lib/antigravity-acp.ts:AcpSessionStore.get (cold load from disk)
+\* Одно действие модели = один шаг кода, который не прерывается другим шагом той же
+\* сессии (await в коде = граница действий). Ссылки — файл:строка на 75548b70.
 \*
-\* Fault-injection switches (all FALSE in the passing config; each mutant flips
-\* exactly one switch to TRUE and must produce a counterexample):
-\*   MutNoAtomicStore            non-atomic AcpSessionStore write -> violates StoreNeverCorrupt
-\*   MutNoBgInFlightGuard        bypass backgroundInFlight guard -> violates SingleCompactionPerSession
-\*   MutEraseSummaryBeforeNew    erase pendingCheckpointSummary before session/new+prompt finishes
-\*                               -> violates PendingSummaryDurableUntilDelivered
-\*   MutInterveningWipesSummary  non-rotating saveDurableRecord drops on-disk pendingCheckpointSummary
-\*                               -> violates PendingSummaryDurableUntilDelivered
-\*   MutPersistBgFlag            persist backgroundInFlight to disk & reload after crash
-\*                               -> violates NoZombieBgInFlight
-\*   MutNoEpochSync              compactionEpoch not propagated to ACP -> violates RotationAfterCompactionOrThreshold
-\*   MutNoThresholdRotation      ignore lastPeakInputTokens >= threshold -> violates RotationAfterCompactionOrThreshold
-\*   MutStaleLockAfterRestart    status="running" not cleared on restart -> violates PostRestartTurnCompletes
+\*   StartTurn                  server.ts:470 (sessions.beginTurn, sessions.ts:196-208),
+\*                              server.ts:487-489 (сообщение в историю), tool-loop.ts:222
+\*   ApplyPendingSummary        tool-loop.ts:228 -> :29-64 (готовый фоновый пересказ
+\*                              применяется, если pendingCompactedCount < messages.length;
+\*                              эпоху и префикс истории не сверяет)
+\*   ApplyPendingSkip           tool-loop.ts:34-41 (пересказа нет или
+\*                              pendingCompactedCount >= messages.length: пересказ остаётся)
+\*   PreStepStartCompact        tool-loop.ts:270-293 (guard !bgActive :271-275,
+\*                              shouldCompact compaction.ts:164-171)
+\*   PreStepSkipCompact         tool-loop.ts:273-282, ложная ветка
+\*   PreStepCompactDoneAcp      tool-loop.ts:294-300 (эпоха +1; pendingSummary НЕ сбрасывается),
+\*                              compaction.ts:429-452 (пересказ моделью),
+\*                              antigravity-acp.ts:2480-2508 (ACP пишет pendingCheckpointSummary)
+\*   PreStepCompactDoneFallback tool-loop.ts:294-300, compaction.ts:454-457
+\*                              (deterministicFallbackSummary, без ACP)
+\*   PreStepCompactNothing      tool-loop.ts:313-315 (compactedMessageCount = 0),
+\*                              compaction.ts:415-423
+\*   AcquireAcpLockAndDecide    antigravity-acp.ts:2041 (acquireSessionTurnLock),
+\*                              :2227-2256 (epochChanged, contextOverThreshold, rotate…),
+\*                              provider.ts:1078 (compactionEpoch из activeBroker),
+\*                              tool-loop.ts:345-353 (эпоха уходит в шаг)
+\*   AcpSessionNew              antigravity-acp.ts:2306-2314 (createNewSession)
+\*   AcpSessionResumeOk         antigravity-acp.ts:2276-2296, :2401-2405, :2428-2440
+\*   AcpSessionResumeFallback   antigravity-acp.ts:2297-2303 (isRecoverableResumeError)
+\*   AcpSessionPromptComplete   antigravity-acp.ts:2448 (session/prompt),
+\*                              tool-loop.ts:399-404 (finishReason шага)
+\*   AcpStoreWriteCommit        antigravity-acp.ts:2513-2545 (saveDurableRecord),
+\*                              agent/lib/fs-atomic.ts:writeFileAtomicSync,
+\*                              tool-loop.ts:435-452 (история и lastKnown* шага)
+\*   StepContinue               tool-loop.ts:480-481 (finishReason = tool-calls -> следующий шаг),
+\*                              tool-loop.ts:230 (stepIndex < maxSteps)
+\*   FinishTurn                 tool-loop.ts:481-536 (фоновая свёртка только при
+\*                              finishReason != tool-calls; guard :484-493), tool-loop.ts:540,
+\*                              server.ts:583-584, :656-658 (endTurn, sessions.ts:210-220)
+\*   CompactNowStart            server.ts:703-712 (enqueueSessionOp: в очереди с ходами,
+\*                              но не с фоновой свёрткой), server.ts:783-790 (compactMessages
+\*                              без ожидания activeBackgroundCompactions)
+\*   CompactNowDone             server.ts:827-835 (эпоха +1, pending сброшен)
+\*   CompactNowNothing          server.ts:718-732, :791-798, :812-825 (nothing_to_compact/failed)
+\*   BgAcpWriteStart            tool-loop.ts:494-506 (снимок истории, compactMessages),
+\*                              antigravity-acp.ts:2032-2034 (isCompactionCheckpoint)
+\*   BgAcpWriteCommit           antigravity-acp.ts:2480-2508
+\*   BgCompactionFail           tool-loop.ts:527-533 (.catch/.finally)
+\*   BgRecordSession            tool-loop.ts:507-513 (сверка эпохи :508), :528-533,
+\*                              server.ts:574 (onSaveState -> sessions.save, sessions.ts:148-159)
+\*   Crash                      гибель процесса на любой границе (память стирается)
+\*   Restart                    sessions.ts:76-95 (холодная загрузка: running -> idle :86-88,
+\*                              backgroundInFlight = false :92), antigravity-acp.ts:873
+\*
+\* /compact в коде идёт через compactSessionNow (server.ts:703-860). Флаг
+\* manualRequested ставит только SessionManager.requestCompaction (sessions.ts:235-241),
+\* который на 75548b70 никто не зовёт; ветка ожидания tool-loop.ts:259-268 в модель
+\* не входит.
+\*
+\* Ключи «как обещал eve / как обещает сам код» (FALSE = код iva-core как есть):
+\*   EvePrefixCheck       фоновый пересказ применяется, только если его снимок — всё ещё
+\*                        префикс истории (eve tool-loop.ts:3604-3610, background-compaction.ts:129-134)
+\*   CompactNowWaitsBg    /compact ждёт фоновую свёртку (обещание tool-loop.ts:256-258)
+\*   EveLastStepNoTools   последний шаг без инструментов, модель пишет итог
+\*                        (eve tool-loop.ts:1361-1363, :1371, :1429)
+\*
+\* Мутанты (FALSE в рабочем конфиге; каждый ломает одну защиту кода):
+\*   MutNoAtomicStore            запись AcpSessionStore не атомарна -> NoContextLoss
+\*   MutNoBgInFlightGuard        свёртка перед шагом не смотрит bgActive (tool-loop.ts:275)
+\*                               -> SingleCompactionPerSession
+\*   MutEraseSummaryBeforeNew    pendingCheckpointSummary стирается до session/new+prompt
+\*                               -> PendingSummaryDurableUntilDelivered
+\*   MutInterveningWipesSummary  ход без ротации стирает pendingCheckpointSummary на диске
+\*                               -> PendingSummaryDurableUntilDelivered
+\*   MutPersistBgFlag            backgroundInFlight пишется на диск (вопреки sessions.ts:153-154)
+\*                               -> NoZombieBgInFlight
+\*   MutNoEpochSync              эпоха не доходит до ACP -> RotationAfterCompactionOrThreshold
+\*   MutNoThresholdRotation      lastPeakInputTokens не смотрится -> RotationAfterCompactionOrThreshold
+\*   MutStaleLockAfterRestart    status = running не снимается (sessions.ts:86-88)
+\*                               -> PostRestartTurnCompletes
 
 EXTENDS Naturals
 
@@ -55,6 +89,10 @@ CONSTANTS
   MaxTurns,
   MaxRestarts,
   MaxEpochs,
+  MaxSteps,
+  EvePrefixCheck,
+  CompactNowWaitsBg,
+  EveLastStepNoTools,
   MutNoAtomicStore,
   MutNoBgInFlightGuard,
   MutEraseSummaryBeforeNew,
@@ -67,7 +105,11 @@ CONSTANTS
 ASSUME MaxTurns \in Nat /\ MaxTurns >= 1
 ASSUME MaxRestarts \in Nat
 ASSUME MaxEpochs \in Nat /\ MaxEpochs >= 1
+ASSUME MaxSteps \in Nat /\ MaxSteps >= 1
 ASSUME {
+  EvePrefixCheck,
+  CompactNowWaitsBg,
+  EveLastStepNoTools,
   MutNoAtomicStore,
   MutNoBgInFlightGuard,
   MutEraseSummaryBeforeNew,
@@ -78,207 +120,161 @@ ASSUME {
   MutStaleLockAfterRestart
 } \subseteq BOOLEAN
 
-MaxAcpSessions == MaxTurns + MaxRestarts + 3
+MaxAcpSessions == MaxTurns * MaxSteps + MaxRestarts + 3
 
 VARIABLES
-  \* Process & bounded progress
+  \* Процесс и счётчики
   proc,                 \* "up" | "down"
   restarts,             \* 0..MaxRestarts
   turnsCompleted,       \* 0..(MaxTurns + MaxRestarts)
-  postRestartPending,   \* BOOLEAN: a turn must complete after restart
+  postRestartPending,   \* после рестарта обязан пройти ход
 
-  \* Durable Iva session state on disk (sessions/<id>.json)
-  sessEpoch,            \* 0..MaxEpochs
+  \* Запись сессии iva-core на диске (sessions/<id>.json, sessions.ts:14-26)
+  sessEpoch,            \* compaction.compactionEpoch
   sessHistory,          \* "full" | "compacted"
-  sessHistorySum,       \* 0..MaxEpochs (summary generation baked into messages)
-  sessPendingSum,       \* 0..MaxEpochs (background summary saved to session record)
-  sessManualReq,        \* BOOLEAN (/compact requested)
-  sessDiskBgFlag,       \* BOOLEAN (only TRUE under MutPersistBgFlag)
+  sessHistorySum,       \* поколение пересказа, вшитого в messages
+  sessPendingSum,       \* compaction.pendingSummary (0 = нет)
+  sessPendingBase,      \* эпоха истории, с которой снят снимок для pendingSummary
+  sessDiskBgFlag,       \* TRUE только под MutPersistBgFlag
   sessStatus,           \* "idle" | "running"
 
-  \* Durable AcpSessionStore on disk (data/acp-sessions.json)
-  acpSess,              \* 0..MaxAcpSessions (0 = none)
-  acpEpoch,             \* 0..MaxEpochs
-  acpPendingSum,        \* 0..MaxEpochs (pendingCheckpointSummary on disk)
-  acpPeakOver,          \* BOOLEAN (lastPeakInputTokens >= compactionThresholdTokens)
-  acpPromptHash,        \* "h1" | "h2"
-  acpCorrupt,           \* BOOLEAN (torn write under MutNoAtomicStore)
-  acpGeneratedSum,      \* 0..MaxEpochs (ghost: latest summary generation written via ACP)
-  acpDeliveredSum,      \* 0..MaxEpochs (ghost: latest summary generation delivered via session/new+prompt)
+  \* AcpSessionStore на диске (data/acp-sessions.json)
+  acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt,
+  acpGeneratedSum,      \* призрак: последнее поколение, записанное ACP
+  acpDeliveredSum,      \* призрак: последнее поколение, доставленное session/new+prompt
 
-  \* Volatile in-memory state (wiped on Crash)
-  turnPhase,            \* "idle" | "pre_check" | "pre_compact" | "acp_lock"
-                        \* | "acp_new" | "acp_resume" | "acp_prompt"
-                        \* | "acp_store_write" | "finish_turn"
-  turnLock,             \* BOOLEAN (acquireSessionTurnLock)
-  turnRotating,         \* BOOLEAN (rotateForDurableCompaction)
-  turnConsumedSum,      \* 0..MaxEpochs (durablePendingSummary actually delivered by this turn)
-  turnMustRotate,       \* BOOLEAN (ghost: rotation was required by epoch/threshold/checkpoint)
-  turnDidNew,           \* BOOLEAN (whether this turn called session/new)
-  turnDeliveredCtx,     \* "none" | "full" | "summary" | "lost"
-  turnPromptHash,       \* "h1" | "h2"
-  turnFreshCtxSent,     \* BOOLEAN (latest systemPrompt or <updated_turn_context> delivered)
-  turnObservedPeakOver, \* BOOLEAN (usage_update crossed threshold on this turn)
-  acpServerValid,       \* BOOLEAN (whether current acpSess is resumable on agy)
-
-  bgPhase,              \* "idle" | "running" | "acp_store_write" | "acp_done"
-  bgStartedEpoch,       \* 0..MaxEpochs
-  bgSumGen,             \* 0..MaxEpochs
-  bgInFlight,           \* BOOLEAN (compaction.backgroundInFlight in memory)
-  memPendingSum,        \* 0..MaxEpochs (pendingCompactionCheckpoints in memory)
-  activeCompactions     \* 0..2 (concurrent compactMessages calls on this session)
-
-vars == <<
-  proc, restarts, turnsCompleted, postRestartPending,
-  sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-  acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-  turnPhase, turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
+  \* Память процесса (стирается Crash)
+  turnPhase,            \* "idle" | "pre_apply" | "pre_check" | "pre_compact" | "acp_lock"
+                        \* | "acp_new" | "acp_resume" | "acp_prompt" | "acp_store_write"
+                        \* | "finish_turn" | "compact_now"
+  stepIdx,              \* stepIndex цикла tool-loop.ts:230
+  stepFinish,           \* finishReason шага: "none" | "stop" | "tool-calls"
+  turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
   turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-  bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
->>
+  bgPhase,              \* "idle" | "running" | "acp_store_write" | "acp_done"
+  bgStartedEpoch, bgSumGen,
+  bgInFlight,           \* compaction.backgroundInFlight / activeBackgroundCompactions
+  memPendingSum,        \* pendingCompactionCheckpoints в памяти ACP
+  activeCompactions,    \* сколько compactMessages идёт по сессии сейчас
+
+  \* Призраки обещаний eve
+  coreCtxLost,          \* применён пересказ старой истории поверх более новой свёртки
+  turnEndedAtLimit      \* ход кончился на пределе шагов с finishReason tool-calls
+
+procVars  == <<proc, restarts, turnsCompleted, postRestartPending>>
+sessVars  == <<sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessPendingBase,
+               sessDiskBgFlag, sessStatus>>
+acpVars   == <<acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt,
+               acpGeneratedSum, acpDeliveredSum>>
+stepVars  == <<turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew,
+               turnDeliveredCtx, turnPromptHash, turnFreshCtxSent, turnObservedPeakOver,
+               acpServerValid>>
+bgVars    == <<bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions>>
+ghostVars == <<coreCtxLost, turnEndedAtLimit>>
+
+vars == <<procVars, sessVars, acpVars, turnPhase, stepIdx, stepFinish, stepVars, bgVars, ghostVars>>
 
 NextEpoch == IF sessEpoch < MaxEpochs THEN sessEpoch + 1 ELSE MaxEpochs
 
 Init ==
-  /\ proc = "up"
-  /\ restarts = 0
-  /\ turnsCompleted = 0
-  /\ postRestartPending = FALSE
-  /\ sessEpoch = 0
-  /\ sessHistory = "full"
-  /\ sessHistorySum = 0
-  /\ sessPendingSum = 0
-  /\ sessManualReq = FALSE
-  /\ sessDiskBgFlag = FALSE
-  /\ sessStatus = "idle"
-  /\ acpSess = 0
-  /\ acpEpoch = 0
-  /\ acpPendingSum = 0
-  /\ acpPeakOver = FALSE
-  /\ acpPromptHash = "h1"
-  /\ acpCorrupt = FALSE
-  /\ acpGeneratedSum = 0
-  /\ acpDeliveredSum = 0
-  /\ turnPhase = "idle"
-  /\ turnLock = FALSE
-  /\ turnRotating = FALSE
-  /\ turnConsumedSum = 0
-  /\ turnMustRotate = FALSE
-  /\ turnDidNew = FALSE
-  /\ turnDeliveredCtx = "none"
-  /\ turnPromptHash = "h1"
-  /\ turnFreshCtxSent = TRUE
-  /\ turnObservedPeakOver = FALSE
-  /\ acpServerValid = FALSE
-  /\ bgPhase = "idle"
-  /\ bgStartedEpoch = 0
-  /\ bgSumGen = 0
-  /\ bgInFlight = FALSE
-  /\ memPendingSum = 0
-  /\ activeCompactions = 0
+  /\ proc = "up" /\ restarts = 0 /\ turnsCompleted = 0 /\ postRestartPending = FALSE
+  /\ sessEpoch = 0 /\ sessHistory = "full" /\ sessHistorySum = 0
+  /\ sessPendingSum = 0 /\ sessPendingBase = 0 /\ sessDiskBgFlag = FALSE /\ sessStatus = "idle"
+  /\ acpSess = 0 /\ acpEpoch = 0 /\ acpPendingSum = 0 /\ acpPeakOver = FALSE
+  /\ acpPromptHash = "h1" /\ acpCorrupt = FALSE /\ acpGeneratedSum = 0 /\ acpDeliveredSum = 0
+  /\ turnPhase = "idle" /\ stepIdx = 0 /\ stepFinish = "none"
+  /\ turnLock = FALSE /\ turnRotating = FALSE /\ turnConsumedSum = 0 /\ turnMustRotate = FALSE
+  /\ turnDidNew = FALSE /\ turnDeliveredCtx = "none" /\ turnPromptHash = "h1"
+  /\ turnFreshCtxSent = TRUE /\ turnObservedPeakOver = FALSE /\ acpServerValid = FALSE
+  /\ bgPhase = "idle" /\ bgStartedEpoch = 0 /\ bgSumGen = 0 /\ bgInFlight = FALSE
+  /\ memPendingSum = 0 /\ activeCompactions = 0
+  /\ coreCtxLost = FALSE /\ turnEndedAtLimit = FALSE
 
-\* User triggers /compact (SessionManager.requestCompaction)
-RequestManualCompact ==
-  /\ proc = "up"
-  /\ ~sessManualReq
-  /\ sessEpoch < MaxEpochs
-  /\ turnsCompleted < MaxTurns
-  /\ sessManualReq' = TRUE
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnPhase, turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
-     >>
+\* Новый шаг: призраки шага ACP в исходное (tool-loop.ts:230, :327-336).
+FreshStep ==
+  /\ turnRotating' = FALSE
+  /\ turnConsumedSum' = 0
+  /\ turnMustRotate' = FALSE
+  /\ turnDidNew' = FALSE
+  /\ turnDeliveredCtx' = "none"
+  /\ turnFreshCtxSent' = FALSE
+  /\ turnObservedPeakOver' = FALSE
 
-\* Begin a durable user turn (SessionManager.beginTurn -> runSessionTurn)
+\* server.ts:470 beginTurn; server.ts:487-489 сообщение в историю; tool-loop.ts:222.
 StartTurn ==
   /\ proc = "up"
   /\ turnPhase = "idle"
   /\ ~turnLock
   /\ sessStatus = "idle"
   /\ (turnsCompleted < MaxTurns \/ postRestartPending)
-  /\ \E h \in {"h1", "h2"} :
-       /\ sessStatus' = "running"
-       /\ turnPhase' = "pre_check"
-       /\ turnPromptHash' = h
-       /\ turnRotating' = FALSE
-       /\ turnConsumedSum' = 0
-       /\ turnMustRotate' = FALSE
-       /\ turnDidNew' = FALSE
-       /\ turnDeliveredCtx' = "none"
-       /\ turnFreshCtxSent' = FALSE
-       /\ turnObservedPeakOver' = FALSE
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnLock, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
-     >>
+  /\ \E h \in {"h1", "h2"} : turnPromptHash' = h
+  /\ sessStatus' = "running"
+  /\ turnPhase' = "pre_apply"
+  /\ stepIdx' = 0
+  /\ stepFinish' = "none"
+  /\ FreshStep
+  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessPendingSum,
+                 sessPendingBase, sessDiskBgFlag, acpVars, turnLock, acpServerValid,
+                 bgVars, ghostVars>>
 
-\* Apply precomputed background checkpoint before step 0 (tool-loop.ts:168-195)
+\* Пересказ «свежий»: снят с истории текущей эпохи. Тогда история с тех пор только
+\* росла, и pendingCompactedCount < messages.length.
+PendingFresh == sessPendingBase = sessEpoch
+
+\* tool-loop.ts:228 -> :29-64. Применяется по одной длине, без сверки эпохи.
+\* Устаревший пересказ (после более новой свёртки) применяется, когда история снова
+\* стала длиннее pendingCompactedCount, — модель выбирает этот исход недетерминированно.
 ApplyPendingSummary ==
   /\ proc = "up"
-  /\ turnPhase = "pre_check"
+  /\ turnPhase = "pre_apply"
   /\ sessPendingSum > 0
-  /\ sessEpoch' = IF sessEpoch < MaxEpochs THEN sessEpoch + 1 ELSE sessEpoch
+  /\ (PendingFresh \/ ~EvePrefixCheck)
+  /\ sessEpoch' = NextEpoch
   /\ sessHistory' = "compacted"
   /\ sessHistorySum' = sessPendingSum
   /\ sessPendingSum' = 0
-  /\ sessManualReq' = FALSE
-  /\ turnPhase' = "acp_lock"
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
-     >>
+  /\ sessPendingBase' = 0
+  /\ coreCtxLost' = (coreCtxLost \/ ~PendingFresh)
+  /\ turnPhase' = "pre_check"
+  /\ UNCHANGED <<procVars, sessDiskBgFlag, sessStatus, acpVars, stepIdx, stepFinish,
+                 stepVars, bgVars, turnEndedAtLimit>>
 
-\* Pre-step compaction starts (tool-loop.ts:224-239).
-\* Fixed code NEVER starts a second compaction while bgInFlight is TRUE
-\* (when manualRequested is TRUE it waits for bgPhase = "idle" first).
+\* tool-loop.ts:34-41: пересказа нет, или устаревший пересказ длиннее истории — остаётся.
+\* Под EvePrefixCheck несовпавший пересказ выбрасывается (eve tool-loop.ts:3608-3610).
+ApplyPendingSkip ==
+  /\ proc = "up"
+  /\ turnPhase = "pre_apply"
+  /\ \/ /\ sessPendingSum = 0
+        /\ UNCHANGED <<sessPendingSum, sessPendingBase>>
+     \/ /\ sessPendingSum > 0 /\ ~PendingFresh
+        /\ IF EvePrefixCheck
+           THEN sessPendingSum' = 0 /\ sessPendingBase' = 0
+           ELSE UNCHANGED <<sessPendingSum, sessPendingBase>>
+  /\ turnPhase' = "pre_check"
+  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessDiskBgFlag, sessStatus,
+                 acpVars, stepIdx, stepFinish, stepVars, bgVars, ghostVars>>
+
+\* tool-loop.ts:270-293. Guard кода: !bgActive (:271-275). pendingSummary guard не смотрит.
 PreStepStartCompact ==
   /\ proc = "up"
   /\ turnPhase = "pre_check"
-  /\ sessPendingSum = 0
   /\ sessEpoch < MaxEpochs
   /\ activeCompactions < 2
-  /\ IF MutNoBgInFlightGuard
-     THEN (~bgInFlight \/ sessManualReq)
-     ELSE ~bgInFlight
+  /\ (~bgInFlight \/ MutNoBgInFlightGuard)
   /\ turnPhase' = "pre_compact"
   /\ activeCompactions' = activeCompactions + 1
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish, stepVars,
+                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, ghostVars>>
 
-\* Pre-step compaction skipped (prompt below threshold, or bgInFlight active and non-manual)
+\* tool-loop.ts:273-282, ложная ветка (ниже порога или bgActive).
 PreStepSkipCompact ==
   /\ proc = "up"
   /\ turnPhase = "pre_check"
-  /\ sessPendingSum = 0
-  /\ (~sessManualReq \/ sessEpoch = MaxEpochs)
   /\ turnPhase' = "acp_lock"
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish, stepVars, bgVars, ghostVars>>
 
-\* Pre-step compaction completes via ACP summarizer (persists pendingCheckpointSummary)
+\* tool-loop.ts:294-300 + compaction.ts:429-452 через ACP (antigravity-acp.ts:2480-2508).
+\* pendingSummary кодом не трогается.
 PreStepCompactDoneAcp ==
   /\ proc = "up"
   /\ turnPhase = "pre_compact"
@@ -287,7 +283,6 @@ PreStepCompactDoneAcp ==
      /\ sessEpoch' = g
      /\ sessHistory' = "compacted"
      /\ sessHistorySum' = g
-     /\ sessManualReq' = FALSE
      /\ activeCompactions' = activeCompactions - 1
      /\ turnPhase' = "acp_lock"
      /\ IF acpSess > 0 /\ ~acpCorrupt
@@ -295,16 +290,12 @@ PreStepCompactDoneAcp ==
              /\ memPendingSum' = g
              /\ acpGeneratedSum' = g
         ELSE UNCHANGED <<acpPendingSum, memPendingSum, acpGeneratedSum>>
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessPendingSum, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt, acpDeliveredSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight
-     >>
+  /\ UNCHANGED <<procVars, sessPendingSum, sessPendingBase, sessDiskBgFlag, sessStatus,
+                 acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt, acpDeliveredSum,
+                 stepIdx, stepFinish, stepVars, bgPhase, bgStartedEpoch, bgSumGen, bgInFlight,
+                 ghostVars>>
 
-\* Pre-step compaction completes via deterministicFallbackSummary (no ACP call, epoch still bumps)
+\* tool-loop.ts:294-300 + compaction.ts:454-457 (deterministicFallbackSummary, без ACP).
 PreStepCompactDoneFallback ==
   /\ proc = "up"
   /\ turnPhase = "pre_compact"
@@ -313,19 +304,23 @@ PreStepCompactDoneFallback ==
      /\ sessEpoch' = g
      /\ sessHistory' = "compacted"
      /\ sessHistorySum' = g
-     /\ sessManualReq' = FALSE
      /\ activeCompactions' = activeCompactions - 1
      /\ turnPhase' = "acp_lock"
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessPendingSum, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum
-     >>
+  /\ UNCHANGED <<procVars, sessPendingSum, sessPendingBase, sessDiskBgFlag, sessStatus, acpVars,
+                 stepIdx, stepFinish, stepVars, bgPhase, bgStartedEpoch, bgSumGen, bgInFlight,
+                 memPendingSum, ghostVars>>
 
-\* Acquire per-session lock & decide session/new vs session/resume (antigravity-acp.ts:2040, 2227-2252)
+\* tool-loop.ts:313-315: compactedMessageCount = 0 (compaction.ts:415-423), история как была.
+PreStepCompactNothing ==
+  /\ proc = "up"
+  /\ turnPhase = "pre_compact"
+  /\ activeCompactions > 0
+  /\ activeCompactions' = activeCompactions - 1
+  /\ turnPhase' = "acp_lock"
+  /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish, stepVars,
+                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, ghostVars>>
+
+\* antigravity-acp.ts:2041 (замок), :2227-2256 (решение new/resume).
 AcquireAcpLockAndDecide ==
   /\ proc = "up"
   /\ turnPhase = "acp_lock"
@@ -354,15 +349,13 @@ AcquireAcpLockAndDecide ==
         THEN /\ acpPendingSum' = 0
              /\ memPendingSum' = 0
         ELSE UNCHANGED <<acpPendingSum, memPendingSum>>
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt, acpDeliveredSum, acpGeneratedSum,
-       turnDidNew, turnDeliveredCtx, turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, activeCompactions
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt,
+                 acpGeneratedSum, acpDeliveredSum, stepIdx, stepFinish,
+                 turnDidNew, turnDeliveredCtx, turnPromptHash, turnFreshCtxSent,
+                 turnObservedPeakOver, acpServerValid,
+                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, activeCompactions, ghostVars>>
 
-\* Execute session/new (createNewSession with checkpoint systemPrompt or full history)
+\* antigravity-acp.ts:2306-2314 (createNewSession с пересказом или полной историей).
 AcpSessionNew ==
   /\ proc = "up"
   /\ turnPhase = "acp_new"
@@ -380,15 +373,12 @@ AcpSessionNew ==
                  ELSE "summary"
             ELSE "full"
   /\ turnPhase' = "acp_prompt"
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnPromptHash, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish,
+                 turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnPromptHash,
+                 turnObservedPeakOver, acpServerValid, bgVars, ghostVars>>
 
-\* Execute session/resume on a valid existing ACP session (antigravity-acp.ts:2276-2288, 2376-2416)
+\* antigravity-acp.ts:2276-2296 (session/resume), :2401-2405 (saveDurableRecord без ротации),
+\* :2428-2440 (<updated_turn_context>).
 AcpSessionResumeOk ==
   /\ proc = "up"
   /\ turnPhase = "acp_resume"
@@ -396,56 +386,45 @@ AcpSessionResumeOk ==
   /\ acpSess > 0
   /\ acpServerValid
   /\ turnDidNew' = FALSE
-  /\ turnFreshCtxSent' = TRUE  \* updated_turn_context prepended when hash changed
+  /\ turnFreshCtxSent' = TRUE
   /\ turnDeliveredCtx' = IF acpCorrupt THEN "lost"
                          ELSE IF sessHistory = "compacted" THEN "summary" ELSE "full"
   /\ turnPhase' = "acp_prompt"
-  \* Line 2376: saveDurableRecord on !rotateForDurableCompaction
   /\ IF MutInterveningWipesSummary
      THEN acpPendingSum' = 0
      ELSE UNCHANGED acpPendingSum
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt, acpDeliveredSum, acpGeneratedSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnPromptHash, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt,
+                 acpGeneratedSum, acpDeliveredSum, stepIdx, stepFinish,
+                 turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnPromptHash,
+                 turnObservedPeakOver, acpServerValid, bgVars, ghostVars>>
 
-\* Stale session/resume falls back cleanly to session/new (antigravity-acp.ts:2289-2297)
+\* antigravity-acp.ts:2297-2303: протухший resume -> session/new.
 AcpSessionResumeFallback ==
   /\ proc = "up"
   /\ turnPhase = "acp_resume"
   /\ turnLock
   /\ ~acpServerValid
   /\ turnPhase' = "acp_new"
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish, stepVars, bgVars, ghostVars>>
 
-\* Execute session/prompt and observe peak input tokens (antigravity-acp.ts:2421-2493)
+\* antigravity-acp.ts:2448 (session/prompt, usage_update); tool-loop.ts:399-404 (finishReason).
+\* Под EveLastStepNoTools последний шаг идёт без инструментов и кончается текстом.
 AcpSessionPromptComplete ==
   /\ proc = "up"
   /\ turnPhase = "acp_prompt"
   /\ turnLock
-  /\ \E peakOver \in {FALSE, TRUE} :
-       /\ turnObservedPeakOver' = IF turnRotating THEN FALSE ELSE peakOver
-       /\ turnPhase' = "acp_store_write"
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions
-     >>
+  /\ \E peakOver \in BOOLEAN :
+       turnObservedPeakOver' = IF turnRotating THEN FALSE ELSE peakOver
+  /\ \E fin \in {"stop", "tool-calls"} :
+       /\ (EveLastStepNoTools /\ stepIdx = MaxSteps - 1) => fin = "stop"
+       /\ stepFinish' = fin
+  /\ turnPhase' = "acp_store_write"
+  /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx,
+                 turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew,
+                 turnDeliveredCtx, turnPromptHash, turnFreshCtxSent, acpServerValid,
+                 bgVars, ghostVars>>
 
-\* Persist AcpSessionStore after session/prompt succeeds (antigravity-acp.ts:2495-2510)
+\* antigravity-acp.ts:2513-2545 (saveDurableRecord); tool-loop.ts:435-452.
 AcpStoreWriteCommit ==
   /\ proc = "up"
   /\ turnPhase = "acp_store_write"
@@ -474,31 +453,48 @@ AcpStoreWriteCommit ==
      THEN acpDeliveredSum' = turnConsumedSum
      ELSE UNCHANGED acpDeliveredSum
   /\ turnPhase' = "finish_turn"
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpCorrupt, acpGeneratedSum,
-       turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver,
-       bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, activeCompactions
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpCorrupt, acpGeneratedSum, stepIdx, stepFinish,
+                 turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew,
+                 turnDeliveredCtx, turnPromptHash, turnFreshCtxSent, turnObservedPeakOver,
+                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, activeCompactions, ghostVars>>
 
-\* Finish turn, release lock, optionally schedule non-blocking background compaction (tool-loop.ts:428-445)
+\* tool-loop.ts:480-481 и :230: шаг вернул tool-calls и предел не достигнут -> следующий шаг.
+\* Замок ACP держится на один вызов модели (antigravity-acp.ts:2041).
+StepContinue ==
+  /\ proc = "up"
+  /\ turnPhase = "finish_turn"
+  /\ turnLock
+  /\ stepFinish = "tool-calls"
+  /\ stepIdx < MaxSteps - 1
+  /\ stepIdx' = stepIdx + 1
+  /\ stepFinish' = "none"
+  /\ turnLock' = FALSE
+  /\ turnPhase' = "pre_check"
+  /\ FreshStep
+  /\ UNCHANGED <<procVars, sessVars, acpVars, turnPromptHash, acpServerValid, bgVars, ghostVars>>
+
+\* Конец хода: finishReason != tool-calls (tool-loop.ts:481) или предел maxSteps (:230).
+\* Фоновая свёртка ставится только в первой ветке (tool-loop.ts:481-535).
 FinishTurn ==
   /\ proc = "up"
   /\ turnPhase = "finish_turn"
   /\ turnLock
+  /\ (stepFinish = "stop" \/ stepIdx = MaxSteps - 1)
   /\ turnLock' = FALSE
   /\ sessStatus' = "idle"
   /\ turnPhase' = "idle"
+  /\ stepIdx' = 0
+  /\ stepFinish' = "none"
   /\ turnsCompleted' = IF turnsCompleted < MaxTurns + MaxRestarts
                        THEN turnsCompleted + 1 ELSE turnsCompleted
   /\ postRestartPending' = FALSE
-  /\ \E startBg \in {FALSE, TRUE} :
-       LET canBg == /\ sessPendingSum = 0
+  /\ turnEndedAtLimit' = (turnEndedAtLimit \/ stepFinish = "tool-calls")
+  /\ \E startBg \in BOOLEAN :
+       LET canBg == /\ stepFinish = "stop"
+                    /\ sessPendingSum = 0
                     /\ sessEpoch < MaxEpochs
                     /\ activeCompactions < 2
-                    /\ IF MutNoBgInFlightGuard THEN TRUE ELSE ~bgInFlight
+                    /\ ~bgInFlight
        IN
        IF startBg /\ canBg
        THEN /\ bgPhase' = "running"
@@ -507,32 +503,71 @@ FinishTurn ==
             /\ bgInFlight' = TRUE
             /\ sessDiskBgFlag' = MutPersistBgFlag
             /\ activeCompactions' = activeCompactions + 1
-       ELSE UNCHANGED <<bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, sessDiskBgFlag, activeCompactions>>
-  /\ UNCHANGED <<
-       proc, restarts,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       memPendingSum
-     >>
+       ELSE UNCHANGED <<bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, sessDiskBgFlag,
+                        activeCompactions>>
+  /\ UNCHANGED <<proc, restarts, sessEpoch, sessHistory, sessHistorySum, sessPendingSum,
+                 sessPendingBase, acpVars, turnRotating, turnConsumedSum, turnMustRotate,
+                 turnDidNew, turnDeliveredCtx, turnPromptHash, turnFreshCtxSent,
+                 turnObservedPeakOver, acpServerValid, memPendingSum, coreCtxLost>>
 
-\* Background compaction runs ephemeral ACP call (no turnLock!) -> begins writing AcpSessionStore
+\* server.ts:703-712, :783-790: /compact в очереди сессии (после хода), но фоновую свёртку
+\* не ждёт. Под CompactNowWaitsBg — ждёт, как обещает tool-loop.ts:256-258.
+CompactNowStart ==
+  /\ proc = "up"
+  /\ turnPhase = "idle"
+  /\ ~turnLock
+  /\ turnsCompleted < MaxTurns
+  /\ sessEpoch < MaxEpochs
+  /\ activeCompactions < 2
+  /\ (~bgInFlight \/ ~CompactNowWaitsBg)
+  /\ turnPhase' = "compact_now"
+  /\ activeCompactions' = activeCompactions + 1
+  /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish, stepVars,
+                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, ghostVars>>
+
+\* server.ts:827-835: эпоха +1, история свёрнута, pendingSummary сброшен.
+\* Пересказ модели через ACP пишет pendingCheckpointSummary (antigravity-acp.ts:2480-2508).
+CompactNowDone ==
+  /\ proc = "up"
+  /\ turnPhase = "compact_now"
+  /\ activeCompactions > 0
+  /\ LET g == NextEpoch IN
+     /\ sessEpoch' = g
+     /\ sessHistory' = "compacted"
+     /\ sessHistorySum' = g
+     /\ sessPendingSum' = 0
+     /\ sessPendingBase' = 0
+     /\ IF acpSess > 0 /\ ~acpCorrupt
+        THEN /\ acpPendingSum' = g
+             /\ memPendingSum' = g
+             /\ acpGeneratedSum' = g
+        ELSE UNCHANGED <<acpPendingSum, memPendingSum, acpGeneratedSum>>
+  /\ activeCompactions' = activeCompactions - 1
+  /\ turnPhase' = "idle"
+  /\ UNCHANGED <<procVars, sessDiskBgFlag, sessStatus, acpSess, acpEpoch, acpPeakOver,
+                 acpPromptHash, acpCorrupt, acpDeliveredSum, stepIdx, stepFinish, stepVars,
+                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, ghostVars>>
+
+\* server.ts:718-732, :791-798, :812-825: nothing_to_compact или failed, история как была.
+CompactNowNothing ==
+  /\ proc = "up"
+  /\ turnPhase = "compact_now"
+  /\ activeCompactions > 0
+  /\ activeCompactions' = activeCompactions - 1
+  /\ turnPhase' = "idle"
+  /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish, stepVars,
+                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, ghostVars>>
+
+\* tool-loop.ts:494-506: фоновая compactMessages по снимку; ACP-вызов без замка хода.
 BgAcpWriteStart ==
   /\ proc = "up"
   /\ bgPhase = "running"
   /\ bgPhase' = "acp_store_write"
   /\ bgSumGen' = IF bgStartedEpoch < MaxEpochs THEN bgStartedEpoch + 1 ELSE MaxEpochs
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnPhase, turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgStartedEpoch, bgInFlight, memPendingSum, activeCompactions
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpVars, turnPhase, stepIdx, stepFinish, stepVars,
+                 bgStartedEpoch, bgInFlight, memPendingSum, activeCompactions, ghostVars>>
 
-\* Background compaction commits pendingCheckpointSummary to AcpSessionStore (antigravity-acp.ts:2476-2482)
+\* antigravity-acp.ts:2480-2508: ACP пишет pendingCheckpointSummary фонового пересказа.
 BgAcpWriteCommit ==
   /\ proc = "up"
   /\ bgPhase = "acp_store_write"
@@ -542,16 +577,11 @@ BgAcpWriteCommit ==
           /\ memPendingSum' = bgSumGen
           /\ acpGeneratedSum' = bgSumGen
      ELSE UNCHANGED <<acpPendingSum, memPendingSum, acpGeneratedSum>>
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt, acpDeliveredSum,
-       turnPhase, turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgStartedEpoch, bgSumGen, bgInFlight, activeCompactions
-     >>
+  /\ UNCHANGED <<procVars, sessVars, acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt,
+                 acpDeliveredSum, turnPhase, stepIdx, stepFinish, stepVars,
+                 bgStartedEpoch, bgSumGen, bgInFlight, activeCompactions, ghostVars>>
 
-\* Background compaction fails cleanly and clears backgroundInFlight (tool-loop.ts:469-472)
+\* tool-loop.ts:527-533: ошибка или пустой пересказ, флаг снимается.
 BgCompactionFail ==
   /\ proc = "up"
   /\ bgPhase = "running"
@@ -561,16 +591,11 @@ BgCompactionFail ==
   /\ bgInFlight' = FALSE
   /\ sessDiskBgFlag' = FALSE
   /\ activeCompactions' = activeCompactions - 1
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnPhase, turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgStartedEpoch, memPendingSum
-     >>
+  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessPendingSum,
+                 sessPendingBase, sessStatus, acpVars, turnPhase, stepIdx, stepFinish, stepVars,
+                 bgStartedEpoch, memPendingSum, ghostVars>>
 
-\* Background compaction .then() records pendingSummary in sessions/<id>.json (tool-loop.ts:450-472)
+\* tool-loop.ts:507-513 (.then, сверка эпохи :508) и :528-533 (.finally).
 BgRecordSession ==
   /\ proc = "up"
   /\ bgPhase = "acp_done"
@@ -580,18 +605,14 @@ BgRecordSession ==
   /\ sessDiskBgFlag' = FALSE
   /\ activeCompactions' = activeCompactions - 1
   /\ IF sessEpoch = bgStartedEpoch
-     THEN sessPendingSum' = bgSumGen
-     ELSE UNCHANGED sessPendingSum
-  /\ UNCHANGED <<
-       proc, restarts, turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessManualReq, sessStatus,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnPhase, turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgStartedEpoch, bgSumGen, memPendingSum
-     >>
+     THEN /\ sessPendingSum' = bgSumGen
+          /\ sessPendingBase' = bgStartedEpoch
+     ELSE UNCHANGED <<sessPendingSum, sessPendingBase>>
+  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessStatus, acpVars,
+                 turnPhase, stepIdx, stepFinish, stepVars, bgStartedEpoch, bgSumGen,
+                 memPendingSum, ghostVars>>
 
-\* Unexpected crash (SIGKILL / restart) at ANY point in the lifecycle
+\* Гибель процесса на любой границе.
 Crash ==
   /\ proc = "up"
   /\ restarts < MaxRestarts
@@ -605,6 +626,8 @@ Crash ==
           /\ acpPeakOver' = FALSE
      ELSE UNCHANGED <<acpCorrupt, acpPendingSum, acpPeakOver>>
   /\ turnPhase' = "idle"
+  /\ stepIdx' = 0
+  /\ stepFinish' = "none"
   /\ turnLock' = FALSE
   /\ turnRotating' = FALSE
   /\ turnConsumedSum' = 0
@@ -619,15 +642,12 @@ Crash ==
   /\ bgInFlight' = FALSE
   /\ memPendingSum' = 0
   /\ activeCompactions' = 0
-  /\ \E valid \in {FALSE, TRUE} :
+  /\ \E valid \in BOOLEAN :
        acpServerValid' = IF acpSess > 0 THEN valid ELSE FALSE
-  /\ UNCHANGED <<
-       turnsCompleted, postRestartPending,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq, sessDiskBgFlag, sessStatus,
-       acpSess, acpEpoch, acpPromptHash, acpGeneratedSum, acpDeliveredSum, turnPromptHash
-     >>
+  /\ UNCHANGED <<turnsCompleted, postRestartPending, sessVars, acpSess, acpEpoch,
+                 acpPromptHash, acpGeneratedSum, acpDeliveredSum, turnPromptHash, ghostVars>>
 
-\* Cold restart loads persisted sessions/<id>.json and data/acp-sessions.json
+\* sessions.ts:76-95 (холодная загрузка), antigravity-acp.ts:873 (store.get).
 Restart ==
   /\ proc = "down"
   /\ proc' = "up"
@@ -640,17 +660,12 @@ Restart ==
   /\ IF MutStaleLockAfterRestart
      THEN UNCHANGED sessStatus
      ELSE sessStatus' = "idle"
-  /\ UNCHANGED <<
-       restarts, turnsCompleted,
-       sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessManualReq,
-       acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt, acpGeneratedSum, acpDeliveredSum,
-       turnPhase, turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidNew, turnDeliveredCtx,
-       turnPromptHash, turnFreshCtxSent, turnObservedPeakOver, acpServerValid,
-       bgPhase, bgStartedEpoch, bgSumGen, memPendingSum, activeCompactions
-     >>
+  /\ UNCHANGED <<restarts, turnsCompleted, sessEpoch, sessHistory, sessHistorySum,
+                 sessPendingSum, sessPendingBase, acpVars, turnPhase, stepIdx, stepFinish,
+                 stepVars, bgPhase, bgStartedEpoch, bgSumGen, memPendingSum, activeCompactions,
+                 ghostVars>>
 
-\* Explicit quiescent self-loop ONLY once all bounded turns and background work are cleanly settled.
-\* Enables running TLC WITHOUT -deadlock to prove genuine deadlock freedom on every active state.
+\* Явная петля покоя: все ходы прошли, фоновой работы нет. Даёт проверку deadlock без -deadlock.
 Quiescent ==
   /\ proc = "up"
   /\ turnPhase = "idle"
@@ -663,20 +678,25 @@ Quiescent ==
   /\ UNCHANGED vars
 
 Next ==
-  \/ RequestManualCompact
   \/ StartTurn
   \/ ApplyPendingSummary
+  \/ ApplyPendingSkip
   \/ PreStepStartCompact
   \/ PreStepSkipCompact
   \/ PreStepCompactDoneAcp
   \/ PreStepCompactDoneFallback
+  \/ PreStepCompactNothing
   \/ AcquireAcpLockAndDecide
   \/ AcpSessionNew
   \/ AcpSessionResumeOk
   \/ AcpSessionResumeFallback
   \/ AcpSessionPromptComplete
   \/ AcpStoreWriteCommit
+  \/ StepContinue
   \/ FinishTurn
+  \/ CompactNowStart
+  \/ CompactNowDone
+  \/ CompactNowNothing
   \/ BgAcpWriteStart
   \/ BgAcpWriteCommit
   \/ BgCompactionFail
@@ -687,26 +707,27 @@ Next ==
 
 Fairness ==
   /\ WF_vars(Restart)
-  /\ WF_vars(StartTurn)
-  /\ WF_vars(ApplyPendingSummary)
+  \* Очередь сессии FIFO (server.ts:664-679): ход, стоящий за /compact, рано или поздно идёт.
+  /\ SF_vars(StartTurn)
+  /\ WF_vars(ApplyPendingSummary \/ ApplyPendingSkip)
   /\ WF_vars(PreStepStartCompact)
   /\ WF_vars(PreStepSkipCompact)
-  /\ WF_vars(PreStepCompactDoneAcp)
-  /\ WF_vars(PreStepCompactDoneFallback)
+  /\ WF_vars(PreStepCompactDoneAcp \/ PreStepCompactDoneFallback \/ PreStepCompactNothing)
   /\ WF_vars(AcquireAcpLockAndDecide)
   /\ WF_vars(AcpSessionNew)
   /\ WF_vars(AcpSessionResumeOk)
   /\ WF_vars(AcpSessionResumeFallback)
   /\ WF_vars(AcpSessionPromptComplete)
   /\ WF_vars(AcpStoreWriteCommit)
-  /\ WF_vars(FinishTurn)
+  /\ WF_vars(StepContinue \/ FinishTurn)
+  /\ WF_vars(CompactNowDone \/ CompactNowNothing)
   /\ WF_vars(BgAcpWriteStart)
   /\ WF_vars(BgAcpWriteCommit)
   /\ WF_vars(BgRecordSession)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
-\* ─── Safety Invariants ───────────────────────────────────────────────────────
+\* ─── Инварианты ─────────────────────────────────────────────────────────────
 
 TypeOK ==
   /\ proc \in {"up", "down"}
@@ -717,7 +738,7 @@ TypeOK ==
   /\ sessHistory \in {"full", "compacted"}
   /\ sessHistorySum \in 0..MaxEpochs
   /\ sessPendingSum \in 0..MaxEpochs
-  /\ sessManualReq \in BOOLEAN
+  /\ sessPendingBase \in 0..MaxEpochs
   /\ sessDiskBgFlag \in BOOLEAN
   /\ sessStatus \in {"idle", "running"}
   /\ acpSess \in 0..MaxAcpSessions
@@ -729,9 +750,11 @@ TypeOK ==
   /\ acpGeneratedSum \in 0..MaxEpochs
   /\ acpDeliveredSum \in 0..MaxEpochs
   /\ turnPhase \in {
-       "idle", "pre_check", "pre_compact", "acp_lock",
-       "acp_new", "acp_resume", "acp_prompt", "acp_store_write", "finish_turn"
+       "idle", "pre_apply", "pre_check", "pre_compact", "acp_lock", "acp_new", "acp_resume",
+       "acp_prompt", "acp_store_write", "finish_turn", "compact_now"
      }
+  /\ stepIdx \in 0..(MaxSteps - 1)
+  /\ stepFinish \in {"none", "stop", "tool-calls"}
   /\ turnLock \in BOOLEAN
   /\ turnRotating \in BOOLEAN
   /\ turnConsumedSum \in 0..MaxEpochs
@@ -748,21 +771,22 @@ TypeOK ==
   /\ bgInFlight \in BOOLEAN
   /\ memPendingSum \in 0..MaxEpochs
   /\ activeCompactions \in 0..2
+  /\ coreCtxLost \in BOOLEAN
+  /\ turnEndedAtLimit \in BOOLEAN
 
-\* 1. At most one compaction in flight per logical session at any time
+\* 1. По сессии идёт не больше одной свёртки (обещание tool-loop.ts:256-258).
 SingleCompactionPerSession ==
   activeCompactions <= 1
 
-\* 2. No zombie backgroundInFlight flag without an active background compaction
+\* 2. Нет флага backgroundInFlight без живой фоновой свёртки.
 NoZombieBgInFlight ==
   bgInFlight => (bgPhase # "idle")
 
-\* 3. Atomic AcpSessionStore writes never corrupt data/acp-sessions.json on crash
+\* 3. Атомарная запись AcpSessionStore не рвёт data/acp-sessions.json при падении.
 StoreNeverCorrupt ==
   ~acpCorrupt
 
-\* 4. Pending checkpoint summary generated by ACP stays durable on disk until
-\*    delivered via session/new + session/prompt (never wiped early or by an intervening turn)
+\* 4. Пересказ, записанный ACP, живёт на диске, пока его не доставят session/new + prompt.
 PendingSummaryDurableUntilDelivered ==
   /\ (acpSess > 0 /\ sessPendingSum > 0 /\ acpGeneratedSum = sessPendingSum
       /\ acpDeliveredSum < sessPendingSum)
@@ -772,31 +796,38 @@ PendingSummaryDurableUntilDelivered ==
       /\ acpEpoch < sessEpoch /\ turnPhase # "finish_turn")
        => (acpPendingSum = sessHistorySum)
 
-\* 5. No context loss: every session/prompt runs on a valid session carrying either
-\*    full history or the latest checkpoint summary, never a lost/corrupt state
+\* 5. Каждый session/prompt идёт по целой сессии с полной историей или свежим пересказом.
 NoContextLoss ==
   /\ ~acpCorrupt
   /\ (turnPhase \in {"acp_prompt", "acp_store_write", "finish_turn"})
        => (turnDeliveredCtx \in {"full", "summary"})
 
-\* 6. Rotation guarantee: if compactionEpoch advanced, threshold was crossed, or an
-\*    applied checkpoint was pending, the turn MUST rotate via session/new (never resume)
+\* 6. После смены эпохи, порога или применённого пересказа ход ротирует через session/new.
 RotationAfterCompactionOrThreshold ==
   (turnPhase \in {"acp_prompt", "acp_store_write", "finish_turn"} /\ turnMustRotate)
     => turnDidNew
 
-\* 7. Dynamic system prompt freshness: every prompt carries the latest systemPromptHash
+\* 7. Каждый prompt несёт текущий системный промпт.
 FreshSystemPromptContext ==
   (turnPhase \in {"acp_prompt", "acp_store_write", "finish_turn"})
     => turnFreshCtxSent
 
-\* ─── Liveness Properties ─────────────────────────────────────────────────────
+\* 8. Обещание eve: фоновый пересказ заменяет только тот префикс, с которого снят
+\*    (eve background-compaction.ts:129-134, tool-loop.ts:3604-3610). Пересказ старой
+\*    истории никогда не ложится поверх более новой свёртки.
+CoreKeepsNewestCheckpoint ==
+  ~coreCtxLost
 
-\* Every active turn eventually finishes cleanly (no permanent hang)
+\* 9. Обещание eve: ход, упёршийся в предел шагов, кончается итогом без инструментов
+\*    (eve tool-loop.ts:1361-1363, :1371, :1429; определение Ceiling в CONTEXT.md).
+LimitTurnEndsWithText ==
+  ~turnEndedAtLimit
+
+\* ─── Живость ────────────────────────────────────────────────────────────────
+
 TurnAlwaysCompletes ==
   (turnPhase # "idle") ~> (turnPhase = "idle")
 
-\* After any crash/restart, a new turn ALWAYS runs and completes (no wedged chat lock)
 PostRestartTurnCompletes ==
   postRestartPending ~> ~postRestartPending
 
