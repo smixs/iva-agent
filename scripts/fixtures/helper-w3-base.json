@@ -2872,7 +2872,7 @@
         },
         {
           "data": {
-            "modelId": "mock-provider/mock-model-id",
+            "modelId": "fixture",
             "sequence": 0,
             "sessionId": "fixture",
             "turnId": "turn_0",
@@ -2882,21 +2882,21 @@
         },
         {
           "data": {
-            "modelId": "mock-provider/mock-model-id",
-            "sequence": 0,
-            "sessionId": "fixture",
-            "turnId": "turn_0"
-          },
-          "type": "compaction.completed"
-        },
-        {
-          "data": {
             "modelId": "fixture",
             "sequence": 0,
             "stepIndex": 0,
             "turnId": "turn_0"
           },
           "type": "step.started"
+        },
+        {
+          "data": {
+            "modelId": "mock-provider/mock-model-id",
+            "sequence": 0,
+            "sessionId": "fixture",
+            "turnId": "turn_0"
+          },
+          "type": "compaction.completed"
         },
         {
           "data": {
@@ -2953,8 +2953,8 @@
         "turn.started",
         "message.received",
         "compaction.requested",
-        "compaction.completed",
         "step.started",
+        "compaction.completed",
         "message.appended",
         "message.completed",
         "step.completed",
@@ -5764,7 +5764,7 @@
         },
         {
           "data": {
-            "modelId": "mock-provider/mock-model-id",
+            "modelId": "fixture",
             "sequence": 0,
             "sessionId": "fixture",
             "turnId": "turn_0",
@@ -5774,21 +5774,21 @@
         },
         {
           "data": {
-            "modelId": "mock-provider/mock-model-id",
-            "sequence": 0,
-            "sessionId": "fixture",
-            "turnId": "turn_0"
-          },
-          "type": "compaction.completed"
-        },
-        {
-          "data": {
             "modelId": "fixture",
             "sequence": 0,
             "stepIndex": 0,
             "turnId": "turn_0"
           },
           "type": "step.started"
+        },
+        {
+          "data": {
+            "modelId": "mock-provider/mock-model-id",
+            "sequence": 0,
+            "sessionId": "fixture",
+            "turnId": "turn_0"
+          },
+          "type": "compaction.completed"
         },
         {
           "data": {
@@ -5841,8 +5841,8 @@
         "turn.started",
         "message.received",
         "compaction.requested",
-        "compaction.completed",
         "step.started",
+        "compaction.completed",
         "message.appended",
         "message.completed",
         "step.completed",
