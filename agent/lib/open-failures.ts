@@ -10,7 +10,12 @@
 import { dataDir } from "./data-dir.ts";
 import { jobFactsFile, readFactsSync, type JobFact } from "./job-facts.ts";
 import { jobState } from "./job-state.ts";
-import { list, type Reminder } from "./reminder-store.ts";
+import {
+  commandFile,
+  list,
+  reminderFile,
+  type Reminder,
+} from "./reminder-store.ts";
 import { isLiveSchedule } from "./schedule-table.ts";
 
 /** Окно провала напоминания: строку разовой напоминалки уборка снимает через сутки. */
@@ -84,18 +89,26 @@ export function openFailuresFrom(
   ].sort(byTime);
 }
 
-/** Чтение для хода: факты обязательны (битый файл — явная ошибка), напоминания рядом. */
+async function readAllReminders(dir: string): Promise<Reminder[]> {
+  const [reminders, commands] = await Promise.all([
+    list(reminderFile(dir)),
+    list(commandFile(dir)),
+  ]);
+  return [...reminders, ...commands];
+}
+
+/** Чтение для хода: факты обязательны (битый файл — явная ошибка), напоминания и команды рядом. */
 export async function openFailures({
   dir = dataDir(),
   now = Date.now(),
-  readReminders = list,
+  readReminders,
 }: {
   readonly dir?: string;
   readonly now?: number;
   readonly readReminders?: () => Promise<readonly Reminder[]>;
 } = {}): Promise<OpenFailure[]> {
   const facts = readFactsSync(jobFactsFile(dir));
-  const reminders = await readReminders();
+  const reminders = await (readReminders ?? (() => readAllReminders(dir)))();
   return openFailuresFrom(facts, reminders, now);
 }
 

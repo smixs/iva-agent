@@ -144,9 +144,14 @@ export const ABANDONED_RETRY_LIMIT = 3;
 export const reminderRetryFile = (directory = dataDir()): string =>
   join(directory, "reminder-abandoned-retries.json");
 
+const isCommandFile = (file: string): boolean =>
+  file === commandFile(dirname(file));
+const isReminderFile = (file: string): boolean =>
+  file === reminderFile(dirname(file));
+
 function abandonedRetryFile(file: string): string {
   const directory = dirname(file);
-  return file === commandFile()
+  return isCommandFile(file)
     ? join(directory, "command-abandoned-retries.json")
     : reminderRetryFile(directory);
 }
@@ -154,6 +159,7 @@ function abandonedRetryFile(file: string): string {
 type AbandonedRetryEntry = {
   readonly firedAt: number;
   readonly attempts: number;
+  readonly delivered?: true;
 };
 
 function loadAbandonedRetries(
@@ -172,7 +178,11 @@ function loadAbandonedRetries(
         isSafeInteger(value.attempts) &&
         value.attempts >= 0
       ) {
-        entries[id] = { firedAt: value.firedAt, attempts: value.attempts };
+        entries[id] = {
+          firedAt: value.firedAt,
+          attempts: value.attempts,
+          ...(value.delivered === true ? { delivered: true } : {}),
+        };
       }
     }
     return entries;
@@ -205,11 +215,22 @@ export async function claimAbandonedRetry(
   id: string,
   firedAt: number,
   file = reminderFile(),
-): Promise<{ readonly attempt: number; readonly exhausted: boolean }> {
+): Promise<{
+  readonly attempt: number;
+  readonly exhausted: boolean;
+  readonly delivered?: true;
+}> {
   const retryFile = abandonedRetryFile(file);
   return mutate(retryFile, async () => {
     const entries = loadAbandonedRetries(retryFile) ?? {};
     const existing = entries[id];
+    if (
+      existing !== undefined &&
+      existing.firedAt === firedAt &&
+      existing.delivered === true
+    ) {
+      return { attempt: existing.attempts, exhausted: false, delivered: true };
+    }
     const previous =
       existing !== undefined && existing.firedAt === firedAt
         ? existing.attempts
@@ -221,6 +242,40 @@ export async function claimAbandonedRetry(
     entries[id] = { firedAt, attempts: attempt };
     await writeAbandonedRetries(retryFile, entries);
     return { attempt, exhausted: false };
+  });
+}
+
+/** Текст повтора уже принят Telegram, но факт не лёг в таблицу: следующий тик не шлёт второй раз. */
+export function isAbandonedRetryDelivered(
+  id: string,
+  firedAt: number,
+  file = reminderFile(),
+): boolean {
+  const entries = loadAbandonedRetries(abandonedRetryFile(file));
+  const existing = entries?.[id];
+  return (
+    existing !== undefined &&
+    existing.firedAt === firedAt &&
+    existing.delivered === true
+  );
+}
+
+/** Помечает, что текст повтора уже доставлен в Telegram, пока запись факта не удалась. */
+export async function markAbandonedRetryDelivered(
+  id: string,
+  firedAt: number,
+  file = reminderFile(),
+): Promise<void> {
+  const retryFile = abandonedRetryFile(file);
+  await mutate(retryFile, async () => {
+    const entries = loadAbandonedRetries(retryFile) ?? {};
+    const existing = entries[id];
+    const attempts =
+      existing !== undefined && existing.firedAt === firedAt
+        ? existing.attempts
+        : 1;
+    entries[id] = { firedAt, attempts, delivered: true };
+    await writeAbandonedRetries(retryFile, entries);
   });
 }
 
@@ -295,7 +350,7 @@ async function sweepReminderData(
   rows: Reminder[],
 ): Promise<void> {
   const ids = new Set(rows.map((row) => row.id));
-  if (file === reminderFile()) {
+  if (isReminderFile(file)) {
     const directory = dirname(file);
     const entries = loadReminderContents(directory);
     if (entries !== null) {
@@ -629,7 +684,7 @@ function assertReminder(file: string, value: unknown): Reminder {
   for (const key of Object.keys(value)) {
     if (
       !(ROW_KEYS as readonly string[]).includes(key) ||
-      (file !== commandFile() && key.endsWith("_minutes"))
+      (!isCommandFile(file) && key.endsWith("_minutes"))
     )
       badReminder(file, idLabel, `unknown key ${JSON.stringify(key)}`);
   }
@@ -719,8 +774,8 @@ function migrateV1Row(
 }
 
 /** Путь считается на каждом вызове: тесты меняют ASSISTANT_DATA_DIR между кейсами. */
-export function reminderFile(): string {
-  return join(dataDir(), "reminders.json");
+export function reminderFile(directory = dataDir()): string {
+  return join(directory, "reminders.json");
 }
 
 async function loadTable(file: string): Promise<Reminder[]> {
@@ -899,7 +954,7 @@ export async function add(
     if (rows.some((candidate) => candidate.id === row.id))
       fail(file, `duplicate reminder id ${JSON.stringify(row.id)}`);
     const reminder = assertReminder(file, row);
-    if (file === reminderFile())
+    if (isReminderFile(file))
       await writeReminderContent(dirname(file), reminder.id, input.content);
     rows.push(reminder);
     await saveTable(file, rows);
@@ -976,7 +1031,7 @@ export async function fireDue(
     if (due.length === 0) return [];
 
     for (const row of due) {
-      if (file === commandFile())
+      if (isCommandFile(file))
         row.running_timeout_minutes = row.timeout_minutes ?? 2;
       row.firedAt = nowMs;
       row.delivered = null;
@@ -989,7 +1044,7 @@ export async function fireDue(
             row.schedule.expr,
             row.schedule.tz,
             nowMs,
-            file === commandFile(),
+            isCommandFile(file),
           );
         } catch (error) {
           row.status = "fired";
@@ -1156,7 +1211,7 @@ export async function closeAbandoned(
       (row) =>
         isOpen(row) &&
         !running(row) &&
-        reminderPhase(row, nowMs, file === commandFile()) === "abandoned",
+        reminderPhase(row, nowMs, isCommandFile(file)) === "abandoned",
     );
     if (abandoned.length === 0) return [];
     for (const row of abandoned) row.error = REMINDER_ABANDONED;
@@ -1176,8 +1231,8 @@ export const needsAbandonedRetry = (row: Reminder): boolean =>
   row.error === REMINDER_ABANDONED;
 
 /** Commands use the same table engine in a file older releases never open. */
-export const commandFile = (): string =>
-  join(dataDir(), "schedule-commands.json");
+export const commandFile = (directory = dataDir()): string =>
+  join(directory, "schedule-commands.json");
 
 /** Move and run_now share the claim lock. Prior firing facts stay visible. */
 export async function reschedule(
