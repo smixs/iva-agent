@@ -611,7 +611,7 @@ await test("steer with a non-empty chat queue puts the new message behind it, ev
   assert.deepEqual(delivered, []);
 });
 
-await test("steer with an empty queue still interrupts a running turn directly", async () => {
+await test("steer with an empty queue reaches the running session directly without queueing in Bridge", async () => {
   const delivered: number[] = [];
   const result = await routing.routeMessageUpdate(
     text(101, "now"),

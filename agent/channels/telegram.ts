@@ -16,6 +16,7 @@ import { POST, type ChannelSource, type RouteHandlerArgs } from "eve/channels";
 import {
   botIdFromUpdate,
   botScopedKey,
+  parseBotScopedKey,
   configuredTelegramBotIds,
   isConfiguredPeerBot,
   liveTelegramEnv,
@@ -92,6 +93,7 @@ import {
   chatKeyOf,
   chatState,
   getChatStatus,
+  listChatStatuses,
   RUN_STALE_MS,
   setChatStatus,
   setChatStatusIf,
@@ -119,7 +121,6 @@ import {
   preparePeerBotWebhookRequest,
   TELEGRAM_ACCEPTANCE_ROUTE,
   wrapTelegramQueueOnMessage,
-  telegramTurnPolicy,
 } from "../lib/telegram-acceptance.js";
 import {
   abandonTelegramEarlyStatus,
@@ -131,9 +132,127 @@ import {
   publishTelegramEarlyStatus,
   publishTelegramTurnStarted,
 } from "../lib/telegram-turn-start.js";
+import {
+  closeTelegramPresence,
+  closeTelegramPresenceForSession,
+  presenceStepOfAction,
+  startTelegramPresence,
+  telegramPresence,
+  type TelegramPresenceIo,
+} from "../lib/telegram-presence.ts";
+import { stopHelpersForChat } from "../lib/helper-tick.ts";
 
 // Токен (TELEGRAM_BOT_TOKEN) и секрет вебхука (TELEGRAM_WEBHOOK_SECRET_TOKEN)
 // читаются из окружения автоматически.
+
+function telegramMessageId(body: unknown): number | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const result = (body as { result?: unknown }).result;
+  if (typeof result !== "object" || result === null) return undefined;
+  const id = (result as { message_id?: unknown }).message_id;
+  return typeof id === "number" ? id : undefined;
+}
+
+function telegramRetryAfterMs(body: unknown): number | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const parameters = (body as { parameters?: unknown }).parameters;
+  if (typeof parameters !== "object" || parameters === null) return undefined;
+  const seconds = (parameters as { retry_after?: unknown }).retry_after;
+  return typeof seconds === "number" && seconds > 0
+    ? Math.ceil(seconds * 1000)
+    : undefined;
+}
+
+function withTelegramDeadline<T>(work: Promise<T>, ms = 10_000): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<T>((_resolve, reject) =>
+      setTimeout(() => reject(new Error(`telegram request timeout ${ms}ms`)), ms),
+    ),
+  ]);
+}
+
+function telegramApiError(body: unknown, fallback: unknown): string {
+  if (typeof body === "object" && body !== null) {
+    const description = (body as { description?: unknown }).description;
+    if (typeof description === "string" && description) return description;
+  }
+  return fallback instanceof Error ? fallback.message : String(fallback);
+}
+
+function helperChatOfSession(
+  sessionId: string,
+): { id: string; threadId: string | null } | null {
+  const found = listChatStatuses().find(
+    ({ status }) => status.sessionId === sessionId,
+  );
+  if (!found) return null;
+  const key = parseBotScopedKey(found.chatKey).key;
+  const colon = key.indexOf(":");
+  if (colon <= 0) return null;
+  const threadId = key.slice(colon + 1);
+  return { id: key.slice(0, colon), threadId: threadId === "" ? null : threadId };
+}
+
+export function telegramPresenceIo(
+  tg: Pick<TelegramHandle, "chatId" | "messageThreadId" | "request">,
+): TelegramPresenceIo {
+  return {
+    async post(text) {
+      try {
+        const res = await withTelegramDeadline(
+          tg.request("sendMessage", {
+            chat_id: tg.chatId,
+            text,
+            parse_mode: "HTML",
+            ...(tg.messageThreadId === undefined
+              ? {}
+              : { message_thread_id: tg.messageThreadId }),
+          }),
+        );
+        const messageId = telegramMessageId(res.body);
+        return {
+          ok: res.ok && messageId !== undefined,
+          ...(messageId === undefined ? {} : { messageId }),
+          ...(res.ok && messageId !== undefined
+            ? {}
+            : { error: telegramApiError(res.body, `sendMessage ${res.status}`) }),
+        };
+      } catch (error) {
+        return { ok: false, error: telegramApiError(null, error) };
+      }
+    },
+    async edit(messageId, text) {
+      try {
+        const res = await withTelegramDeadline(
+          tg.request("editMessageText", {
+            chat_id: tg.chatId,
+            message_id: messageId,
+            text,
+            parse_mode: "HTML",
+          }),
+        );
+        const error = res.ok
+          ? ""
+          : telegramApiError(res.body, `editMessageText ${res.status}`);
+        const unchanged = /message is not modified/iu.test(error);
+        return {
+          ok: res.ok || unchanged,
+          ...(res.ok || unchanged
+            ? {}
+            : {
+                error,
+                ...(telegramRetryAfterMs(res.body) === undefined
+                  ? {}
+                  : { retryAfterMs: telegramRetryAfterMs(res.body) }),
+              }),
+        };
+      } catch (error) {
+        return { ok: false, error: telegramApiError(null, error) };
+      }
+    },
+  };
+}
 
 /**
  * Creates an Outbox transport that delivers a Telegram reply through Eve.
@@ -672,6 +791,8 @@ export function createTelegramChannel(
               onWorkingStatusError: (error) =>
                 console.error("[telegram] turn claim failed:", error),
             });
+            if (published)
+              telegramPresence(key)?.bindTurn(ctx.session.id, data.turnId);
             telegramDraftTurn(
               tg,
               ctx.session.id,
@@ -700,6 +821,10 @@ export function createTelegramChannel(
             try {
               await flushSettledTelegramQuestions(channel.state, tg);
             } finally {
+              await closeTelegramPresence(
+                chatKeyOf(tg.chatId, tg.messageThreadId, _colleagueId),
+                "completed",
+              );
               await finishTelegramStatus(
                 withStatusTransport({ telegram: tg }),
                 ctx.session.id,
@@ -717,6 +842,10 @@ export function createTelegramChannel(
           channel.telegram,
           async (_bot, _colleagueId, tg) => {
             discardHelperOutcomes(ctx.session.id, _data.turnId);
+            await closeTelegramPresence(
+              chatKeyOf(tg.chatId, tg.messageThreadId, _colleagueId),
+              "stopped",
+            );
             await finishTelegramStatus(
               withStatusTransport({ telegram: tg }),
               ctx.session.id,
@@ -731,6 +860,10 @@ export function createTelegramChannel(
           channel.state,
           channel.telegram,
           async (_bot, _colleagueId, tg) => {
+            await closeTelegramPresence(
+              chatKeyOf(tg.chatId, tg.messageThreadId, _colleagueId),
+              "completed",
+            );
             await finishTelegramStatus(
               withStatusTransport({ telegram: tg }),
               ctx.session.id,
@@ -754,6 +887,9 @@ export function createTelegramChannel(
                 tg.messageThreadId === undefined &&
                 !isQuietEligibleChat(channel.state, bot),
             )?.append(_data.stepIndex, _data.messageDelta);
+            telegramPresence(
+              chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
+            )?.noteStep("пишу");
             markTelegramFirstOutput({
               chatKey: chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
               sessionId: ctx.session.id,
@@ -778,6 +914,9 @@ export function createTelegramChannel(
                 tg.messageThreadId === undefined &&
                 !isQuietEligibleChat(channel.state, bot),
             )?.requested(_data.stepIndex, _data.actions);
+            telegramPresence(
+              chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
+            )?.noteStep(presenceStepOfAction(_data.actions[0]));
           },
         );
       },
@@ -811,6 +950,9 @@ export function createTelegramChannel(
                 tg.messageThreadId === undefined &&
                 !isQuietEligibleChat(channel.state, bot),
             )?.result(_data.result.callId);
+            telegramPresence(
+              chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
+            )?.noteStep("думаю");
             keepTurnAlive({ telegram: tg }, ctx, colleagueId);
           },
         );
@@ -839,7 +981,17 @@ export function createTelegramChannel(
               // Redact the complete text before the draft renderer cuts its tail.
               const progress = draftText(redactNotice(text), true);
               stream?.completeStep(data.stepIndex, data.message ?? "");
-              if (stream && progress && !quietEligible)
+              telegramPresence(
+                chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
+              )?.noteStep("думаю");
+              if (
+                stream &&
+                progress &&
+                !quietEligible &&
+                !telegramPresence(
+                  chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
+                )
+              )
                 await traceStatus(
                   {
                     turn: data.turnId,
@@ -864,6 +1016,13 @@ export function createTelegramChannel(
             const { text: message, silent } = parseTelegramDelivery(
               data.message,
             );
+            const presenceKey = chatKeyOf(
+              tg.chatId,
+              tg.messageThreadId,
+              colleagueId,
+            );
+            telegramPresence(presenceKey)?.noteStep("пишу итог");
+            await closeTelegramPresence(presenceKey, "completed");
             const recordDelivery = (delivered: boolean) =>
               emitTelegramTurnLatency({
                 chatKey: chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
@@ -908,6 +1067,10 @@ export function createTelegramChannel(
           async (bot, colleagueId, tg) => {
             discardHelperOutcomes(ctx.session.id, data.turnId);
             try {
+              await closeTelegramPresence(
+                chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
+                "stopped",
+              );
               await finishTelegramStatus(
                 withStatusTransport({ telegram: tg }),
                 ctx.session.id,
@@ -934,6 +1097,10 @@ export function createTelegramChannel(
             discardHelperOutcomes(data.sessionId);
             if (tg.chatId) {
               try {
+                await closeTelegramPresence(
+                  chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),
+                  "stopped",
+                );
                 await finishTelegramStatus(
                   withStatusTransport({ telegram: tg }),
                   data.sessionId,
@@ -981,13 +1148,21 @@ export function createTelegramChannel(
       const ingressId = randomUUID();
       const receivedState = chatState(getChatStatus(chatKey));
       const receivedDuringTurn =
-        telegramTurnPolicy() === "steer" &&
-        (receivedState === "turn" || receivedState === "accepted");
+        receivedState === "turn" || receivedState === "accepted";
       const botUsername = bot?.username ?? tg.botUsername;
       const unaddressedGroup =
         colleaguesActive &&
         (message.chat.type === "group" || message.chat.type === "supergroup") &&
         !isExplicitlyAddressedInGroup(message, botUsername);
+      // ADR-0030: в чатах, где действует контракт тишины (группы коллег и лички
+      // ботов-пиров), живой статус не поднимаем — «принял» сломал бы право модели
+      // ответить молчанием. Там остаются индикатор набора и черновик.
+      const quietEligible =
+        colleaguesActive &&
+        (message.chat.type === "group" ||
+          message.chat.type === "supergroup" ||
+          (message.chat.type === "private" &&
+            isConfiguredPeerBot(message.chat.id, bot?.botId, env) !== null));
       return rememberAccepted(
         chatKey,
         message,
@@ -1014,12 +1189,20 @@ export function createTelegramChannel(
               getStatusImpl: getChatStatus,
               setStatusIfImpl: setChatStatusIf,
             });
-            if (claimed && !unaddressedGroup) {
-              startTelegramAcceptedTyping(tg, claimed);
+            if (!unaddressedGroup && !quietEligible) {
+              if (claimed) startTelegramAcceptedTyping(tg, claimed);
+              void startTelegramPresence({
+                chatKey,
+                updateKey: `tg:${message.chat.id}:${message.messageId}`,
+                io: telegramPresenceIo(tg),
+              }).catch((error: unknown) =>
+                console.error("[telegram] presence start failed:", error),
+              );
             }
           },
           onAbandoned: async () => {
             closeTelegramAcceptedTyping(tg, ingressId);
+            await closeTelegramPresence(chatKey, "stopped");
             await abandonTelegramEarlyStatus({
               chatKey,
               ingressId,
@@ -1179,6 +1362,15 @@ export function createTelegramChannel(
           req,
           attachSession,
           getEnv().TELEGRAM_WEBHOOK_SECRET_TOKEN,
+          async (sessionId) => {
+            void closeTelegramDraftTurn(sessionId, undefined, 2_000, true);
+            await closeTelegramPresenceForSession(sessionId, "stopped");
+            const chat = helperChatOfSession(sessionId);
+            if (chat)
+              void stopHelpersForChat(chat).catch((error: unknown) =>
+                console.error("[telegram] helper stop failed:", error),
+              );
+          },
         ),
       ),
     ],

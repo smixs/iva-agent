@@ -64,6 +64,7 @@ const turnFields = {
   turnAt: num,
   firstOutputAt: num,
   latencyLogged: mark,
+  silenceIncidentAt: num,
   progressClaimed: mark,
 };
 /** Отметки: переживают конец хода и не говорят, занят ли чат. */
@@ -438,6 +439,7 @@ export const TURN_FIELDS_CLEARED = {
   turnAt: null,
   firstOutputAt: null,
   latencyLogged: null,
+  silenceIncidentAt: null,
   progressClaimed: null,
 } as const satisfies Record<TurnField, null>;
 

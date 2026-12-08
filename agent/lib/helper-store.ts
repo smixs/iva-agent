@@ -434,6 +434,22 @@ export function closeRow(s: HelpersState, row: HelperRow, now: number) {
   } else row.status = "closed";
   return { branch, rule } satisfies Omit<HelperClose, "row">;
 }
+export async function closeHelpersForChat(
+  chat: HelperChat,
+  now: number,
+): Promise<number> {
+  return locked(async (s) => {
+    let count = 0;
+    for (const row of s.rows)
+      if (sameChat(row.chat, chat) && row.deliveredAt === null) {
+        closeRow(s, row, now);
+        count++;
+      }
+    if (count > 0) await save(s);
+    return count;
+  });
+}
+
 export async function closeHelper(
   id: string,
   chat: HelperChat,

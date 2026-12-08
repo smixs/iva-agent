@@ -38,6 +38,7 @@ export async function handleTelegramCancelRequest(
   req: Request,
   attachSession: AttachSessionFn,
   secretToken?: string,
+  onCancel?: (sessionId: string) => Promise<void>,
 ): Promise<Response> {
   let raw;
   try {
@@ -68,5 +69,6 @@ export async function handleTelegramCancelRequest(
   }
 
   const result = await cancelEveTurn(attachSession, { sessionId, turnId });
+  if (onCancel) await onCancel(sessionId);
   return Response.json({ ok: true, ...result });
 }
