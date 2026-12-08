@@ -40,7 +40,7 @@ npm start                                # the agent
 npm run poll                             # second terminal: the Telegram bridge
 ```
 
-`npm run dev` runs the agent with reload. `npm start` does **not** rebuild, so if a
+The eve copy has no `eve dev` (T2295). `npm start` does **not** rebuild, so if a
 change under `agent/` seems to do nothing, you skipped `npm run build`.
 
 ## What you check before you push

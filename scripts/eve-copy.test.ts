@@ -65,7 +65,7 @@ test("eve source files match the git index", async () => {
 
 test("the eve copy holds no tests, documentation or dropped entry points (ADR-0027)", async () => {
   const dropped =
-    /(?:^|\/)(?:__snapshots__|__fixtures__)\/|\.test(?:-d)?\.tsx?$|^docs\/|^packages\/eve\/(?:test|extension-contracts)\/|^packages\/eve\/scripts\/vendor-compiled\/@agentclientprotocol\/|^packages\/eve\/src\/(?:setup\/integrations\/(?!shared\/prerequisite\.ts$)|(?:internal\/testing|react|vue|svelte|self-modification|acp|cli\/acp|cli\/commands\/agent-prompt|public\/(?:next|nuxt|sveltekit|channels\/(?:slack|teams|discord|linear|twilio|chat-sdk|photon|linq|github)))\/|setup\/(?:build|channel-add-conflicts|scaffold\/channels-catalog)\.ts$|cli\/commands\/(?:init(?:-(?:agent-workspace|confirm|recovery|repl|target))?|set|link|deploy|integration-[a-z]+|register-[a-z]+-commands|setup-answers|vercel-non-interactive|channel-add-conflicts)\.ts$)/u;
+    /(?:^|\/)(?:__snapshots__|__fixtures__)\/|\.test(?:-d)?\.tsx?$|^docs\/|^packages\/eve\/(?:test|extension-contracts)\/|^packages\/eve\/scripts\/vendor-compiled\/@agentclientprotocol\/|^packages\/eve\/src\/(?:setup\/integrations\/(?!shared\/prerequisite\.ts$)|(?:internal\/testing|react|vue|svelte|self-modification|acp|cli\/acp|cli\/commands\/agent-prompt|public\/(?:next|nuxt|sveltekit|channels\/(?:slack|teams|discord|linear|twilio|chat-sdk|photon|linq|github)))\/|(?:evals|cli\/dev\/tui|cli\/invoke|source-change)\/|setup\/(?:build|channel-add-conflicts|scaffold\/channels-catalog)\.ts$|cli\/commands\/(?:init(?:-(?:agent-workspace|confirm|recovery|repl|target))?|set|link|deploy|integration-[a-z]+|register-[a-z]+-commands|setup-answers|vercel-non-interactive|channel-add-conflicts)\.ts$)/u;
   const files = await listEveTreeFiles(SOURCE_ROOT, "source");
   assert.deepEqual(
     files.filter((file) => dropped.test(file)),
@@ -82,12 +82,12 @@ test("the eve copy holds no tests, documentation or dropped entry points (ADR-00
   );
   assert.deepEqual(
     Object.keys(manifest.exports).filter((entry) =>
-      /^\.\/(?:react|vue|svelte|next|nuxt|sveltekit|self-modification(?:\/.*)?|setup(?:\/.*)?|channels\/(?:slack|teams|discord|linear|twilio|chat-sdk|photon|linq|github))$/u.test(
+      /^\.\/(?:react|vue|svelte|next|nuxt|sveltekit|self-modification(?:\/.*)?|setup(?:\/.*)?|evals(?:\/.*)?|local-dev|models\/openai|channels\/(?:mcp|slack|teams|discord|linear|twilio|chat-sdk|photon|linq|github))$/u.test(
         entry,
       ),
     ),
     [],
-    "the eve package exports an entry point that ADR-0027 removed",
+    "the eve package exports an entry point that ADR-0027 or T2295 removed",
   );
 });
 
@@ -101,21 +101,28 @@ test("the installed eve CLI keeps the commands Iva runs and none that ADR-0027 r
   const commands = new Set(
     [...help.stdout.matchAll(/^ {2}([a-z]+)\b/gmu)].map((match) => match[1]),
   );
-  for (const kept of ["build", "start", "dev", "extension"])
+  for (const kept of ["build", "start", "extension"])
     assert.ok(commands.has(kept), `eve ${kept} is gone`);
   assert.deepEqual(
     [
       "acp",
       "add",
+      "channels",
       "deploy",
+      "dev",
+      "eval",
+      "info",
       "init",
       "integration",
+      "invoke",
       "link",
+      "logs",
       "registry",
       "set",
+      "traces",
     ].filter((removed) => commands.has(removed)),
     [],
-    "the eve CLI registers a command that ADR-0027 removed",
+    "the eve CLI registers a command that ADR-0027 or T2295 removed",
   );
 });
 

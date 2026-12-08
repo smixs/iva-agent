@@ -51,7 +51,7 @@ Matches become `[REDACTED]` and the reply still goes out, with the finding logge
 Iva has two independent inbound paths, and both fail closed:
 
 - **Telegram** - the webhook secret authenticates the bridge and `TELEGRAM_ALLOWED_USER_IDS` decides which people may start a turn.
-- **Eve HTTP** - the server binds to `127.0.0.1`, and session routes require `ASSISTANT_BEARER` (or Vercel OIDC). `localDev()` exists only under `eve dev`.
+- **Eve HTTP** - the server binds to `127.0.0.1`, and session routes require `ASSISTANT_BEARER` (or Vercel OIDC). `localDev()` exists only under `EVE_DEV=1` (eve's development server, which no command of the copy starts since T2295).
 
 The canonical Telegram rule is:
 

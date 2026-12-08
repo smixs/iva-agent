@@ -13,7 +13,6 @@
     "setup": "node scripts/setup.mjs",
     "build": "node --env-file-if-exists=.env scripts/build.ts",
     "build:core": "eve build",
-    "dev": "eve dev",
     "start": "eve start",
     "init-vault": "node scripts/init-vault.mjs",
     "smoke": "node --test --test-concurrency=2 \"scripts/smoke/*.smoke.ts\"",

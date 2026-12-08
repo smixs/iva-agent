@@ -75,50 +75,10 @@
       "import": "./dist/src/public/memory/index.js",
       "default": "./dist/src/public/memory/index.js"
     },
-    "./memory/scope": {
-      "types": "./dist/src/public/memory/scope.d.ts",
-      "import": "./dist/src/public/memory/scope.js",
-      "default": "./dist/src/public/memory/scope.js"
-    },
-    "./memory/file": {
-      "types": "./dist/src/public/memory/file/index.d.ts",
-      "import": "./dist/src/public/memory/file/index.js",
-      "default": "./dist/src/public/memory/file/index.js"
-    },
-    "./memory/file/vercel": {
-      "types": "./dist/src/public/memory/file/vercel.d.ts",
-      "import": "./dist/src/public/memory/file/vercel.js",
-      "default": "./dist/src/public/memory/file/vercel.js"
-    },
-    "./tools/sleep": {
-      "types": "./dist/src/public/tools/sleep.d.ts",
-      "import": "./dist/src/public/tools/sleep.js",
-      "default": "./dist/src/public/tools/sleep.js"
-    },
     "./tools": {
       "types": "./dist/src/public/tools/index.d.ts",
       "import": "./dist/src/public/tools/index.js",
       "default": "./dist/src/public/tools/index.js"
-    },
-    "./tools/bash": {
-      "types": "./dist/src/public/tools/bash.d.ts",
-      "import": "./dist/src/public/tools/bash.js",
-      "default": "./dist/src/public/tools/bash.js"
-    },
-    "./tools/read_file": {
-      "types": "./dist/src/public/tools/read-file.d.ts",
-      "import": "./dist/src/public/tools/read-file.js",
-      "default": "./dist/src/public/tools/read-file.js"
-    },
-    "./tools/write_file": {
-      "types": "./dist/src/public/tools/write-file.d.ts",
-      "import": "./dist/src/public/tools/write-file.js",
-      "default": "./dist/src/public/tools/write-file.js"
-    },
-    "./tools/todo": {
-      "types": "./dist/src/public/tools/todo.d.ts",
-      "import": "./dist/src/public/tools/todo.js",
-      "default": "./dist/src/public/tools/todo.js"
     },
     "./tools/web_fetch": {
       "types": "./dist/src/public/tools/web-fetch.d.ts",
@@ -130,26 +90,6 @@
       "import": "./dist/src/public/tools/web-search.js",
       "default": "./dist/src/public/tools/web-search.js"
     },
-    "./tools/load_skill": {
-      "types": "./dist/src/public/tools/load-skill.d.ts",
-      "import": "./dist/src/public/tools/load-skill.js",
-      "default": "./dist/src/public/tools/load-skill.js"
-    },
-    "./tools/glob": {
-      "types": "./dist/src/public/tools/glob.d.ts",
-      "import": "./dist/src/public/tools/glob.js",
-      "default": "./dist/src/public/tools/glob.js"
-    },
-    "./tools/grep": {
-      "types": "./dist/src/public/tools/grep.d.ts",
-      "import": "./dist/src/public/tools/grep.js",
-      "default": "./dist/src/public/tools/grep.js"
-    },
-    "./tools/workflow": {
-      "types": "./dist/src/public/tools/workflow.d.ts",
-      "import": "./dist/src/public/tools/workflow.js",
-      "default": "./dist/src/public/tools/workflow.js"
-    },
     "./workflow": {
       "eve-source": "./src/public/workflow/index.ts",
       "types": "./dist/src/public/workflow/index.d.ts",
@@ -159,11 +99,6 @@
     "./workflow-modules": {
       "eve-source": "./src/public/workflow-modules.d.ts",
       "types": "./dist/src/public/workflow-modules.d.ts"
-    },
-    "./models/openai": {
-      "types": "./dist/src/public/models/openai/index.d.ts",
-      "import": "./dist/src/public/models/openai/index.js",
-      "default": "./dist/src/public/models/openai/index.js"
     },
     "./connections": {
       "types": "./dist/src/public/connections/index.d.ts",
@@ -185,45 +120,10 @@
       "import": "./dist/src/public/sandbox/index.js",
       "default": "./dist/src/public/sandbox/index.js"
     },
-    "./sandbox/docker": {
-      "types": "./dist/src/public/sandbox/docker.d.ts",
-      "import": "./dist/src/public/sandbox/docker.js",
-      "default": "./dist/src/public/sandbox/docker.js"
-    },
     "./sandbox/just-bash": {
       "types": "./dist/src/public/sandbox/just-bash.d.ts",
       "import": "./dist/src/public/sandbox/just-bash.js",
       "default": "./dist/src/public/sandbox/just-bash.js"
-    },
-    "./sandbox/microsandbox": {
-      "types": "./dist/src/public/sandbox/microsandbox.d.ts",
-      "import": "./dist/src/public/sandbox/microsandbox.js",
-      "default": "./dist/src/public/sandbox/microsandbox.js"
-    },
-    "./sandbox/vercel": {
-      "types": "./dist/src/public/sandbox/vercel.d.ts",
-      "import": "./dist/src/public/sandbox/vercel.js",
-      "default": "./dist/src/public/sandbox/vercel.js"
-    },
-    "./evals": {
-      "types": "./dist/src/evals/index.d.ts",
-      "import": "./dist/src/evals/index.js",
-      "default": "./dist/src/evals/index.js"
-    },
-    "./evals/expect": {
-      "types": "./dist/src/evals/expect/index.d.ts",
-      "import": "./dist/src/evals/expect/index.js",
-      "default": "./dist/src/evals/expect/index.js"
-    },
-    "./evals/loaders": {
-      "types": "./dist/src/evals/loaders/index.d.ts",
-      "import": "./dist/src/evals/loaders/index.js",
-      "default": "./dist/src/evals/loaders/index.js"
-    },
-    "./evals/reporters": {
-      "types": "./dist/src/evals/reporters/index.d.ts",
-      "import": "./dist/src/evals/reporters/index.js",
-      "default": "./dist/src/evals/reporters/index.js"
     },
     "./skills": {
       "types": "./dist/src/public/skills/index.d.ts",
@@ -244,11 +144,6 @@
       "types": "./dist/src/internal/programmatic-source-loader.d.ts",
       "import": "./dist/src/internal/programmatic-source-loader.js",
       "default": "./dist/src/internal/programmatic-source-loader.js"
-    },
-    "./local-dev": {
-      "types": "./dist/src/public/local-dev.d.ts",
-      "import": "./dist/src/public/local-dev.js",
-      "default": "./dist/src/public/local-dev.js"
     },
     "./extension": {
       "types": "./dist/src/public/extension/index.d.ts",
@@ -284,11 +179,6 @@
       "types": "./dist/src/public/channels/auth.d.ts",
       "import": "./dist/src/public/channels/auth.js",
       "default": "./dist/src/public/channels/auth.js"
-    },
-    "./channels/mcp": {
-      "types": "./dist/src/public/channels/mcp.d.ts",
-      "import": "./dist/src/public/channels/mcp.js",
-      "default": "./dist/src/public/channels/mcp.js"
     },
     "./channels/telegram": {
       "types": "./dist/src/public/channels/telegram/index.d.ts",

@@ -160,16 +160,16 @@ What Iva knows about _you_ is memory, not code - that's `CORE.md` in the vault (
 
 ```bash
 npm ci        # installs the pinned eve archive
-npm run dev   # eve dev TUI, server on http://127.0.0.1:2000
+npm run build # agent build
+npm start     # server on http://127.0.0.1:3000 (or $PORT)
 npm run build:core  # maintainer build of the current source tree
-npm exec -- eve dev --no-ui --logs all   # headless
 ```
 
-The TUI is a full chat — skills, tools and subagents all work without Telegram. To smoke-test the tool loop from a script, drive the dev server with `eve/client`:
+The eve copy has no `eve dev` terminal UI (T2295). To smoke-test the tool loop from a script, drive the running server with `eve/client`:
 
 ```js
 import { Client } from "eve/client";
-const session = new Client({ host: "http://127.0.0.1:2000" }).session();
+const session = new Client({ host: "http://127.0.0.1:3000" }).session();
 const res = await session.send("Add a task: buy coffee, high priority.");
 console.log((await res.result()).message);
 ```

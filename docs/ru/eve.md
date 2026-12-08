@@ -8,19 +8,23 @@
 https://eve.dev/docs. Правки Ивы — обычные коммиты в этом каталоге; их держат
 тесты границы Ивы. Переход на новый коммит upstream — отдельное решение по ADR-0023.
 
-| Убрано                                                                                                                                                                                                       | Что это было                                                                              |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| `eve/react`, `eve/vue`, `eve/svelte`                                                                                                                                                                         | клиентские хуки для веб-интерфейсов                                                       |
-| `eve/next`, `eve/nuxt`, `eve/sveltekit`                                                                                                                                                                      | адаптеры фреймворков-хостов                                                               |
-| `eve/self-modification`, `eve/self-modification/agent`, `eve/self-modification/sandbox`                                                                                                                      | встроенный eve Extension self-modification                                                |
-| `eve/channels/slack`, `eve/channels/teams`, `eve/channels/discord`, `eve/channels/linear`, `eve/channels/twilio`, `eve/channels/chat-sdk`, `eve/channels/photon`, `eve/channels/linq`, `eve/channels/github` | каналы, кроме Telegram, канала eve и MCP                                                  |
-| `eve/setup`, `eve/setup/scaffold`                                                                                                                                                                            | мастера убранных команд                                                                   |
-| `eve acp`                                                                                                                                                                                                    | сервер ACP через stdio                                                                    |
-| `eve init`, `eve set`, `eve integration`, `eve add`, `eve registry`, `eve link`, `eve deploy`                                                                                                                | создание проекта, настройки модели, интеграции, позиции каталога eve и выкладка на Vercel |
+| Убрано                                                                                                                                                                                                                                                          | Что это было                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `eve/react`, `eve/vue`, `eve/svelte`                                                                                                                                                                                                                            | клиентские хуки для веб-интерфейсов                                                       |
+| `eve/next`, `eve/nuxt`, `eve/sveltekit`                                                                                                                                                                                                                         | адаптеры фреймворков-хостов                                                               |
+| `eve/self-modification`, `eve/self-modification/agent`, `eve/self-modification/sandbox`                                                                                                                                                                         | встроенный eve Extension self-modification                                                |
+| `eve/channels/slack`, `eve/channels/teams`, `eve/channels/discord`, `eve/channels/linear`, `eve/channels/twilio`, `eve/channels/chat-sdk`, `eve/channels/photon`, `eve/channels/linq`, `eve/channels/github`                                                    | каналы, кроме Telegram, канала eve и MCP                                                  |
+| `eve/setup`, `eve/setup/scaffold`                                                                                                                                                                                                                               | мастера убранных команд                                                                   |
+| `eve acp`                                                                                                                                                                                                                                                       | сервер ACP через stdio                                                                    |
+| `eve dev` с терминальным интерфейсом, `eve eval`, `eve invoke`, `eve logs`, `eve traces`, `eve info`, `eve channels`                                                                                                                                            | команды разработки и диагностики, которые живой сервер не зовёт (T2295)                   |
+| `eve/evals`, `eve/evals/*`, `eve/local-dev`, `eve/models/openai`, `eve/channels/mcp`, `eve/memory/*`, `eve/sandbox/{docker,microsandbox,vercel}`, входы отдельных инструментов `eve/tools/{bash,read_file,write_file,todo,load_skill,glob,grep,sleep,workflow}` | входы, которые не импортируют ни Ива, ни её плагины, ни слой Custom (T2295)               |
+| `eve init`, `eve set`, `eve integration`, `eve add`, `eve registry`, `eve link`, `eve deploy`                                                                                                                                                                   | создание проекта, настройки модели, интеграции, позиции каталога eve и выкладка на Vercel |
 
-В копии остаются `eve build`, `eve start`, `eve dev` с терминальным интерфейсом
-(и `/add` внутри него), `eve extension`, `eve invoke`, `eve logs`, `eve traces`,
-`eve info`, `eve channels`, `eve eval` и остальные входы пакета. Плагин или
+В копии остаются команды, которые зовут живой сервер и сборка плагинов:
+`eve build`, `eve start` и `eve extension`, и входы, которые импортируют Ива, её
+плагины и слой Custom. Остального кода, до которого не доходят ни серверный
+бандл, ни эти команды, в копии нет (T2295); после `npm run build` перезапускайте
+`npm start`. Плагин или
 инструмент в `data/custom`, который импортирует убранный вход, на этой копии не
 собирается: `iva update` выключает такой плагин и называет его владельцу,
 `iva plugin add`, `update` и `enable` ему отказывают (ADR-0027, «Цена»).
@@ -98,12 +102,12 @@ umask сохраняет хеш. Сборочный `.vendor-stamp.json` иск�
 eve собирается одной программой rolldown. Удаление исходного файла
 переставляет импорты и переименовывает локальные переменные или совпавшие
 имена верхнего уровня в оставшихся файлах, поэтому сверка идёт с точностью до
-имён, а не побайтно. Три части остаются, потому что без них меняется сама
-программа: терминальный интерфейс `eve dev` с мастерами setup и
-`compiled/shadcn-registry` (Ива зовёт `eve dev`); evals, без которых из общего
-`_virtual/_rolldown/runtime.js` уходят помощники CommonJS; вендорные
-зависимости убранных каналов, без которых меняются имена общих чанков
-`compiled/_chunks/node`.
+имён, а не побайтно. Без evals (T2295) из общего `_virtual/_rolldown/runtime.js` уходят помощники
+CommonJS: сверка называет этот модуль и переименованный экспорт чанка
+различными. Такое отличие принимается, если в прежней сборке помощники нигде,
+кроме самого модуля, не упоминались, а каждый импорт между чанками ведёт к той же
+привязке, что и раньше. Вендорные зависимости убранных каналов и `eve dev`
+остаются: без них меняются имена общих чанков `compiled/_chunks/node`.
 
 [Apache-2.0](../../eve/LICENSE) и [NOTICE](../../eve/NOTICE) с перечнем изменений
 Ивы сохранены в исходниках и включены в архив.

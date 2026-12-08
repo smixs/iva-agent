@@ -9,19 +9,23 @@ The eve documentation lives at https://eve.dev/docs. Iva's changes are ordinary
 commits in this directory, held by tests on the boundary with Iva. Taking a newer
 upstream commit is a separate decision (ADR-0023).
 
-| Removed                                                                                                                                                                                                      | What it was                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `eve/react`, `eve/vue`, `eve/svelte`                                                                                                                                                                         | client hooks for web front ends                                                         |
-| `eve/next`, `eve/nuxt`, `eve/sveltekit`                                                                                                                                                                      | host-framework adapters                                                                 |
-| `eve/self-modification`, `eve/self-modification/agent`, `eve/self-modification/sandbox`                                                                                                                      | the built-in self-modification extension                                                |
-| `eve/channels/slack`, `eve/channels/teams`, `eve/channels/discord`, `eve/channels/linear`, `eve/channels/twilio`, `eve/channels/chat-sdk`, `eve/channels/photon`, `eve/channels/linq`, `eve/channels/github` | channels other than Telegram, the eve channel and MCP                                   |
-| `eve/setup`, `eve/setup/scaffold`                                                                                                                                                                            | the setup flows of the removed commands                                                 |
-| `eve acp`                                                                                                                                                                                                    | the ACP server over stdio                                                               |
-| `eve init`, `eve set`, `eve integration`, `eve add`, `eve registry`, `eve link`, `eve deploy`                                                                                                                | project creation, model settings, integrations, eve catalog items and Vercel deployment |
+| Removed                                                                                                                                                                                                                                                | What it was                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `eve/react`, `eve/vue`, `eve/svelte`                                                                                                                                                                                                                   | client hooks for web front ends                                                         |
+| `eve/next`, `eve/nuxt`, `eve/sveltekit`                                                                                                                                                                                                                | host-framework adapters                                                                 |
+| `eve/self-modification`, `eve/self-modification/agent`, `eve/self-modification/sandbox`                                                                                                                                                                | the built-in self-modification extension                                                |
+| `eve/channels/slack`, `eve/channels/teams`, `eve/channels/discord`, `eve/channels/linear`, `eve/channels/twilio`, `eve/channels/chat-sdk`, `eve/channels/photon`, `eve/channels/linq`, `eve/channels/github`                                           | channels other than Telegram, the eve channel and MCP                                   |
+| `eve/setup`, `eve/setup/scaffold`                                                                                                                                                                                                                      | the setup flows of the removed commands                                                 |
+| `eve acp`                                                                                                                                                                                                                                              | the ACP server over stdio                                                               |
+| `eve dev` with its terminal UI, `eve eval`, `eve invoke`, `eve logs`, `eve traces`, `eve info`, `eve channels`                                                                                                                                         | development and diagnostic commands the live server never runs (T2295)                  |
+| `eve/evals`, `eve/evals/*`, `eve/local-dev`, `eve/models/openai`, `eve/channels/mcp`, `eve/memory/*`, `eve/sandbox/{docker,microsandbox,vercel}`, single-tool entries `eve/tools/{bash,read_file,write_file,todo,load_skill,glob,grep,sleep,workflow}` | entry points nothing in Iva, its plugins or its Custom layer imports (T2295)            |
+| `eve init`, `eve set`, `eve integration`, `eve add`, `eve registry`, `eve link`, `eve deploy`                                                                                                                                                          | project creation, model settings, integrations, eve catalog items and Vercel deployment |
 
-The copy keeps `eve build`, `eve start`, `eve dev` with its terminal UI (and `/add`
-inside it), `eve extension`, `eve invoke`, `eve logs`, `eve traces`, `eve info`,
-`eve channels` and `eve eval`, and every other entry point. A plugin or a tool in
+The copy keeps the commands the live server and the plugin build run: `eve build`,
+`eve start` and `eve extension`, and the entry points Iva, its plugins and the
+Custom layer import. Every other source file is one that neither the server
+bundle nor these commands reach (T2295); after `npm run build`, restart with
+`npm start`. A plugin or a tool in
 `data/custom` that imports a removed entry point does not build on this copy: an
 `iva update` switches such a plugin off and names it to the owner, and
 `iva plugin add`, `update` or `enable` refuses it (ADR-0027, "Цена").
@@ -100,12 +104,13 @@ The copy has no test suite of its own. A change to eve is checked from Iva's sid
 
 eve is built as one rolldown program. Removing a source file reorders imports and
 renames local variables or colliding top-level names in files that stay, which
-is why the comparison is up to names and not byte for byte. Three parts stay
-because removing them changes the program itself: the terminal UI of `eve dev`
-with the setup flows it opens and `compiled/shadcn-registry` (Iva runs
-`eve dev`); the evals, whose removal drops CommonJS helpers from the shared
-`_virtual/_rolldown/runtime.js`; and the vendored dependencies of the removed
-channels, whose removal renames the shared `compiled/_chunks/node` chunks.
+is why the comparison is up to names and not byte for byte. Removing the evals (T2295) drops CommonJS helpers from the shared
+`_virtual/_rolldown/runtime.js`: the comparison then names that module and a
+renamed chunk export as different. That change is accepted when nothing in the old
+build referred to the dropped helpers outside that module and every cross-chunk
+import resolves to the same binding as before. The vendored dependencies of the
+removed channels and of `eve dev` stay, because removing them renames the shared
+`compiled/_chunks/node` chunks.
 
 The sources retain the [Apache-2.0 license](../eve/LICENSE) and
 [NOTICE](../eve/NOTICE), including the Iva modifications. Both files are also

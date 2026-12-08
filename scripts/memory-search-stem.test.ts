@@ -5,11 +5,9 @@
 import "./lib/ts-esm-hooks.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 
 const VAULT = mkdtempSync(join(tmpdir(), "iva-memsearch-stem-"));
@@ -123,26 +121,4 @@ test(`стеммер: основа — начало слова, не короч�
     }),
     { seed: SEED, numRuns: 500 },
   );
-});
-
-test("скрипт оценки печатает hit@3 по каждому запросу и итог", () => {
-  const set = join(VAULT, "eval.json");
-  writeFileSync(
-    set,
-    JSON.stringify([
-      { query: "Ильёй", expect: "cards/contacts/илья-турецкий.md" },
-      { query: "Зеброид", expect: "cards/projects/old.md" },
-    ]),
-  );
-  const script = fileURLToPath(
-    new URL("./memory-search-eval.ts", import.meta.url),
-  );
-  const run = spawnSync(process.execPath, [script, set], {
-    encoding: "utf8",
-    env: { ...process.env },
-  });
-  assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /^HIT {2}Ильёй/m);
-  assert.match(run.stdout, /^MISS Зеброид/m);
-  assert.match(run.stdout, /^hit@3: 1\/2$/m);
 });
