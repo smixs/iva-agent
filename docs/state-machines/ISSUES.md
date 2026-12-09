@@ -7,7 +7,8 @@
 
 Коммиты, шкала оценки и как повторять — `FINDINGS.md`, раздел «Коммиты и как повторять».
 Коротко: ссылки записей T2344 (`I-01`…`I-66`) — на базу `1769793c`, ссылки дополнения T2378
-(`I-71`…`I-91`, база задачи) — на `9c3671b5` (origin/beta), eve — `951deb0c`
+(`I-71`…`I-91`, база задачи) — на `9c3671b5` (origin/beta), ссылки дополнения T2452
+(`I-92`…`I-93`, живая проверка R286 T2390) — на `ed59f680` (origin/beta), eve — `951deb0c`
 (`eve/packages/eve/src/…`); повторам на коде нужен `node_modules` (`npm ci`), TLC — на mini или
 zenbook. Где находка взята из `findings/*.md`, повтор — её проверка оттуда; где только из
 `ENGINE.md` и без модели — команда чтения кода, которая показывает расхождение на базе.
@@ -330,6 +331,25 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`harness/compaction-prompt.ts:5-27`).
 - **Повтор.** `sed -n 43,56p packages/iva-core/src/tool-loop.ts; sed -n 776,782p packages/iva-core/src/server.ts; sed -n 527,535p packages/iva-core/src/compaction.ts; sed -n 1833,1851p agent/lib/antigravity-acp.ts`.
 - **Источник.** сверка T2377 (источник: Neon, SM-12, NEW-05); ENGINE P2 «Свёртка».
+
+### I-92. Отмена хода теряет фоновый пересказ — 4
+
+- **Для Сергея.** Если перебить ход новым сообщением или нажать «Стоп» до его завершения,
+  готовый фоновый пересказ прошлого хода пропадает: следующий ход стартует со старой историей
+  и прежним пересказом (следующая фоновая свёртка состояние восстанавливает).
+- **Код** (на `ed59f680`). На старте хода `applyPendingBackgroundCheckpoint`
+  (`packages/iva-core/src/tool-loop.ts:33-69`, вызов на `:441`) собирает новые `nextMessages`
+  с чекпоинтом, мутирует `compaction` на месте (`compactionEpoch += 1`, стирает `pendingSummary`
+  и `pendingCompactedCount`, обновляет `lastKnownInputTokens`, `:60-66`) и сразу сохраняет
+  запись через `onSaveState?.()` (`:67`, в `packages/iva-core/src/server.ts:650` —
+  `sessions.save(record)`). При отмене хода новым сообщением `runToolLoop` бросает, и ветка
+  `catch` (`packages/iva-core/src/server.ts:702-722`) шлёт `turn.cancelled` и `session.waiting`,
+  не доходя до `record.messages = result.messages` (`server.ts:663-664`). Живой случай на c1
+  09.12: после `turn_16` (`pendingSummary` 6 576 зн.) `turn_17` (`04:31:08Z`) отменён новым
+  сообщением в `04:31:50Z` — `pendingSummary` стёрт при поднятом `compactionEpoch`, а `turn_18`
+  стартовал со старыми 22 сообщениями и прежним пересказом.
+- **Повтор.** `sed -n 33,69p packages/iva-core/src/tool-loop.ts; sed -n 440,442p packages/iva-core/src/tool-loop.ts; sed -n 650,664p packages/iva-core/src/server.ts; sed -n 702,722p packages/iva-core/src/server.ts`.
+- **Источник.** R286 T2390, находка L4 (`LIVE-after.md`).
 
 ### I-21. Предел входных токенов хода `iva_max_input_tokens` не действует — 5
 
@@ -699,6 +719,28 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `node docs/state-machines/findings/schedules/repro-closelive.ts`.
 - **Источник.** schedules S1; ENGINE вход 16 (вердикт входа); **подтверждено Neon** (SM-29, NEW-10).
 
+### I-93. Ход напоминания обрывается по тишине 180 с, пока субагент agy работает — 6
+
+Записано здесь для полноты свода живой проверки (оценка 6 — выше порога 5); починка вынесена
+в R292 / T2455.
+
+- **Для Сергея.** Когда ход напоминания на `agy` запускает внутреннего субагента и ждёт его
+  дольше 3 минут, читатель решает, что ход завис, обрывает его по тишине и отправляет владельцу
+  запасной текст напоминания вместо готового отчёта.
+- **Код** (на `ed59f680`). Читатель хода держит порог тишины
+  `REMINDER_TURN_INACTIVITY_MS = 180_000` (`scripts/lib/reminder-turn.ts:144`, передаётся на
+  `:573`); цикл чтения `readTurnStream` (`scripts/lib/reminder-turn.ts:332-345`) при отсутствии
+  событий SSE и открытых инструментов бросает `no activity for 180000ms` и зовёт
+  `stopParkedTurn(session, log, "inactivity")`. События внутреннего субагента `agy` в
+  SSE-поток родительской сессии `iva-core` не попадают, поэтому живой ход выглядит молчащим.
+  Живой случай `r-e53a1d` на c1 09.12 (`04:00:00Z`–`04:13:27Z`): родитель поставил внутренний
+  таймер 4 мин на ожидание активного субагента, через >180 с тишины ход оборвался, и Сергею
+  ушёл запасной текст напоминания (235 зн.) вместо итога хода. Не регрессия R286: тот же порог
+  `REMINDER_TURN_INACTIVITY_MS = 180_000` был на старом `eve`
+  (`951deb0c:scripts/lib/reminder-turn.ts:142`); с T2391 и T2392 не связано.
+- **Повтор.** `sed -n 141,144p scripts/lib/reminder-turn.ts; sed -n 332,345p scripts/lib/reminder-turn.ts; sed -n 573p scripts/lib/reminder-turn.ts; git show 951deb0c:scripts/lib/reminder-turn.ts | sed -n 142p`.
+- **Источник.** R286 T2390, находка L5 (`LIVE-after.md`, раздел `r-e53a1d`); починка — R292 / T2455.
+
 ### I-66. Повтор шага после сбоя потока повторяет вызов инструмента и текст — 3
 
 R280-B это не проверял (ENGINE P2 «Цикл шагов»: «проверить в B»); здесь — чтение кода, повтора
@@ -783,7 +825,9 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 | I-90 | ничего: у Ивы один канал `telegram`, `metadata` не читается          | на `9c3671b5` `from(token)` не добавляет `${channelName}:` (`packages/iva-core/src/server.ts:965-983`; eve — `channel/channel-address.ts:79`); `ctx.channel` — только `{ kind }` (`server.ts:448`, `:566`); `opts.attachments` не читаются (`server.ts:530-562`) | `sed -n 965,976p packages/iva-core/src/server.ts; sed -n 448p packages/iva-core/src/server.ts; sed -n 566p packages/iva-core/src/server.ts` | сверка T2377 (источник: Neon, SM-24); P2 «Состояние канала» |
 | I-91 | ничего на бою: штатно грузит `agent/`; риск — коллизии и тесты       | на `9c3671b5` модульный синглтон `tsResolveHookInstalled` + `registerHooks` (`packages/iva-core/src/server.ts:8-37`, `:200`) глобально подменяет отсутствующие `.js` на `.ts` один раз на процесс Node.js                                | `sed -n 8,37p packages/iva-core/src/server.ts; sed -n 199,201p packages/iva-core/src/server.ts`                       | сверка T2377 (источник: Neon, NEW-09); P2 «ESM-резолвер»    |
 
-Номера I-01…I-91 сквозные с `FINDINGS.md` и `RECONCILE.md`; пропусков нет: I-09, I-10 и остальные записи
+Номера I-01…I-93 сквозные с `FINDINGS.md` и `RECONCILE.md`; пропусков нет: I-09, I-10 и остальные записи
 оценки 1 (включая I-69 из T2381 и I-85…I-91 из T2378) — в таблице выше, записи оценки 2–5 (включая I-67
-из T2387, I-68 из T2388, I-70 из T2398 и I-71…I-84 из T2378) — блоками выше. I-69 добавила сверка T2381
-(`RECONCILE.md`) по живой Иве; I-71…I-91 и пометки «подтверждено Neon» добавила сверка R285-C (T2378).
+из T2387, I-68 из T2388, I-70 из T2398, I-71…I-84 из T2378 и I-92 из T2452) и I-93 оценкой 6 для полноты
+свода (починка — R292 / T2455) — блоками выше. I-69 добавила сверка T2381 (`RECONCILE.md`) по живой Иве;
+I-71…I-91 и пометки «подтверждено Neon» добавила сверка R285-C (T2378); I-92…I-93 добавила живая проверка
+R286 T2390 (T2452).
