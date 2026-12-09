@@ -37,5 +37,7 @@ check ChatRecord-release-by-session ReleasedByOwnerOrReaper
 check ChatRecord-reap-live ReleasedByOwnerOrReaper
 check ChatRecord-no-reaper FreeAfterRestart
 check ChatRecord-mark-as-turn-field ProgressIdKept
+check ChatRecord-reminder-dies-on-stop NoRetryOfClosedTurn
+check ChatRecord-never-offer RetryAfterRestart
 echo "chat-record-check: ok=$ok failed=$failed"
 [ "$failed" -eq 0 ]
