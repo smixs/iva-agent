@@ -59,6 +59,7 @@ test("empty-response turn.failed tells the owner the Watch failure cause", async
       type: "turn.failed",
       data: {
         message: "The model did not return a response",
+        outcome: { kind: "failed", reason: "The model did not return a response" },
       },
     },
     { type: "session.waiting" },

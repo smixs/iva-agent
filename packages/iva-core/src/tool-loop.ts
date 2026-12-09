@@ -9,6 +9,7 @@ import {
   type CompactionResult,
 } from "./compaction.ts";
 import type { ToolBroker, TurnBrokerGrant } from "./tool-broker.ts";
+import { failedTurnOutcome } from "./turn-outcome.ts";
 import type { MessageStreamEvent } from "./types.ts";
 
 export interface ActiveBrokerEnv {
@@ -649,6 +650,7 @@ export async function emitRecoverableFailedTurn(
         message: msg,
       },
       recoverable: true,
+      outcome: failedTurnOutcome(msg),
       ...(errorInfo?.continuationToken ? { continuationToken: errorInfo.continuationToken } : {}),
       ...(input.details ? { details: input.details } : {}),
     },

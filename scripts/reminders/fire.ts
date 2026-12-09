@@ -369,7 +369,8 @@ function turnFailureCause(
     );
   if (failure === "the turn ran past its deadline")
     return tr("the turn did not fit its deadline", "ход не уложился в срок");
-  if (failure.startsWith("the model ")) return failure;
+  if (failure === "the model returned an empty reply")
+    return tr("the model returned an empty reply", "модель вернула пустой ответ");
   return tr(`the turn failed: ${failure}`, `ход упал: ${failure}`);
 }
 

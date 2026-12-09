@@ -11,15 +11,13 @@ import {
   type JobFact,
   type JobWake,
 } from "#lib/job-facts.ts";
+import type { TurnOutcome } from "./reminder-turn.ts";
 
 export type Translate = (english: string, russian: string) => string;
 
 export type WakeTurnResult = {
   readonly status: "completed" | "failed" | "waiting";
-  readonly outcome:
-    | { readonly kind: "text"; readonly text: string }
-    | { readonly kind: "none"; readonly note: string }
-    | { readonly kind: "failed"; readonly reason: string; readonly cancelled?: boolean };
+  readonly outcome: TurnOutcome;
 };
 
 export interface JobWakeDeps {

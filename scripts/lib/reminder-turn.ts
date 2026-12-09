@@ -1,10 +1,10 @@
+import type { MessageStreamEvent } from "eve/client";
 import {
   failedTurnOutcome,
   outcomeFromFinalText,
   readTurnOutcome,
-  type MessageStreamEvent,
   type TurnOutcome,
-} from "eve/client";
+} from "../../packages/iva-core/src/turn-outcome.ts";
 export { failedTurnOutcome, outcomeFromFinalText, readTurnOutcome };
 export type { TurnOutcome };
 // One Reminder turn against the eve client: create a session, read its event stream up to a
@@ -385,26 +385,6 @@ async function readWatchedTurn(
   }
 }
 
-/**
- * Граница хода. Исход один — первый терминальный исход ядра; если поток оборвался до него,
- * читатель называет это провалом чтения, а не собирает ответ по промежуточным событиям.
- */
-function turnBoundary(state: TurnState): {
-  readonly status: ReminderTurn["status"];
-  readonly outcome: TurnOutcome;
-} {
-  const outcome =
-    state.outcome ??
-    failedTurnOutcome("stream ended without a session boundary", {
-      cancelled: state.cancelled,
-    });
-  return {
-    status:
-      outcome.kind === "failed" ? "failed" : (state.status ?? "waiting"),
-    outcome,
-  };
-}
-
 /** Ответ eve на остановку или сброс — не дольше CANCEL_ANSWER_MS, иначе отказ. */
 async function answeredInTime(work: Promise<unknown>, what: string) {
   const deadline = stallAfter(
@@ -554,8 +534,11 @@ async function settleTurn(
     await stopParkedTurn(session, log, "deadline");
     return deadlineTurn(feedback);
   }
-  const boundary = turnBoundary(state);
-  const outcome = boundary.outcome;
+  const outcome =
+    state.outcome ??
+    failedTurnOutcome("stream ended without a session boundary", {
+      cancelled: state.cancelled,
+    });
   const cancelled = outcome.kind === "failed" && outcome.cancelled === true;
   return {
     status:

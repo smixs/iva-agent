@@ -149,7 +149,7 @@ test("I5 process exit before receipt preserves the no-repeat claim", async (t) =
       timeZone:'Asia/Tashkent',statePath:${JSON.stringify(h.statePath)},now:()=>${NOW},
       sources:[{name:'telegram',prefix:'tg:',check:async()=>({items:[{key:${JSON.stringify(KEY)},unread:1,from:{username:'person_fixture'}}],error:null}),
         dialog:async()=>({lastOwnerMs:${h.owner},lastPeerMs:${h.peer}})}],
-      runTurn:async()=>({status:'completed',message:${JSON.stringify(`<!-- iva:item ${KEY} -->\nQuestion`)},feedback:async()=>{}}),
+      runTurn:async()=>({status:'completed',message:${JSON.stringify(`<!-- iva:item ${KEY} -->\nQuestion`)},outcome:{kind:'text',text:${JSON.stringify(`<!-- iva:item ${KEY} -->\nQuestion`)}},feedback:async()=>{}}),
       send:(text,_source,options)=>sendTelegramHtml('fixture','owner',text,{...options,
         fetchImpl:async()=>({ok:true,json:async()=>{process.exit(91)}})}),
       closeSignal:async()=>{throw new Error('unexpected close')},

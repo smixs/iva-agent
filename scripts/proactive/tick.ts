@@ -36,6 +36,7 @@ import {
   type Translate,
 } from "../lib/notice-policy.ts";
 import {
+  failedTurnOutcome,
   isQuietReply,
   reminderClientOptions,
   runReminderTurn,
@@ -922,22 +923,11 @@ async function turnText(
   try {
     turn = await deps.runTurn(prompt, what, deps.signal);
   } catch (error) {
-    const cause = message(error);
-    log(`proactive: ${what} turn failed: ${cause}`);
-    if (what !== "watch") {
-      const tr = await deps.translate();
-      await deliver(
-        plainParts([
-          tr(
-            `The review was not prepared: ${cause}.`,
-            `Обзор не собран: ${cause}.`,
-          ),
-        ]),
-        (part) => deps.send(part, what),
-        log,
-      );
-    }
-    return null;
+    turn = {
+      status: "failed",
+      outcome: failedTurnOutcome(message(error)),
+      feedback: () => Promise.resolve(),
+    };
   }
   if (turn.outcome.kind === "failed" || turn.cancelled) {
     const cause =
