@@ -28,7 +28,7 @@ interface TempServerContext {
 }
 
 async function startFixtureServer(opts: {
-  readonly mode: "tool-success" | "fail" | "cancel";
+  readonly mode: "tool-success" | "fail" | "fatal" | "cancel";
 }): Promise<TempServerContext> {
   const appDir = mkdtempSync(join(tmpdir(), "iva-stream-boundary-"));
   mkdirSync(join(appDir, "agent", "channels"), { recursive: true });
@@ -107,6 +107,10 @@ const model = {
     if (mode === "fail") {
       await sleep(100, signal);
       throw new Error("model quota exceeded");
+    }
+    if (mode === "fatal") {
+      await sleep(100, signal);
+      throw Object.assign(new Error("provider rejected the request"), { statusCode: 400 });
     }
     if (mode === "cancel") {
       await sleep(10_000, signal);
@@ -329,7 +333,9 @@ test("P1: live long reminder turn with tool call on real iva-core reaches sessio
   }
 });
 
-test("P2a: failing live turn on real iva-core emits turn.failed followed by session.failed (no session boundary error)", async () => {
+// D7 (T2387): временный сбой модели паркует сессию, как eve (harness/emission.ts:180-198);
+// читатель напоминания берёт причину из turn.failed до границы session.waiting.
+test("P2a: recoverable model failure on real iva-core emits turn.failed then session.waiting, the reminder reader keeps the cause", async () => {
   const fx = await startFixtureServer({ mode: "fail" });
   const observed: MessageStreamEvent[] = [];
   try {
@@ -349,19 +355,32 @@ test("P2a: failing live turn on real iva-core emits turn.failed followed by sess
     assert.match(turn.message ?? "", /model quota exceeded/u);
 
     const types = observed.map((e) => e.type);
-    const turnFailedIdx = types.indexOf("turn.failed");
-    const sessionFailedIdx = types.indexOf("session.failed");
-    assert.ok(
-      turnFailedIdx >= 0,
-      `expected turn.failed in ${JSON.stringify(types)}`,
+    assert.deepEqual(types.slice(-2), ["turn.failed", "session.waiting"]);
+    assert.ok(!types.includes("session.failed"), JSON.stringify(types));
+  } finally {
+    await fx.close();
+  }
+});
+
+test("P2c: terminal model failure on real iva-core emits turn.failed then session.failed with the cause", async () => {
+  const fx = await startFixtureServer({ mode: "fatal" });
+  const observed: MessageStreamEvent[] = [];
+  try {
+    const turn = await runReminderTurn(
+      "Проверь почту",
+      { host: fx.base, auth: { bearer: () => Promise.resolve(fx.bearer) } },
+      { createClient: observeClientEvents(observed) },
     );
-    assert.ok(
-      sessionFailedIdx > turnFailedIdx,
-      `expected session.failed after turn.failed in ${JSON.stringify(types)}`,
-    );
-    const sessionFailed = observed[sessionFailedIdx];
+    assert.equal(turn.status, "failed");
+    assert.match(turn.message ?? "", /provider rejected the request/u);
+    const types = observed.map((e) => e.type);
+    assert.deepEqual(types.slice(-2), ["turn.failed", "session.failed"]);
+    const sessionFailed = observed[observed.length - 1];
     assert.equal(sessionFailed?.type, "session.failed");
-    assert.match(String(sessionFailed.data.message), /model quota exceeded/u);
+    assert.match(
+      String(sessionFailed.data.message),
+      /provider rejected the request/u,
+    );
   } finally {
     await fx.close();
   }
@@ -407,7 +426,7 @@ test("P2b: cancelled live turn on real iva-core emits turn.cancelled followed by
 });
 
 test("P3: telegram channel events and helper foldHelperSnapshot receive session boundaries and valid turn sequence", async () => {
-  for (const mode of ["tool-success", "fail"] as const) {
+  for (const mode of ["tool-success", "fail", "fatal"] as const) {
     const fx = await startFixtureServer({ mode });
     try {
       const res = await fetch(`${fx.base}/test/tg-send`, {
@@ -450,18 +469,10 @@ test("P3: telegram channel events and helper foldHelperSnapshot receive session 
           `channel=${JSON.stringify(channelTypes)}`,
         );
       } else {
-        assert.ok(
-          streamTypes.includes("session.failed"),
-          `stream=${JSON.stringify(streamTypes)}`,
-        );
-        assert.ok(
-          channelTypes.includes("turn.failed"),
-          `channel=${JSON.stringify(channelTypes)}`,
-        );
-        assert.ok(
-          channelTypes.includes("session.failed"),
-          `channel=${JSON.stringify(channelTypes)}`,
-        );
+        // Временный сбой паркует сессию, терминальный хоронит её (D7, T2387).
+        const boundary = mode === "fail" ? "session.waiting" : "session.failed";
+        assert.deepEqual(streamTypes.slice(-2), ["turn.failed", boundary]);
+        assert.deepEqual(channelTypes, ["turn.failed", boundary]);
       }
 
       const snap = await client.sessions.attach(sessionId).snapshot();
@@ -475,7 +486,12 @@ test("P3: telegram channel events and helper foldHelperSnapshot receive session 
         );
       } else {
         assert.equal(folded.outcome, "failed");
-        assert.match(folded.reason ?? "", /model quota exceeded/u);
+        assert.match(
+          folded.reason ?? "",
+          mode === "fail"
+            ? /model quota exceeded/u
+            : /provider rejected the request/u,
+        );
       }
     } finally {
       await fx.close();

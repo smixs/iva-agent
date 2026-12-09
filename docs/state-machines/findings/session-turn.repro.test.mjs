@@ -23,7 +23,7 @@ import { startIvaServer } from "eve/core/server";
 
 /**
  * Поднимает iva-core с тестовой моделью.
- * @param {{ mode: "stop" | "tools" | "fail" | "slow", maxSteps?: number, throwingInstruction?: boolean }} opts
+ * @param {{ mode: "stop" | "tools" | "fatal" | "slow", maxSteps?: number, throwingInstruction?: boolean }} opts
  */
 async function startFixture(opts) {
   const appDir = mkdtempSync(join(tmpdir(), "iva-session-turn-repro-"));
@@ -75,7 +75,11 @@ const model = {
   async doGenerate() { throw new Error("not used"); },
   async doStream(o) {
     const n = calls++;
-    if (mode === "fail") { await sleep(20, o?.abortSignal); throw new Error("invalid api key"); }
+    // Терминальный провал (400): восстановимый с T2387 паркует сессию (F2 исправлена).
+    if (mode === "fatal") {
+      await sleep(20, o?.abortSignal);
+      throw Object.assign(new Error("invalid prompt"), { statusCode: 400 });
+    }
     if (mode === "slow") await sleep(400, o?.abortSignal);
     if (mode === "tools") {
       return { stream: new ReadableStream({ start(c) {
@@ -176,17 +180,16 @@ async function snapshot(fx, sessionId) {
 const types = (evs) => evs.map((e) => e.type);
 const data = (e) => e?.data ?? {};
 
-test("F1 F2 F3: model failure gives turn.failed + session.failed without step.failed, and the session runs the next turn", async () => {
-  const fx = await startFixture({ mode: "fail" });
+test("F1 F3: terminal model failure gives turn.failed + session.failed without step.failed, and the session runs the next turn", async () => {
+  const fx = await startFixture({ mode: "fatal" });
   try {
     const created = await fx.client.sessions.create({ message: "turn 1" });
     const first = await drain(created.response);
-    // F1: eve emission.ts:140-160 шлёт step.failed перед turn.failed; iva-core server.ts:633-655 — нет.
+    // F1: eve emission.ts:140-160 шлёт step.failed перед turn.failed; iva-core server.ts:656-683 — нет.
     assert.ok(
       !types(first).includes("step.failed"),
       JSON.stringify(types(first)),
     );
-    // F2: ошибка ключа и временная ошибка одинаково кончаются session.failed.
     assert.deepEqual(types(first).slice(-2), ["turn.failed", "session.failed"]);
     // F3: после session.failed та же сессия принимает и исполняет следующий ход.
     const again = await created.session.send("turn 2");

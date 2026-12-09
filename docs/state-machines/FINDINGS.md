@@ -258,6 +258,12 @@ CONTROL summarizer ok: deterministic summary=false, prior fact in summary=true
 **Направление починки.** Различать восстановимый провал (классификатор уже есть,
 `tool-loop.ts:142-181`) и слать `session.waiting`; `step.failed` с кодом — I-01.
 
+**Исправлено в T2387.** `server.ts:656-683`: после `turn.failed` терминальный провал по
+`classifyModelCallError` — `session.failed`, иначе `session.waiting`. Модель: инвариант
+`RecoverableFailureWaits` держит `SessionTurn.cfg`, конфиг находки стал мутантом
+`SessionTurn-mut-recoverable-fails` (прежний код); тесты `scripts/iva-core-stream-boundary.test.ts`
+P2a, P2c, P3; F1 и F3 теперь воспроизводит тест «F1 F3» терминальным провалом.
+
 ### D8. Конец прошлого хода снимает заявку следующего — 6
 
 **Для Сергея.** Если второе сообщение встало в очередь iva-core во время хода (reply на
@@ -331,7 +337,7 @@ D3 7 фоновый пересказ ложится поверх более но
 D4 7 прошлый пересказ режется до 3 800 знаков, блок <previous-checkpoint> пуст — packages/iva-core/src/compaction.ts:253, :436-438 — node specs/limit-compaction-replay.mjs ("FINDING PriorCheckpointWhole")
 D5 7 ход на пределе шагов (60/80) кончается без итога и слов о пределе — packages/iva-core/src/tool-loop.ts:230, :324-325; server.ts:575-579 — ONLY=SessionTurn-find-F4-dangling-tools sh specs/session-turn-check.sh; node specs/limit-compaction-replay.mjs ("FINDING LimitTurnEndsWithText")
 D6 6 сбой или «Стоп» пересказчика молча заменяет историю выжимкой 260 знаков/сообщение — packages/iva-core/src/compaction.ts:374, :448-457; tool-loop.ts:288-300 — node docs/state-machines/findings/repro/compaction-fallback.mjs (выход 1, 2 × FINDING)
-D7 6 временный сбой модели = session.failed, канал стирает итоги помощников сессии — packages/iva-core/src/server.ts:637-678; agent/channels/telegram.ts:932-967 — ONLY=SessionTurn-find-F2-recoverable sh specs/session-turn-check.sh; node --test docs/state-machines/findings/session-turn.repro.test.mjs
+D7 6 временный сбой модели = session.failed, канал стирает итоги помощников сессии — packages/iva-core/src/server.ts:637-678; agent/channels/telegram.ts:932-967 — ONLY=SessionTurn-find-F2-recoverable sh specs/session-turn-check.sh; node --test docs/state-machines/findings/session-turn.repro.test.mjs — исправлено в T2387 (мутант SessionTurn-mut-recoverable-fails)
 D8 6 «жду следующего» прошлого хода снимает заявку и черновик следующего — packages/iva-core/src/server.ts:687-717; agent/lib/telegram-draft.ts:771-784, :820-831 — node docs/state-machines/delivery-auth-hooks/replay-next-turn-claim.ts (выход 1, "F2 reproduced")
 D9 6 инструменты кодовых плагинов (agent/extensions) не грузятся — packages/iva-core/src/server.ts:189-306; scripts/lib/plugin-build.ts:455-470 — node docs/state-machines/findings/repro/extension-mount.mjs (выход 1, "FINDING ExtensionToolsLoaded")
 ```
