@@ -68,7 +68,8 @@
 \*                        префикс истории (eve tool-loop.ts:3604-3610, background-compaction.ts:129-134)
 \*   CompactNowWaitsBg    /compact ждёт фоновую свёртку (обещание tool-loop.ts:256-258)
 \*   EveLastStepNoTools   последний шаг без инструментов, модель пишет итог
-\*                        (eve tool-loop.ts:1361-1363, :1371, :1429)
+\*                        (eve tool-loop.ts:1361-1363, :1371, :1429); в коде с T2385
+\*                        (tool-loop.ts:327-332): TRUE в рабочем конфиге
 \*
 \* Мутанты (FALSE в рабочем конфиге; каждый ломает одну защиту кода):
 \*   MutNoAtomicStore            запись AcpSessionStore не атомарна -> NoContextLoss

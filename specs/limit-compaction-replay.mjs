@@ -32,10 +32,10 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 const replies = [];
 const summaries = [];
 globalThis.__aiStub = {
-  streamText: () => {
+  streamText: (opts) => {
     const r = replies.shift();
     if (!r) throw new Error("replay: unexpected model call");
-    return r;
+    return typeof r === "function" ? r(opts) : r;
   },
   generateText: (opts) => {
     const h = summaries.shift();
@@ -46,7 +46,7 @@ globalThis.__aiStub = {
 
 function session(id) {
   const s = { id, compaction: { compactionEpoch: 0 }, messages: [], events: [] };
-  s.turn = async (userText, { resolve, maxSteps = 4 } = {}) => {
+  s.turn = async (userText, { resolve, maxSteps = 4, tools = [] } = {}) => {
     s.messages = [...s.messages, { role: "user", content: userText }]; // server.ts:487-488
     const step = { model: {}, contextWindowTokens: 200_000, compactionThresholdTokens: 8_000 };
     const res = await runToolLoop({
@@ -54,7 +54,7 @@ function session(id) {
       turnId: `turn_${s.events.length}`,
       messages: s.messages,
       systemPrompt: "",
-      broker: { listTools: async () => [] },
+      broker: { listTools: async () => tools },
       grant: { abortController: new AbortController(), token: "replay" },
       brokerUrl: "http://127.0.0.1:0",
       compaction: s.compaction,
@@ -104,11 +104,16 @@ function session(id) {
     `S2=${all.includes("S2-PRESTEP-SUMMARY")}, T2 message=${all.includes("T2 ")}, messages=${s.messages.length}`);
 }
 
-// ── LimitTurnEndsWithText: ход упирается в maxSteps (tool-loop.ts:230), каждый шаг — tool-calls.
+// ── LimitTurnEndsWithText: ход упирается в maxSteps (tool-loop.ts:230); модель зовёт инструмент,
+//    пока он ей дан, а без инструментов пишет итог (последний шаг, tool-loop.ts:327-332, T2385).
 {
   const s = session("replay_limit");
-  replies.push({ text: "", finishReason: "tool-calls" }, { text: "", finishReason: "tool-calls" });
-  const res = await s.turn("do the long job", { maxSteps: 2 });
+  const toolsOrText = (opts) => (Object.keys(opts.tools ?? {}).length > 0
+    ? { text: "", finishReason: "tool-calls" }
+    : { text: "step limit reached: partial result", finishReason: "stop" });
+  replies.push(toolsOrText, toolsOrText);
+  const noop = { name: "noop", description: "noop", inputSchema: { type: "object" } };
+  const res = await s.turn("do the long job", { maxSteps: 2, tools: [noop] });
   const ok = res.finalText.length > 0 && res.finishReason !== "tool-calls";
   const bgAsked = s.events.some((e) => e.type === "compaction.requested");
   report(ok, "LimitTurnEndsWithText",

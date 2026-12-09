@@ -16,7 +16,8 @@
 \*   StepStart   tool-loop.ts:231-233 (отмена? -> cancelled), :318-322 (step.started)
 \*   StepEnd     tool-loop.ts:338-433 (вызов модели, abortSignal :360, повторы, бросок),
 \*               :435-464 (onSaveState :452, step.completed), :466-478 (message.completed),
-\*               :481-536 (не tool-calls -> выход и фоновая свёртка), :230 (выход на maxSteps)
+\*               :481-536 (не tool-calls -> выход и фоновая свёртка), :230 (выход на maxSteps);
+\*               последний шаг без инструментов и reason "step-limit" — T2385 (LastStep ниже)
 \*   End*        server.ts:583-612 (save, turn.completed|turn.cancelled + session.waiting),
 \*               :614-655 (catch: turn.cancelled + session.waiting | turn.failed + session.failed);
 \*               с T2387 провал по classifyModelCallError (tool-loop.ts:142-181): terminal ->
@@ -41,11 +42,12 @@ EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS N, MaxSteps, MaxCancels, StartThrows, AllowRestart, AllowReset, Fix, Mutant
 
-AllFixes == {"stepFailed", "terminalFailed", "limitSummary", "limitReason",
+AllFixes == {"stepFailed", "terminalFailed",
              "sessionStarted", "messageReceived", "seqFromZero", "streamIndex",
              "cancelAnswer", "tryCoversStart", "deferReset"}
 Mutants == {"none", "noQueue", "cancelNoBoundary", "closeOnTurnEvent", "noReplayClose",
-            "noColdIdle", "noTurnIdCheck", "noAbortCheck", "recoverableFails"}
+            "noColdIdle", "noTurnIdCheck", "noAbortCheck", "recoverableFails",
+            "noLimitSummary", "noLimitReason"}
 ASSUME /\ N \in 1..3 /\ MaxSteps \in 1..3 /\ MaxCancels \in 0..3
        /\ {StartThrows, AllowRestart, AllowReset} \subseteq BOOLEAN
        /\ Fix \subseteq AllFixes /\ Mutant \in Mutants
@@ -256,11 +258,13 @@ StepStart(t) ==
             /\ UNCHANGED <<sent, stepNo, aborted, abortedBy, active, turnSeq, tid, file, answers,
                            rdLo, sendIdx, quiet, bg, restarts, resets, cancels, dead, resetPending>>
 
+\* Последний шаг без инструментов кончается текстом (tool-loop.ts:327-332), ход на нём называет
+\* предел (tool-loop.ts:547, server.ts:655); вернули в T2385, мутанты возвращают старый код.
 LastStep(t) == stepNo[t] + 1 = MaxSteps
-Outcomes(t) == IF "limitSummary" \in Fix /\ LastStep(t)
+Outcomes(t) == IF Mutant # "noLimitSummary" /\ LastStep(t)
                THEN {"stop", "recoverable", "fatal"}
                ELSE {"tool-calls", "stop", "recoverable", "fatal"}
-LimitReason(t) == IF "limitReason" \in Fix /\ LastStep(t) THEN "step-limit" ELSE ""
+LimitReason(t) == IF Mutant # "noLimitReason" /\ LastStep(t) THEN "step-limit" ELSE ""
 
 \* Вызов модели — один шаг: отмена во время вызова видна ему через abortSignal и даёт бросок
 \* (tool-loop.ts:360, :418-419) — допущение модели, см. скилл.
@@ -441,11 +445,13 @@ FailedSessionIsFinal ==
 
 \* F4. Ход не кончается шагом с недоделанными вызовами инструментов: последний шаг без
 \* инструментов пишет итог (eve harness/tool-loop.ts:1361-1363, :1371-1429; CONTEXT.md Ceiling).
+\* Вернули в T2385: держит код (SessionTurn.cfg), ловит мутант noLimitSummary.
 NoDanglingToolCalls ==
   \A t \in Turns : Idx(t, {"turn.completed"}) # {} /\ StepsDone(t) # {} =>
      log[LastStepIdx(t)].x # "tool-calls"
 
 \* F5. Ход, израсходовавший все шаги, называет предел: turn.completed.reason = "step-limit".
+\* Вернули в T2385: держит код (SessionTurn.cfg), ловит мутант noLimitReason.
 LimitNamed ==
   \A i \in 1..Len(log) : log[i].ty = "turn.completed" /\ Cardinality(StepsDone(log[i].t)) = MaxSteps
      => log[i].x = "step-limit"

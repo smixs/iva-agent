@@ -20,8 +20,8 @@
 | F1  | провал хода начинается с `step.failed`                | `StepFailedFirst`                                                         | 5      | `SessionTurn-find-F1-step-failed.cfg`                               |
 | F2  | восстановимый провал кончается `session.waiting`      | `RecoverableFailureWaits`                                                 | 6      | исправлена в T2387: H8, `SessionTurn-mut-recoverable-fails.cfg`     |
 | F3  | после `session.failed` в сессии ходов нет             | `FailedSessionIsFinal`                                                    | 5      | `SessionTurn-find-F3-failed-final.cfg`                              |
-| F4  | ход на пределе кончается итогом без инструментов      | `NoDanglingToolCalls`                                                     | 7      | `SessionTurn-find-F4-dangling-tools.cfg`                            |
-| F5  | предел назван: `turn.completed.reason = "step-limit"` | `LimitNamed`                                                              | 5      | `SessionTurn-find-F5-limit-named.cfg`                               |
+| F4  | ход на пределе кончается итогом без инструментов      | `NoDanglingToolCalls`                                                     | 7      | вернули в T2385: `SessionTurn.cfg`, мутант `-mut-no-limit-summary`  |
+| F5  | предел назван: `turn.completed.reason = "step-limit"` | `LimitNamed`                                                              | 5      | вернули в T2385: `SessionTurn.cfg`, мутант `-mut-no-limit-reason`   |
 | F6  | `session.started` первым и один раз                   | `SessionStartedFirst`                                                     | 1      | `SessionTurn-find-F6-session-started.cfg`                           |
 | F7  | за `turn.started` идёт `message.received`             | `MessageReceivedAfterStart`                                               | 1      | `SessionTurn-find-F7-message-received.cfg`                          |
 | F8  | `turnId = turn_<sequence>`                            | `TurnIdIsSequence`                                                        | 2      | `SessionTurn-find-F8-turn-id.cfg`                                   |
@@ -112,6 +112,11 @@ eve бы закрыл (неверный ключ), продолжает прин
 
 ## F4. Ход на пределе шагов кончается без итога
 
+**Исправлено в T2385** (`50227d34`): последний шаг идёт без инструментов с указанием назвать предел
+(`tool-loop.ts:327-332`). `NoDanglingToolCalls` держит `SessionTurn.cfg`, старый код — мутант
+`SessionTurn-mut-no-limit-summary.cfg`; тест — `scripts/iva-core-step-limit.test.ts`. Ниже —
+находка на коде до правки.
+
 **Обещание eve.** Последний шаг идёт без инструментов, модель получает указание написать
 итог и назвать предел (патч Ивы `harness/tool-loop.ts:1361-1363`, `:1371`, `:1387`,
 `:1429`); определение Ceiling в `CONTEXT.md`.
@@ -132,10 +137,14 @@ eve бы закрыл (неверный ключ), продолжает прин
 
 **Оценка 7.** Длинные задачи владельца упираются в предел регулярно; ответ пропадает молча.
 
-**Воспроизвести.** `ONLY=SessionTurn-find-F4-dangling-tools sh specs/session-turn-check.sh`;
-тест «F4 F5».
+**Воспроизвести** (до T2385). `ONLY=SessionTurn-mut-no-limit-summary sh specs/session-turn-check.sh`.
 
 ## F5. Предел не назван
+
+**Исправлено в T2385** (`50227d34`): ход, израсходовавший все шаги, шлёт `turn.completed` с
+`reason: "step-limit"` (`tool-loop.ts:547`, `server.ts:655`). `LimitNamed` держит
+`SessionTurn.cfg`, старый код — мутант `SessionTurn-mut-no-limit-reason.cfg`. Ниже — находка
+на коде до правки.
 
 **Обещание eve.** Ход, упёршийся в предел, — `turn.completed` с `reason: "step-limit"`
 (`harness/emission.ts:214-226`).
@@ -153,8 +162,7 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 
 **Оценка 5.** Помощники с пределом шагов — штатный путь.
 
-**Воспроизвести.** `ONLY=SessionTurn-find-F5-limit-named sh specs/session-turn-check.sh`;
-тест «F4 F5».
+**Воспроизвести** (до T2385). `ONLY=SessionTurn-mut-no-limit-reason sh specs/session-turn-check.sh`.
 
 ## F6. Нет `session.started`
 

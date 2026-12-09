@@ -50,6 +50,12 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
 - **Повтор.** `ONLY=SessionTurn-find-F5-limit-named sh specs/session-turn-check.sh`; тест «F4 F5».
 - **Источник.** session-turn F5; ENGINE вход 1 «`turn.completed.reason = "step-limit"`». Чинить
   вместе с D5.
+- **Закрыто в T2385** (`50227d34`) вместе с D5: `turn.completed` хода на пределе несёт
+  `reason: "step-limit"` (`packages/iva-core/src/server.ts:655`); инвариант `LimitNamed` в
+  `specs/SessionTurn.cfg`, мутант `SessionTurn-mut-no-limit-reason`. Остаток (3): пустой итог
+  последнего шага не даёт сообщения «остановилась на N шагах» — eve слал `STEP_LIMIT_REACHED`
+  (`harness/tool-loop.ts:1755-1756`), его читает `agent/lib/model-response.ts:10-21` через
+  `failureInfo`, которого без `step.failed` нет (I-01).
 
 ### I-04. Отмена отвечает `cancelling` — 5
 

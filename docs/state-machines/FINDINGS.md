@@ -173,6 +173,13 @@ iva-core зовёт обработчик канала через `void` (`packag
 
 ### D5. Ход на пределе шагов кончается без итога — 7
 
+**Вернули в T2385** (`50227d34`): последний шаг без инструментов с указанием назвать предел,
+`turn.completed.reason = "step-limit"`. Инварианты `NoDanglingToolCalls`, `LimitNamed`
+(`specs/SessionTurn.cfg`) и `LimitTurnEndsWithText` (`specs/AcpCompactionRotation.cfg`); старый
+код — мутанты `SessionTurn-mut-no-limit-summary`, `-mut-no-limit-reason`,
+`AcpCompactionRotation-limit-tools-last-step`; тест `scripts/iva-core-step-limit.test.ts`. Ниже —
+находка на `1769793c`.
+
 Слиты: `findings/session-turn.md` F4 (7) и `findings/limit-compaction.md` 4 (6); оценка — по
 F4. Строки ENGINE вход 1: «Последний шаг без инструментов и итог» (ВЫКИНУТО) и «Предел шагов
 `iva_max_steps`» (изменено: 60 по умолчанию).
