@@ -139,6 +139,28 @@ export function normalizeInstructionPiece(piece: unknown): NormalizedInstruction
   return { role, content: trimmed };
 }
 
+/**
+ * Одна форма скилла для хода: текст инструкции всегда в `content`.
+ *
+ * Статический скилл с диска уже несёт `content` (parseFrontmatterSkill). Динамический —
+ * живые скиллы владельца и плагинов из agent/skills/custom.ts — несёт `markdown`: сырой
+ * SKILL.md с frontmatter, в той форме, какую принимал eve. eve отдавал модели тело без
+ * frontmatter (load-skill.ts:38 → sandbox-access.ts:53), здесь то же. Без строки текста
+ * скилл не годен — null, как у normalizeInstructionPiece.
+ */
+export function normalizeSkillDefinition(name: string, skill: unknown): SkillDefinition | null {
+  if (!skill || typeof skill !== "object") return null;
+  const obj = skill as SkillDefinition & { readonly markdown?: unknown };
+  if (typeof obj.content === "string") return obj;
+  if (typeof obj.markdown !== "string") return null;
+  const parsed = parseFrontmatterSkill(obj.markdown, name);
+  const description =
+    typeof obj.description === "string" && obj.description.trim()
+      ? obj.description
+      : parsed.description;
+  return { ...obj, description, content: parsed.content };
+}
+
 export async function resolveTurnInstructions(
   app: Pick<LoadedAgentApp, "staticInstructions" | "dynamicInstructions">,
   startEvent: MessageStreamEvent,
@@ -516,8 +538,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       if (!fn) continue;
       const added = await Promise.resolve(fn(startEvent, hookCtx)).catch(() => null);
       if (added && typeof added === "object") {
-        for (const [k, v] of Object.entries(added as Record<string, SkillDefinition>)) {
-          skills.set(k, v);
+        for (const [k, v] of Object.entries(added as Record<string, unknown>)) {
+          const skill = normalizeSkillDefinition(k, v);
+          if (skill) skills.set(k, skill);
         }
       }
     }

@@ -596,7 +596,8 @@ export interface SkillDefinition {
   readonly name?: string;
   readonly description?: string;
   readonly content?: string;
-  readonly files?: Readonly<Record<string, string>>;
+  /** Соседние файлы пакета; у живых скиллов (agent/lib/custom-skills.ts) — байты. */
+  readonly files?: Readonly<Record<string, string | Uint8Array>>;
   readonly [key: string]: unknown;
 }
 
