@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectedMcpServer, McpToolMetadata } from "./mcp-client.ts";
 import { rankConnectionTools } from "./mcp-client.ts";
@@ -14,6 +14,27 @@ import type {
 const MAX_INLINE_TOOL_OUTPUT_BYTES = 24 * 1024;
 const SPILL_HEAD_CHARS = 8_000;
 const SPILL_TAIL_CHARS = 3_000;
+const TOOL_OUTPUT_SPILL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+function cleanupToolOutputSpills(spillDir: string): void {
+  const cutoff = Date.now() - TOOL_OUTPUT_SPILL_RETENTION_MS;
+  let entries;
+  try {
+    entries = readdirSync(spillDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".txt")) continue;
+    const filePath = join(spillDir, entry.name);
+    try {
+      if (statSync(filePath).mtimeMs >= cutoff) continue;
+      rmSync(filePath, { force: true });
+    } catch {
+      continue;
+    }
+  }
+}
 
 export interface CompactToolSpec {
   readonly name: string;
@@ -240,6 +261,7 @@ export class ToolBroker {
 
   constructor(options: { readonly spillDir: string }) {
     this.spillDir = options.spillDir;
+    cleanupToolOutputSpills(this.spillDir);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -405,6 +427,7 @@ export class ToolBroker {
     const rawOutputError = readOutputError(rawOutObj);
     const isError = threw || rawOutObj?.isError === true || rawOutputError !== null;
 
+    cleanupToolOutputSpills(this.spillDir);
     const boundedOutput = capToolOutputWithSpill(output, {
       spillDir: this.spillDir,
       toolName,
