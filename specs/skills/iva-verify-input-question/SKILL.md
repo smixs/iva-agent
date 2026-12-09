@@ -29,7 +29,8 @@ node specs/input-question-replay.mjs                 # те же находки 
 ```
 
 `input-question-check.sh` берёт `tlc` из `PATH` (иначе `~/.local/bin/tlc`; `TLC=` — другой путь;
-нужна Java 11+ в `PATH`). Прогоны TLC — на mini или zenbook, не на ovh1. Выход 0 значит: каждая
+нужна Java 11+: если `tlc` падает с «Unable to locate a Java Runtime», задай `JAVA_HOME`, на mini —
+`/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home`). Прогоны TLC — на mini или zenbook, не на ovh1. Выход 0 значит: каждая
 конфигурация дала ровно ожидаемое. Ожидаемый вывод на коммите сверки:
 
 ```
