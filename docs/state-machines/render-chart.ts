@@ -1,5 +1,5 @@
 // Рисует chart.mmd скилла statechart в SVG рендерером Pele 1.9.0 (references/render.md скилла):
-// node render-chart.mjs <chart.mmd> <chart.svg>. Pele ставится вне репозитория:
+// node render-chart.ts <chart.mmd> <chart.svg>. Pele ставится вне репозитория:
 // npm install --prefix "$PELE_DIR" pele@1.9.0 (по умолчанию ~/.local/share/pele-1.9.0).
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -9,12 +9,20 @@ import { pathToFileURL } from "node:url";
 
 const [mmd, svgOut] = process.argv.slice(2);
 if (!mmd || !svgOut) {
-  console.error("usage: node render-chart.mjs <chart.mmd> <chart.svg>");
+  console.error("usage: node render-chart.ts <chart.mmd> <chart.svg>");
   process.exit(2);
 }
 const dir = process.env.PELE_DIR || join(homedir(), ".local/share/pele-1.9.0");
 const entry = createRequire(join(dir, "package.json")).resolve("pele");
-const { render, PeleError } = await import(pathToFileURL(entry).href);
+// Pele 1.9.0 лежит вне репозитория, его типов проверка не видит: нужная часть API здесь.
+type Pele = {
+  render: (
+    text: string,
+    options: { limit: number; outputLimit: number; maxEdges: number },
+  ) => { svg: string };
+  PeleError: abstract new (...args: never[]) => Error;
+};
+const { render, PeleError } = (await import(pathToFileURL(entry).href)) as Pele;
 
 // Цвета групп и меток - из references/render.md скилла statechart; метки после групп.
 // Фон рисуется сам: без него тёмная тема на белой странице прячет стрелки в дорожках.
@@ -38,7 +46,7 @@ const STYLE = `<style>
 </style>`;
 
 const text = readFileSync(mmd, "utf8");
-let svg;
+let svg: string;
 try {
   ({ svg } = render(text, {
     limit: 1_000_000,

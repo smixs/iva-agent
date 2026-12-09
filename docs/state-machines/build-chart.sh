@@ -32,7 +32,7 @@ if [ "$code" -gt 1 ] || [ ! -f "$out/chart/chart.mmd" ]; then
   cat "$out/log" >&2
   exit 2
 fi
-node "$here/render-chart.mjs" "$out/chart/chart.mmd" "$out/chart/chart.svg"
+node "$here/render-chart.ts" "$out/chart/chart.mmd" "$out/chart/chart.svg"
 if [ "$mode" = "--write" ]; then
   mkdir -p "$dir/chart"
   cp "$out/chart/chart.mmd" "$out/chart/chart.svg" "$out/chart/report.md" "$dir/chart/"

@@ -13,7 +13,7 @@
 \*   iva-core: compactSessionNow сворачивает сразу в очереди сессии
 \*     (packages/iva-core/src/server.ts:726-883), ответ - «Сжала разговор: было -> стало».
 \* Находки R280-B (docs/state-machines/findings/limit-compaction.md, T2340; модель
-\* specs/AcpCompactionRotation.tla, повтор node specs/limit-compaction-replay.mjs):
+\* specs/AcpCompactionRotation.tla, повтор node specs/limit-compaction-replay.ts):
 \*   EveryOlderMessageSummarized  находка 1 (8/10), повтор на коде: стенограмма обрывается на
 \*       180 000 знаках (packages/iva-core/src/compaction.ts:18, :247-263); выпадают поздние
 \*       сообщения старой части - их нет ни в пересказе, ни в хвосте.

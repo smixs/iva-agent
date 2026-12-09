@@ -344,11 +344,11 @@ specs/queue-drain-check.sh
 
 ## SessionInbox
 
-`SessionInbox.tla` models the session inbox of iva-core at commit `75548b70` (R280-B INBOX, T2338): what happens to an owner's message that `send()` accepts while a turn or `/compact` of the same session runs. It starts where `QueueDrain.tla` ends (the Bridge got 204 and dropped the message) and covers the promise chain `sessionQueues`, the synchronous prologue of a turn that writes the message to the history, `steer`/`queue`/no policy, `/stop`, `/new` (a new session for the chat), `/compact`, a planned restart that waits for an idle chat (`DeferredRestart.tla`) and a crash at any moment. Each action names its lines in `packages/iva-core/src`. `SessionInbox.cfg` (iva-core) holds `OneAtATime`, `FifoOrder`, `NoLoss`, `NoDoubleTurn` and `SteerCancelsActive`; `SessionInbox-eve.cfg` (eve's semantics: coalescing, default `steer`, a durable inbox) holds all eight invariants. Four configurations of the code break eve's promises (findings F1–F4 in `docs/state-machines/findings/inbox.md`): a crash loses a message waiting behind a turn (`-crash`, `NoLoss`), messages that arrive during a turn get a turn each (`-coalesce`, `Coalesced`), `steer` does not preempt a turn waiting in the chain (`-steer`, `SteerPreempts`), and a send without a policy does not preempt (`-nopolicy`, `SteerCancelsActive`). Witnesses must fail: `-nochain`, `-steerjump`, `-pushlate`, `-restart-busy`, `-requeue`, `-nosteer`. `specs/repro/session-inbox-repro.mjs` replays F1–F4 and the holding promises on the real server. The skill is `specs/skills/iva-verify-inbox/SKILL.md`.
+`SessionInbox.tla` models the session inbox of iva-core at commit `75548b70` (R280-B INBOX, T2338): what happens to an owner's message that `send()` accepts while a turn or `/compact` of the same session runs. It starts where `QueueDrain.tla` ends (the Bridge got 204 and dropped the message) and covers the promise chain `sessionQueues`, the synchronous prologue of a turn that writes the message to the history, `steer`/`queue`/no policy, `/stop`, `/new` (a new session for the chat), `/compact`, a planned restart that waits for an idle chat (`DeferredRestart.tla`) and a crash at any moment. Each action names its lines in `packages/iva-core/src`. `SessionInbox.cfg` (iva-core) holds `OneAtATime`, `FifoOrder`, `NoLoss`, `NoDoubleTurn` and `SteerCancelsActive`; `SessionInbox-eve.cfg` (eve's semantics: coalescing, default `steer`, a durable inbox) holds all eight invariants. Four configurations of the code break eve's promises (findings F1–F4 in `docs/state-machines/findings/inbox.md`): a crash loses a message waiting behind a turn (`-crash`, `NoLoss`), messages that arrive during a turn get a turn each (`-coalesce`, `Coalesced`), `steer` does not preempt a turn waiting in the chain (`-steer`, `SteerPreempts`), and a send without a policy does not preempt (`-nopolicy`, `SteerCancelsActive`). Witnesses must fail: `-nochain`, `-steerjump`, `-pushlate`, `-restart-busy`, `-requeue`, `-nosteer`. `specs/repro/session-inbox-repro.ts` replays F1–F4 and the holding promises on the real server. The skill is `specs/skills/iva-verify-inbox/SKILL.md`.
 
 ```sh
 specs/session-inbox-check.sh
-node specs/repro/session-inbox-repro.mjs
+node specs/repro/session-inbox-repro.ts
 ```
 
 ## UserbotLogin
@@ -865,7 +865,7 @@ specs/turn-lifecycle-check.sh
 
 `SessionTurn.tla` models the session and turn lifecycle of iva-core and the event stream that Iva's consumers read: `send`, the per-session chain `sessionQueues`, `beginTurn`/`endTurn`, the step loop, cancel, reset, a background compaction, a process restart and `GET /stream` (`packages/iva-core/src/{sessions,server,tool-loop,client}.ts`). Every action names its code lines in the module header. The constant `Fix` switches on the behaviour of eve that iva-core dropped, `Mutant` breaks one line of the current code. The project-local skill `specs/skills/iva-verify-session-turn/SKILL.md` holds the coverage record and the sync commit.
 
-Invariants that hold on iva-core, each with the mutant that breaks it: `OneTurnAtATime` (`-mut-no-queue`), `BoundaryEndsEveryTurn` (`-mut-cancel-no-boundary`, the code of 03895940), `StreamEndsAtOwnBoundary` (`-mut-close-on-turn-event`), `NoHangAfterBoundary` (`-mut-no-replay-close`), `RunningHasActiveTurn` (`-mut-no-cold-idle`), `StaleCancelSparesCurrent` (`-mut-no-turn-id-check`), `AbortedEndsCancelled` (`-mut-no-abort-check`). `SessionTurn-eve.cfg` turns every `Fix` on and holds all invariants. The fourteen `SessionTurn-find-*` configurations fail on the current code; each is a finding with its counterexample, score and live repro in `docs/state-machines/findings/session-turn.md` and `docs/state-machines/findings/session-turn.repro.test.mjs`. `SessionTurn-statechart.cfg` and `session-turn-view.mjs` feed the `/statechart` skill.
+Invariants that hold on iva-core, each with the mutant that breaks it: `OneTurnAtATime` (`-mut-no-queue`), `BoundaryEndsEveryTurn` (`-mut-cancel-no-boundary`, the code of 03895940), `StreamEndsAtOwnBoundary` (`-mut-close-on-turn-event`), `NoHangAfterBoundary` (`-mut-no-replay-close`), `RunningHasActiveTurn` (`-mut-no-cold-idle`), `StaleCancelSparesCurrent` (`-mut-no-turn-id-check`), `AbortedEndsCancelled` (`-mut-no-abort-check`). `SessionTurn-eve.cfg` turns every `Fix` on and holds all invariants. The fourteen `SessionTurn-find-*` configurations fail on the current code; each is a finding with its counterexample, score and live repro in `docs/state-machines/findings/session-turn.md` and `docs/state-machines/findings/session-turn.repro.test.ts`. `SessionTurn-statechart.cfg` and `session-turn-view.ts` feed the `/statechart` skill.
 
 ```sh
 sh specs/session-turn-check.sh
@@ -936,8 +936,8 @@ what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every i
 | `TurnLimitCompaction`, `TurnLimitCompaction-iva-core` | no error (eve session limit; iva-core without one) |
 | `TurnLimitCompaction-hide-usage`, `-iva-core-hide-usage` / `-lose-grant` / `-iva-core-session-cap` | `HiddenUsageIsRecorded` / `GrantSurvivesCancel` / `NeverParkedOnSessionLimit` |
 
-`limit-compaction-replay.mjs` replays the findings on the real `runToolLoop` and `compactMessages`, with only the
-`ai` package stubbed (`limit-compaction-ai-stub.mjs`), and checks two summary properties the models do not cover
+`limit-compaction-replay.ts` replays the findings on the real `runToolLoop` and `compactMessages`, with only the
+`ai` package stubbed (`limit-compaction-ai-stub.ts`), and checks two summary properties the models do not cover
 (`PriorCheckpointWhole`, `EveryOlderMessageSummarized`). Conformance tests for the ACP side live in
 `agent/lib/antigravity-acp.test.ts` (`AcpCompactionRotation …`).
 

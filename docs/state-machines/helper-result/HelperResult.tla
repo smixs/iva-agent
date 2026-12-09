@@ -20,7 +20,7 @@
 \*       без итога (packages/iva-core/src/tool-loop.ts:230); step.failed нет (session-turn F1),
 \*       stepLimitNotice молчит (agent/lib/model-response.ts:10-21) - итог «пустой».
 \*   BoundaryEndsEveryTurn  session-turn F11 (4/10): SessionTurn-find-F11-start-throws.cfg;
-\*       node --test docs/state-machines/findings/session-turn.repro.test.mjs. Бросок между
+\*       node --test docs/state-machines/findings/session-turn.repro.test.ts. Бросок между
 \*       beginTurn и try оставляет ход без конца: снимок помощника отвечает running,
 \*       пока не истечёт срок помощника.
 \* eve: последний шаг на пределе - без инструментов, с итогом; каждый ход кончается границей

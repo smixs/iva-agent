@@ -105,9 +105,9 @@ iva-core зовёт обработчик канала через `void` (`packag
 хвост начинается с `MSG-0294`: их нет ни в пересказе, ни в истории. Порог свёртки у Ивы — до
 300 000 токенов (`packages/iva-core/src/server.ts:460`), старая часть доходит до ~1 млн знаков.
 
-**Воспроизвести.** `node specs/limit-compaction-replay.mjs` → строка
+**Воспроизвести.** `node specs/limit-compaction-replay.ts` → строка
 `FINDING EveryOlderMessageSummarized: older region 293 messages; summarizer never saw 115 of them (MSG-0179..MSG-0293); kept tail starts at MSG-0294`.
-Подменён только пакет `ai` (`specs/limit-compaction-ai-stub.mjs`).
+Подменён только пакет `ai` (`specs/limit-compaction-ai-stub.ts`).
 
 **Направление починки.** Сжимать стенограмму с самых старых сообщений (как
 `degradeOversizedTranscript` в eve), а не обрывать с конца.
@@ -135,7 +135,7 @@ iva-core зовёт обработчик канала через `void` (`packag
 **Воспроизвести.** `sh specs/limit-compaction-check.sh` → строка
 `OK AcpCompactionRotation-finding-stale-checkpoint: CoreKeepsNewestCheckpoint violated (expected, exit 12)`
 (конфиг `specs/AcpCompactionRotation-finding-stale-checkpoint.cfg`); на коде
-`node specs/limit-compaction-replay.mjs` →
+`node specs/limit-compaction-replay.ts` →
 `FINDING CoreKeepsNewestCheckpoint: … after T4 history has S1=true, S2=false, T2 message=false, messages=4`.
 
 **Направление починки.** Сбрасывать `pendingSummary` при свёртке перед шагом или сверять
@@ -155,7 +155,7 @@ iva-core зовёт обработчик канала через `void` (`packag
 (`compaction.ts:253`). Пересказчика просят уложиться в 1 500 слов (`compaction.ts:13`) —
 9–10 тыс. знаков: середина пересказа выпадает при каждой свёртке.
 
-**Воспроизвести.** `node specs/limit-compaction-replay.mjs` →
+**Воспроизвести.** `node specs/limit-compaction-replay.ts` →
 `FINDING PriorCheckpointWhole: prior checkpoint 9041 chars; summarizer saw head=true, middle fact=false, tail=true; <previous-checkpoint> block="(none)"`.
 
 **Направление починки.** Вынимать прошлый пересказ из истории в блок `<previous-checkpoint>`
@@ -186,8 +186,8 @@ F4. Строки ENGINE вход 1: «Последний шаг без инст�
 **Воспроизвести.**
 `ONLY=SessionTurn-find-F4-dangling-tools sh specs/session-turn-check.sh` →
 `OK SessionTurn-find-F4-dangling-tools: NoDanglingToolCalls violated (expected)`;
-`node --test docs/state-machines/findings/session-turn.repro.test.mjs` → тест «F4 F5» проходит
-(проходит, пока находка в коде); `node specs/limit-compaction-replay.mjs` →
+`node --test docs/state-machines/findings/session-turn.repro.test.ts` → тест «F4 F5» проходит
+(проходит, пока находка в коде); `node specs/limit-compaction-replay.ts` →
 `FINDING LimitTurnEndsWithText: steps=2, finishReason=tool-calls, finalText="", message.completed events=0`.
 
 **Направление починки.** Последний шаг без инструментов с указанием назвать предел, как в патче
@@ -218,9 +218,9 @@ F4. Строки ENGINE вход 1: «Последний шаг без инст�
 уже записал выжимку (`packages/iva-core/src/server.ts:606-607`). Строгая только `/compact`
 (`server.ts:810`, `allowFallback: false`).
 
-**Воспроизвести.** `node docs/state-machines/findings/repro/compaction-fallback.mjs` (настоящие
+**Воспроизвести.** `node docs/state-machines/findings/repro/compaction-fallback.ts` (настоящие
 `runToolLoop` и `compactMessages`, подменён только `ai` — заглушкой
-`specs/limit-compaction-ai-stub.mjs`). Ожидаемо на `1769793c`, выход 1:
+`specs/limit-compaction-ai-stub.ts`). Ожидаемо на `1769793c`, выход 1:
 
 ```text
 FINDING SummarizerFailureKeepsHistory: summarizer threw; history replaced by deterministic summary=true; prior checkpoint middle fact kept=false; message facts gone from history 33 of 40 (MSG-001..MSG-033); turn finishReason=stop
@@ -253,7 +253,7 @@ CONTROL summarizer ok: deterministic summary=false, prior fact in summary=true
 
 **Воспроизвести.** `ONLY=SessionTurn-find-F2-recoverable sh specs/session-turn-check.sh` →
 `OK SessionTurn-find-F2-recoverable: RecoverableFailureWaits violated (expected)`;
-`node --test docs/state-machines/findings/session-turn.repro.test.mjs` → тест «F1 F2 F3».
+`node --test docs/state-machines/findings/session-turn.repro.test.ts` → тест «F1 F2 F3».
 
 **Направление починки.** Различать восстановимый провал (классификатор уже есть,
 `tool-loop.ts:142-181`) и слать `session.waiting`; `step.failed` с кодом — I-01.
@@ -304,7 +304,7 @@ MCP-плагины работают (X2, X3). Оценка 6: ломается �
 не читает (в `server.ts` нет слова `extensions`) → инструментов extension нет в
 `LoadedAgentApp.tools`, брокер их не отдаёт.
 
-**Воспроизвести.** `node docs/state-machines/findings/repro/extension-mount.mjs` — временная
+**Воспроизвести.** `node docs/state-machines/findings/repro/extension-mount.ts` — временная
 версия с контрольным инструментом в `agent/tools/` и монтажом в `agent/extensions/`, настоящий
 `loadAgentApp`. Ожидаемо на `1769793c`, выход 1:
 
@@ -326,14 +326,14 @@ FINDING ExtensionToolsLoaded: agent/extensions/demo_plugin.ts mounted, its tool 
 
 ```text
 D1 8 итог помощника не помечается доставленным, Ива пересказывает его каждый ход — packages/iva-core/src/server.ts:519-525 (void dispatchChannelEvent), agent/channels/telegram.ts:699-702 — node docs/state-machines/delivery-auth-hooks/replay-helper-mark.ts (выход 1, "F1 reproduced")
-D2 8 свёртка теряет новейшую часть старой истории (обрез стенограммы с конца) — packages/iva-core/src/compaction.ts:247-263, :18 — node specs/limit-compaction-replay.mjs ("FINDING EveryOlderMessageSummarized")
-D3 7 фоновый пересказ ложится поверх более новой свёртки — packages/iva-core/src/tool-loop.ts:29-64, :271-300, :508-513 — sh specs/limit-compaction-check.sh (AcpCompactionRotation-finding-stale-checkpoint), node specs/limit-compaction-replay.mjs ("FINDING CoreKeepsNewestCheckpoint")
-D4 7 прошлый пересказ режется до 3 800 знаков, блок <previous-checkpoint> пуст — packages/iva-core/src/compaction.ts:253, :436-438 — node specs/limit-compaction-replay.mjs ("FINDING PriorCheckpointWhole")
-D5 7 ход на пределе шагов (60/80) кончается без итога и слов о пределе — packages/iva-core/src/tool-loop.ts:230, :324-325; server.ts:575-579 — ONLY=SessionTurn-find-F4-dangling-tools sh specs/session-turn-check.sh; node specs/limit-compaction-replay.mjs ("FINDING LimitTurnEndsWithText")
-D6 6 сбой или «Стоп» пересказчика молча заменяет историю выжимкой 260 знаков/сообщение — packages/iva-core/src/compaction.ts:374, :448-457; tool-loop.ts:288-300 — node docs/state-machines/findings/repro/compaction-fallback.mjs (выход 1, 2 × FINDING)
-D7 6 временный сбой модели = session.failed, канал стирает итоги помощников сессии — packages/iva-core/src/server.ts:637-678; agent/channels/telegram.ts:932-967 — ONLY=SessionTurn-find-F2-recoverable sh specs/session-turn-check.sh; node --test docs/state-machines/findings/session-turn.repro.test.mjs
+D2 8 свёртка теряет новейшую часть старой истории (обрез стенограммы с конца) — packages/iva-core/src/compaction.ts:247-263, :18 — node specs/limit-compaction-replay.ts ("FINDING EveryOlderMessageSummarized")
+D3 7 фоновый пересказ ложится поверх более новой свёртки — packages/iva-core/src/tool-loop.ts:29-64, :271-300, :508-513 — sh specs/limit-compaction-check.sh (AcpCompactionRotation-finding-stale-checkpoint), node specs/limit-compaction-replay.ts ("FINDING CoreKeepsNewestCheckpoint")
+D4 7 прошлый пересказ режется до 3 800 знаков, блок <previous-checkpoint> пуст — packages/iva-core/src/compaction.ts:253, :436-438 — node specs/limit-compaction-replay.ts ("FINDING PriorCheckpointWhole")
+D5 7 ход на пределе шагов (60/80) кончается без итога и слов о пределе — packages/iva-core/src/tool-loop.ts:230, :324-325; server.ts:575-579 — ONLY=SessionTurn-find-F4-dangling-tools sh specs/session-turn-check.sh; node specs/limit-compaction-replay.ts ("FINDING LimitTurnEndsWithText")
+D6 6 сбой или «Стоп» пересказчика молча заменяет историю выжимкой 260 знаков/сообщение — packages/iva-core/src/compaction.ts:374, :448-457; tool-loop.ts:288-300 — node docs/state-machines/findings/repro/compaction-fallback.ts (выход 1, 2 × FINDING)
+D7 6 временный сбой модели = session.failed, канал стирает итоги помощников сессии — packages/iva-core/src/server.ts:637-678; agent/channels/telegram.ts:932-967 — ONLY=SessionTurn-find-F2-recoverable sh specs/session-turn-check.sh; node --test docs/state-machines/findings/session-turn.repro.test.ts
 D8 6 «жду следующего» прошлого хода снимает заявку и черновик следующего — packages/iva-core/src/server.ts:687-717; agent/lib/telegram-draft.ts:771-784, :820-831 — node docs/state-machines/delivery-auth-hooks/replay-next-turn-claim.ts (выход 1, "F2 reproduced")
-D9 6 инструменты кодовых плагинов (agent/extensions) не грузятся — packages/iva-core/src/server.ts:189-306; scripts/lib/plugin-build.ts:455-470 — node docs/state-machines/findings/repro/extension-mount.mjs (выход 1, "FINDING ExtensionToolsLoaded")
+D9 6 инструменты кодовых плагинов (agent/extensions) не грузятся — packages/iva-core/src/server.ts:189-306; scripts/lib/plugin-build.ts:455-470 — node docs/state-machines/findings/repro/extension-mount.ts (выход 1, "FINDING ExtensionToolsLoaded")
 ```
 
 ## Починено после описи

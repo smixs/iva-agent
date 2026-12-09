@@ -25,7 +25,7 @@ description: Проверка вопроса владельцу посреди �
 ```sh
 sh specs/input-question-check.sh                    # модель, все конфигурации, ~10 с работы TLC
 LOG_DIR=/tmp/iq-logs sh specs/input-question-check.sh   # то же + журналы TLC с контрпримерами
-node specs/input-question-replay.mjs                 # те же находки на настоящем коде iva-core
+node specs/input-question-replay.ts                 # те же находки на настоящем коде iva-core
 ```
 
 `input-question-check.sh` берёт `tlc` из `PATH` (иначе `~/.local/bin/tlc`; `TLC=` — другой путь;
@@ -44,14 +44,14 @@ OK InputQuestion-no-mirror: ReplyIsAnswer violated (expected)
 input-question-check: 7 ok, 0 failed
 ```
 
-`input-question-replay.mjs` нужны зависимости проекта: `node_modules` в корне checkout (в worktree
+`input-question-replay.ts` нужны зависимости проекта: `node_modules` в корне checkout (в worktree
 без них — символическая ссылка `node_modules` на `node_modules` основного checkout, git её не
 видит). Ожидаемо: `REPRODUCED F1` … `REPRODUCED F4`, `4 reproduced, 0 gone`, выход 0.
 
 Каждый результат TLC читай скиллом `/statechart`: он показывает нарушение как кратчайший путь
 словами, а зелёную модель — картинкой переходов. Для картинки есть обёртка
 `docs/state-machines/input-question/InputQuestionChart.tla` (конец пути — шаг `Done`), вид
-`docs/state-machines/input-question/view.mjs` и конфигурации `chart-eve.cfg`, `chart-ivacore.cfg`,
+`docs/state-machines/input-question/view.ts` и конфигурации `chart-eve.cfg`, `chart-ivacore.cfg`,
 `chart-respond.cfg` там же; модель `specs/InputQuestion.tla` положи рядом с обёрткой в рабочую
 папку вне репозитория.
 
@@ -101,7 +101,7 @@ diff и сверь с таблицей.
 
 1. Найди изменённое место в таблице охвата. Нет его там, а правка про вопрос, кнопки `eve:`, reply
    или `respond()` — допиши строку охвата и, если надо, шаг модели.
-2. Запусти `sh specs/input-question-check.sh` и `node specs/input-question-replay.mjs`.
+2. Запусти `sh specs/input-question-check.sh` и `node specs/input-question-replay.ts`.
 3. Читай итог так:
    - Всё как в ожидаемом выводе выше, а правка не про эту подсистему — сдвинь коммит сверки.
    - `FAIL InputQuestion-eve` или `FAIL InputQuestion-no-*` с другим инвариантом — правка
@@ -113,7 +113,7 @@ diff и сверь с таблицей.
      таблицы охвата в `InputQuestion.cfg` (и в `-respond`/`-state`, где она FALSE), поправь
      ожидание в `specs/input-question-check.sh` и находку в
      `docs/state-machines/findings/input-question.md` (отметь, каким коммитом закрыта), затем
-     убери её проверку из `specs/input-question-replay.mjs`.
+     убери её проверку из `specs/input-question-replay.ts`.
 4. Не ослабляй правило и не убирай шаг, чтобы стало зелёно. Находка остаётся находкой, пока её
    не закрыл код.
 

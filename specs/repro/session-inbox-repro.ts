@@ -3,8 +3,8 @@
 // так, как показал контрпример модели (то есть обещание eve нарушено). Код продукта не трогает.
 //
 // Запуск из корня репозитория с установленными зависимостями (npm ci):
-//   node specs/repro/session-inbox-repro.mjs            # все случаи
-//   node specs/repro/session-inbox-repro.mjs F1         # один случай
+//   node specs/repro/session-inbox-repro.ts            # все случаи
+//   node specs/repro/session-inbox-repro.ts F1         # один случай
 // F1–F4 — находки: ожидается REPRODUCED. H1–H3 — обещания, которые код держит: ожидается HOLDS.
 // Выход 0 — всё как ожидалось; 1 — NOT REPRODUCED или BROKEN (код изменился: сверить модель,
 // docs/state-machines/findings/inbox.md и скилл specs/skills/iva-verify-inbox).
@@ -13,7 +13,7 @@
 // SIGKILL, как сбой процесса. Модель — фикстура: пишет, какие сообщения владельца видел каждый
 // вызов, и ждёт заданное время. Канал — фикстура с одним маршрутом send(message, turnPolicy).
 import "../../scripts/lib/ts-esm-hooks.ts";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -33,17 +33,20 @@ const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
 
 // ---------- фикстура приложения ----------
-/** @param {{ delayMs: number, firstTurnInstructionDelayMs?: number }} mode */
-function makeApp(mode) {
+type AppMode = { delayMs: number; firstTurnInstructionDelayMs?: number };
+type Case = { id: string; title: string; run: () => Promise<string | null> };
+type LoggedEvent = { type: string; turnId?: string };
+
+function makeApp(mode: AppMode): string {
   const appDir = mkdtempSync(join(tmpdir(), "iva-inbox-repro-"));
   mkdirSync(join(appDir, "agent", "channels"), { recursive: true });
   mkdirSync(join(appDir, "agent", "instructions"), { recursive: true });
   symlinkSync(join(ROOT, "node_modules"), join(appDir, "node_modules"));
-  const log = (name) => JSON.stringify(join(appDir, name));
+  const log = (name: string) => JSON.stringify(join(appDir, name));
   writeFileSync(
     join(appDir, "agent", "agent.ts"),
     `import { appendFileSync } from "node:fs";
-const delayMs = ${mode.delayMs};
+const delayMs = ${String(mode.delayMs)};
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("aborted"));
@@ -84,7 +87,7 @@ export default { model, limits: { maxStepsPerTurn: 3 } };
       `import { defineDynamic } from "eve/instructions";
 let first = true;
 export default defineDynamic({ events: { "turn.started": async () => {
-  if (first) { first = false; await new Promise((r) => setTimeout(r, ${mode.firstTurnInstructionDelayMs})); }
+  if (first) { first = false; await new Promise((r) => setTimeout(r, ${String(mode.firstTurnInstructionDelayMs)})); }
   return null;
 } } });
 `,
@@ -120,15 +123,18 @@ export default defineChannel({
 }
 
 // ---------- помощники ----------
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const lines = (file) =>
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const lines = <T>(file: string): T[] =>
   existsSync(file)
-    ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    ? readFileSync(file, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as T)
     : [];
-const events = (app) => lines(join(app, "events.log"));
-const calls = (app) => lines(join(app, "calls.log"));
+const events = (app: string) => lines<LoggedEvent>(join(app, "events.log"));
+const calls = (app: string) => lines<string[]>(join(app, "calls.log"));
 
-async function until(what, cond, ms = 8000) {
+async function until(what: string, cond: () => boolean, ms = 8000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (cond()) return;
@@ -137,38 +143,56 @@ async function until(what, cond, ms = 8000) {
   throw new Error(`timeout waiting for ${what}`);
 }
 
-async function serve(app) {
+async function serve(
+  app: string,
+): Promise<{ child: ChildProcess; base: string }> {
   rmSync(join(app, "port"), { force: true });
-  const child = spawn(process.execPath, [SELF, "--serve", app], { cwd: ROOT, stdio: ["ignore", "ignore", "pipe"] });
-  child.stderr?.on("data", (d) => appendFileSync(join(app, "server.err"), d));
+  const child = spawn(process.execPath, [SELF, "--serve", app], {
+    cwd: ROOT,
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  child.stderr?.on("data", (d: Buffer) =>
+    appendFileSync(join(app, "server.err"), d),
+  );
   await until("server port", () => existsSync(join(app, "port")), 20000);
-  return { child, base: `http://127.0.0.1:${readFileSync(join(app, "port"), "utf8")}` };
+  return {
+    child,
+    base: `http://127.0.0.1:${readFileSync(join(app, "port"), "utf8")}`,
+  };
 }
 
-async function send(base, message, policy) {
+async function send(base: string, message: string, policy?: string) {
   const res = await fetch(`${base}/test/send`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(policy ? { message, policy } : { message }),
   });
-  if (!res.ok) throw new Error(`send ${message}: HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`send ${message}: HTTP ${String(res.status)}`);
 }
 
-const count = (app, type) => events(app).filter((e) => e.type === type).length;
+const count = (app: string, type: string) =>
+  events(app).filter((e) => e.type === type).length;
 
-function sessionUserTexts(app) {
+function sessionUserTexts(app: string): string[] {
   const dir = join(app, "data", "sessions");
-  const file = readdirSync(dir).find((f) => f.startsWith("iva_") && f.endsWith(".json"));
+  const file = readdirSync(dir).find(
+    (f) => f.startsWith("iva_") && f.endsWith(".json"),
+  );
   if (!file) return [];
-  const rec = JSON.parse(readFileSync(join(dir, file), "utf8"));
-  return rec.messages.filter((m) => m.role === "user").map((m) => String(m.content));
+  const rec = JSON.parse(readFileSync(join(dir, file), "utf8")) as {
+    messages: { role: string; content: string }[];
+  };
+  return rec.messages
+    .filter((m) => m.role === "user")
+    .map((m) => String(m.content));
 }
 
 // ---------- случаи ----------
-const cases = [
+const cases: Case[] = [
   {
     id: "F1",
-    title: "перезапуск процесса теряет сообщение, принятое за идущим ходом (NoLoss)",
+    title:
+      "перезапуск процесса теряет сообщение, принятое за идущим ходом (NoLoss)",
     async run() {
       const app = makeApp({ delayMs: 3000 });
       let { child, base } = await serve(app);
@@ -182,7 +206,9 @@ const cases = [
         ({ child, base } = await serve(app));
         await sleep(1500);
         const seen = calls(app).flat();
-        return onDisk.includes("m1") && !onDisk.includes("m2") && !seen.includes("m2")
+        return onDisk.includes("m1") &&
+          !onDisk.includes("m2") &&
+          !seen.includes("m2")
           ? `m2 принято send(), после SIGKILL в истории сессии ${JSON.stringify(onDisk)}, ход с m2 не начался`
           : null;
       } finally {
@@ -193,7 +219,8 @@ const cases = [
   },
   {
     id: "F2",
-    title: "два сообщения во время хода дают два хода, а не один склеенный (Coalesced)",
+    title:
+      "два сообщения во время хода дают два хода, а не один склеенный (Coalesced)",
     async run() {
       const app = makeApp({ delayMs: 400 });
       const { child, base } = await serve(app);
@@ -206,7 +233,7 @@ const cases = [
         const c = calls(app);
         const second = c[1] ?? [];
         return c.length === 3 && second.includes("m2") && !second.includes("m3")
-          ? `ходов ${count(app, "turn.started")}; второй вызов модели видел ${JSON.stringify(second)} — без m3`
+          ? `ходов ${String(count(app, "turn.started"))}; второй вызов модели видел ${JSON.stringify(second)} — без m3`
           : null;
       } finally {
         child.kill("SIGKILL");
@@ -229,9 +256,11 @@ const cases = [
         const ev = events(app);
         const firstCall = calls(app)[0] ?? [];
         const t2 = ev.find((e) => e.type === "turn.completed");
-        return t2 && firstCall.includes("m2") && !firstCall.includes("m3") &&
+        return t2 &&
+          firstCall.includes("m2") &&
+          !firstCall.includes("m3") &&
           ev.some((e) => e.type === "turn.cancelled")
-          ? `ход 1 отменён; ход с m2 дошёл до turn.completed (${t2.turnId}), модель видела ${JSON.stringify(firstCall)} — без m3; m3 получил отдельный ход`
+          ? `ход 1 отменён; ход с m2 дошёл до turn.completed (${String(t2.turnId)}), модель видела ${JSON.stringify(firstCall)} — без m3; m3 получил отдельный ход`
           : null;
       } finally {
         child.kill("SIGKILL");
@@ -241,7 +270,8 @@ const cases = [
   },
   {
     id: "F4",
-    title: "send() без turnPolicy не перебивает идущий ход (SteerCancelsActive)",
+    title:
+      "send() без turnPolicy не перебивает идущий ход (SteerCancelsActive)",
     async run() {
       const app = makeApp({ delayMs: 600 });
       const { child, base } = await serve(app);
@@ -251,7 +281,8 @@ const cases = [
         await send(base, "m2");
         await until("two turns", () => count(app, "turn.completed") >= 2);
         const ev = events(app);
-        return !ev.some((e) => e.type === "turn.cancelled") && ev[1]?.type === "turn.completed"
+        return !ev.some((e) => e.type === "turn.cancelled") &&
+          ev[1]?.type === "turn.completed"
           ? `ход 1 дошёл до turn.completed, отмены не было; m2 ждал его конца`
           : null;
       } finally {
@@ -264,10 +295,11 @@ const cases = [
 
 // Обещания, которые код держит (зелёные инварианты SessionInbox.cfg): здесь ожидается HOLDS.
 // Правка кода, ломающая обещание, даёт BROKEN — так проверка видна и на настоящем коде.
-const holds = [
+const holds: Case[] = [
   {
     id: "H1",
-    title: "ходы по одному и по порядку, каждое сообщение — в одном ходе (OneAtATime, FifoOrder, NoDoubleTurn)",
+    title:
+      "ходы по одному и по порядку, каждое сообщение — в одном ходе (OneAtATime, FifoOrder, NoDoubleTurn)",
     async run() {
       const app = makeApp({ delayMs: 300 });
       const { child, base } = await serve(app);
@@ -277,11 +309,15 @@ const holds = [
         await send(base, "m2", "queue");
         await send(base, "m3", "queue");
         await until("three turns", () => count(app, "turn.completed") >= 3);
-        const maxActive = Math.max(...lines(join(app, "active.log")));
+        const maxActive = Math.max(...lines<number>(join(app, "active.log")));
         const lastOf = calls(app).map((c) => c[c.length - 1]);
-        const once = ["m1", "m2", "m3"].every((m) => lastOf.filter((x) => x === m).length === 1);
-        return maxActive === 1 && JSON.stringify(lastOf) === JSON.stringify(["m1", "m2", "m3"]) && once
-          ? `модель вызывалась по одному (max ${maxActive}), последние сообщения вызовов ${JSON.stringify(lastOf)}`
+        const once = ["m1", "m2", "m3"].every(
+          (m) => lastOf.filter((x) => x === m).length === 1,
+        );
+        return maxActive === 1 &&
+          JSON.stringify(lastOf) === JSON.stringify(["m1", "m2", "m3"]) &&
+          once
+          ? `модель вызывалась по одному (max ${String(maxActive)}), последние сообщения вызовов ${JSON.stringify(lastOf)}`
           : null;
       } finally {
         child.kill("SIGKILL");
@@ -299,7 +335,11 @@ const holds = [
         await send(base, "m1", "steer");
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await send(base, "m2", "steer");
-        await until("turn 1 cancelled", () => count(app, "turn.cancelled") >= 1, 1500);
+        await until(
+          "turn 1 cancelled",
+          () => count(app, "turn.cancelled") >= 1,
+          1500,
+        );
         return "ход 1 отменён сообщением m2 с «Перебивать»";
       } catch {
         return null;
@@ -311,7 +351,8 @@ const holds = [
   },
   {
     id: "H3",
-    title: "сообщение отменённого хода остаётся в истории (NoLoss без перезапуска)",
+    title:
+      "сообщение отменённого хода остаётся в истории (NoLoss без перезапуска)",
     async run() {
       const app = makeApp({ delayMs: 3000 });
       const { child, base } = await serve(app);
@@ -319,11 +360,18 @@ const holds = [
         await send(base, "m1", "queue");
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await fetch(`${base}/test/cancel`, { method: "POST" });
-        await until("turn 1 cancelled", () => count(app, "turn.cancelled") >= 1);
+        await until(
+          "turn 1 cancelled",
+          () => count(app, "turn.cancelled") >= 1,
+        );
         await send(base, "m2", "queue");
-        await until("model sees m2", () => calls(app).some((c) => c.includes("m2")));
+        await until("model sees m2", () =>
+          calls(app).some((c) => c.includes("m2")),
+        );
         const c = calls(app).find((x) => x.includes("m2")) ?? [];
-        return c.includes("m1") ? `после /stop ход с m2 видит ${JSON.stringify(c)}` : null;
+        return c.includes("m1")
+          ? `после /stop ход с m2 видит ${JSON.stringify(c)}`
+          : null;
       } finally {
         child.kill("SIGKILL");
         rmSync(app, { recursive: true, force: true });
@@ -334,7 +382,9 @@ const holds = [
 
 async function main() {
   if (!existsSync(join(ROOT, "node_modules", "eve"))) {
-    console.error("session-inbox-repro: нет node_modules/eve — сначала npm ci в корне репозитория");
+    console.error(
+      "session-inbox-repro: нет node_modules/eve — сначала npm ci в корне репозитория",
+    );
     process.exit(2);
   }
   const pick = new Set(process.argv.slice(2));
@@ -353,7 +403,9 @@ async function main() {
         failed++;
       }
     } catch (error) {
-      console.log(`ERROR ${c.id}: ${error instanceof Error ? error.message : String(error)}`);
+      console.log(
+        `ERROR ${c.id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
       failed++;
     }
   }
@@ -366,7 +418,11 @@ if (process.argv[2] === "--serve") {
   process.env.ASSISTANT_DATA_DIR = join(appDir, "data");
   process.env.IVA_HEALTH_PROBE = "1";
   const { startIvaServer } = await import("eve/core/server");
-  const srv = await startIvaServer({ rootDir: appDir, host: "127.0.0.1", port: 0 });
+  const srv = await startIvaServer({
+    rootDir: appDir,
+    host: "127.0.0.1",
+    port: 0,
+  });
   writeFileSync(join(appDir, "port"), String(srv.port));
   setInterval(() => undefined, 1 << 30);
 } else {

@@ -38,7 +38,7 @@ function probe(script: string, mode: string, mutate?: (dir: string) => void) {
   try {
     const dir = join(root, "specs");
     cpSync(specs, dir, { recursive: true });
-    // limit-compaction-replay.mjs replays findings on the real iva-core from ../packages.
+    // limit-compaction-replay.ts replays findings on the real iva-core from ../packages.
     symlinkSync(
       fileURLToPath(new URL("../packages", import.meta.url)),
       join(root, "packages"),

@@ -51,14 +51,14 @@ mini или zenbook, не на ovh1.
 `node_modules`, где `eve` указывает на `packages/iva-core`):
 
 ```sh
-node --test docs/state-machines/findings/session-turn.repro.test.mjs
+node --test docs/state-machines/findings/session-turn.repro.test.ts
 ```
 
 Каждый тест проходит, пока находка в коде. Инварианты H2 и H3 на живом сервере держат тесты
 `scripts/iva-core-stream-boundary.test.ts` (P1, P2a, P2b, P3).
 
 Результат TLC читай скиллом `/statechart`: модель — `specs/SessionTurn.tla`, вид с
-подписями словами кода — `specs/session-turn-view.mjs`, конфиг со всеми инвариантами —
+подписями словами кода — `specs/session-turn-view.ts`, конфиг со всеми инвариантами —
 `specs/SessionTurn-statechart.cfg`. Он даёт кратчайший путь к каждому нарушенному правилу.
 Каждый путь находки перепроверь на коде тестом выше, по шагу на действие.
 
@@ -89,7 +89,7 @@ git diff --stat 75548b70 HEAD -- packages/iva-core/src/sessions.ts packages/iva-
 ## Настоящая ошибка или ошибка модели
 
 1. Прочитай путь `/statechart` и повтори его на коде: тест в
-   `docs/state-machines/findings/session-turn.repro.test.mjs` уже поднимает сервер с моделью,
+   `docs/state-machines/findings/session-turn.repro.test.ts` уже поднимает сервер с моделью,
    которая отвечает текстом, вызывает инструмент, падает или ждёт; добавь шаги пути.
 2. Путь не повторяется на коде — сначала подозревай модель. Сверь с допущениями ниже и с
    атомарностью: одно действие модели — код между двумя `await`. Исправь модель со ссылкой
@@ -106,7 +106,7 @@ git diff --stat 75548b70 HEAD -- packages/iva-core/src/sessions.ts packages/iva-
   ветка `Fix` модели: сделай её поведением кода (убери условие на `Fix` в этом месте),
   перенеси инвариант находки в `INVARIANTS` `SessionTurn.cfg`, удали конфиг находки и строку
   `check` в `session-turn-check.sh`, добавь мутант, возвращающий старое поведение, отметь
-  находку исправленной в `session-turn.md` и удали её тест в `session-turn.repro.test.mjs`.
+  находку исправленной в `session-turn.md` и удали её тест в `session-turn.repro.test.ts`.
 - Новое обещание eve или новый потребитель — новый инвариант, конфиг (зелёный или находка) и
   мутант.
 

@@ -1,9 +1,10 @@
+/* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
 // Воспроизведение находок specs/SessionTurn.tla на настоящем iva-core (T2337).
 // Каждый тест проходит, пока находка есть в коде: он проверяет поведение iva-core,
 // которое расходится с обещанием eve. Когда находку исправят, тест упадёт — это знак
 // перевести её в «исправлено» в session-turn.md и сдвинуть коммит сверки скилла.
 // Запуск из корня репозитория:
-//   node --test docs/state-machines/findings/session-turn.repro.test.mjs
+//   node --test docs/state-machines/findings/session-turn.repro.test.ts
 import "../../../scripts/lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
 import {
@@ -21,11 +22,15 @@ import test from "node:test";
 import { Client } from "eve/client";
 import { startIvaServer } from "eve/core/server";
 
-/**
- * Поднимает iva-core с тестовой моделью.
- * @param {{ mode: "stop" | "tools" | "fail" | "slow", maxSteps?: number, throwingInstruction?: boolean }} opts
- */
-async function startFixture(opts) {
+type FixtureOptions = {
+  mode: "stop" | "tools" | "fail" | "slow";
+  maxSteps?: number;
+  throwingInstruction?: boolean;
+};
+type Ev = { type: string; data?: Record<string, unknown> };
+
+// Поднимает iva-core с тестовой моделью.
+async function startFixture(opts: FixtureOptions) {
   const appDir = mkdtempSync(join(tmpdir(), "iva-session-turn-repro-"));
   for (const dir of ["channels", "tools", "instructions"]) {
     mkdirSync(join(appDir, "agent", dir), { recursive: true });
@@ -158,23 +163,28 @@ export default eveChannel({
   };
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function drain(stream) {
-  const out = [];
+async function drain(stream: AsyncIterable<Ev>): Promise<Ev[]> {
+  const out: Ev[] = [];
   for await (const ev of stream) out.push(ev);
   return out;
 }
 
-async function snapshot(fx, sessionId) {
+type Fixture = Awaited<ReturnType<typeof startFixture>>;
+
+async function snapshot(
+  fx: Fixture,
+  sessionId: string,
+): Promise<{ events: Ev[]; status: string }> {
   const res = await fetch(`${fx.base}/eve/v1/session/${sessionId}/snapshot`, {
     headers: { authorization: `Bearer ${fx.bearer}` },
   });
-  return await res.json();
+  return (await res.json()) as { events: Ev[]; status: string };
 }
 
-const types = (evs) => evs.map((e) => e.type);
-const data = (e) => e?.data ?? {};
+const types = (evs: readonly Ev[]) => evs.map((e) => e.type);
+const data = (e: Ev | undefined): Record<string, unknown> => e?.data ?? {};
 
 test("F1 F2 F3: model failure gives turn.failed + session.failed without step.failed, and the session runs the next turn", async () => {
   const fx = await startFixture({ mode: "fail" });
@@ -268,7 +278,7 @@ test("F10: cancel of a live turn answers cancelling, not accepted", async () => 
         body: "{}",
       },
     );
-    const body = await res.json();
+    const body = (await res.json()) as { status: string };
     // helper-tick.ts:131-133 и telegram-cancel-client.ts:48-54 принимают только accepted | no_active_turn.
     assert.equal(body.status, "cancelling");
     await drain(created.response);
@@ -287,7 +297,7 @@ test("F11: a synchronous throw on turn.started leaves the turn without an end, s
     assert.deepEqual(types(snap.events), ["turn.started"]);
     assert.equal(snap.status, "running");
     // Поток ждёт границу, которой не будет: status running (server.ts:1070-1077, :1094-1106).
-    const seen = [];
+    const seen: Ev[] = [];
     const reading = (async () => {
       for await (const ev of created.response) seen.push(ev);
       return "closed";
@@ -319,12 +329,14 @@ test("F11: a synchronous throw on turn.started leaves the turn without an end, s
 test("F12: reset in the middle of a channel turn leaves a session file with status reset", async () => {
   const fx = await startFixture({ mode: "slow" });
   try {
-    const post = (path, body) =>
+    const post = (path: string, body: object) =>
       fetch(`${fx.base}${path}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
-      }).then((r) => r.json());
+      }).then(
+        (r) => r.json() as Promise<{ sessionId: string; status: string }>,
+      );
     const { sessionId } = await post("/repro/send", { message: "slow" });
     await sleep(100);
     // sessions.ts:243-259 удаляет файл сразу; отменённый ход кончается turn.cancelled +
@@ -333,7 +345,9 @@ test("F12: reset in the middle of a channel turn leaves a session file with stat
     const file = join(fx.dataDir, "sessions", `${sessionId}.json`);
     await sleep(300);
     assert.ok(existsSync(file), "ghost file expected");
-    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const stored = JSON.parse(readFileSync(file, "utf8")) as {
+      status: string;
+    };
     assert.equal(stored.status, "reset");
   } finally {
     await fx.close();

@@ -7,9 +7,9 @@ R280-B LIMIT-COMPACTION (T2340). Код iva-core — `75548b70` (origin/beta), e
 
 Каждая находка — нарушенное правило, контрпример словами кода (путь TLC прочитан скиллом
 `/statechart`), повтор на настоящем коде iva-core и оценка вреда для Ивы от 1 до 10.
-Повтор: `node specs/limit-compaction-replay.mjs` гоняет настоящие `runToolLoop`
+Повтор: `node specs/limit-compaction-replay.ts` гоняет настоящие `runToolLoop`
 (`packages/iva-core/src/tool-loop.ts`) и `compactMessages` (`compaction.ts`); подменён
-только пакет `ai` (заглушка `specs/limit-compaction-ai-stub.mjs`: модель и пересказчик
+только пакет `ai` (заглушка `specs/limit-compaction-ai-stub.ts`: модель и пересказчик
 отвечают по сценарию).
 
 | # | Правило | Оценка | Модель или повтор | Коротко |
@@ -40,7 +40,7 @@ R280-B LIMIT-COMPACTION (T2340). Код iva-core — `75548b70` (origin/beta), e
 293 сообщения; стенограмма набирает 180 000 знаков на 178-м и обрывается; сообщения
 `MSG-0179`…`MSG-0293` пересказчик не видит, а хвост начинается с `MSG-0294`.
 
-**Повтор.** `node specs/limit-compaction-replay.mjs`, строка
+**Повтор.** `node specs/limit-compaction-replay.ts`, строка
 `FINDING EveryOlderMessageSummarized: older region 293 messages; summarizer never saw 115 of them (MSG-0179..MSG-0293); kept tail starts at MSG-0294`.
 
 **Следствие для Ивы.** Порог свёртки у Ивы до 300 000 токенов (`server.ts:438`), то есть
@@ -82,7 +82,7 @@ R280-B LIMIT-COMPACTION (T2340). Код iva-core — `75548b70` (origin/beta), e
    хода 1 (`tool-loop.ts:42-55`). Если `k >= messages.length`, старый пересказ остаётся и ждёт,
    пока история снова отрастёт; всё это время фоновая свёртка выключена.
 
-**Повтор.** `node specs/limit-compaction-replay.mjs`, строка
+**Повтор.** `node specs/limit-compaction-replay.ts`, строка
 `FINDING CoreKeepsNewestCheckpoint: bg started=true; after T2 pendingSummary=S1-BACKGROUND-SUMMARY while epoch=1 stale=true; T3 left it pending=true; after T4 history has S1=true, S2=false, T2 message=false, messages=4` —
 ход 3 оставил старый пересказ висеть, ход 4 применил его: пересказа хода 2 и самого
 сообщения хода 2 в истории больше нет.

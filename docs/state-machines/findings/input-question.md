@@ -6,10 +6,10 @@ R280-B, задача T2339, сценарий P1. Подсистема: моде�
 
 - Модель: `specs/InputQuestion.tla`, конфигурации `specs/InputQuestion*.cfg`, проверка одной
   командой `sh specs/input-question-check.sh`.
-- Проигрыш на коде: `node specs/input-question-replay.mjs` (нужны `node_modules` в корне checkout).
+- Проигрыш на коде: `node specs/input-question-replay.ts` (нужны `node_modules` в корне checkout).
 - Скилл для следующего агента: `specs/skills/iva-verify-input-question/SKILL.md`.
 - Картинки собраны скиллом `/statechart` из обёртки `docs/state-machines/input-question/InputQuestionChart.tla`
-  с видом `docs/state-machines/input-question/view.mjs` и конфигурациями `chart-*.cfg` рядом.
+  с видом `docs/state-machines/input-question/view.ts` и конфигурациями `chart-*.cfg` рядом.
 - Коммиты: eve — `951deb0c` (`eve/packages/eve/src/…`); iva-core и Ива — `75548b70` (база задачи;
   `packages/iva-core/src` там тот же, что на `c3835f97` из описи `ENGINE.md`).
 
@@ -161,7 +161,7 @@ stateDiagram-v2
 ## Находки
 
 Каждая находка — конфигурация модели, на которой TLC даёт контрпример (строка `FINDING` в
-`sh specs/input-question-check.sh`), и строка `REPRODUCED` в `node specs/input-question-replay.mjs`
+`sh specs/input-question-check.sh`), и строка `REPRODUCED` в `node specs/input-question-replay.ts`
 на настоящем коде. Путь контрпримера прочитан скиллом `/statechart`; ниже он пересказан словами
 кода, шаг модели → строка кода.
 
@@ -194,7 +194,7 @@ stateDiagram-v2
 пуст), так что модель о нём не просит.
 
 **Воспроизвести.** `sh specs/input-question-check.sh` → `FINDING F1 InputQuestion: NoGuessWhenAsking violated`;
-`node specs/input-question-replay.mjs` → `REPRODUCED F1`.
+`node specs/input-question-replay.ts` → `REPRODUCED F1`.
 
 ### F2. `respond()` подтверждает и выбрасывает ответ — оценка 4/10 сейчас, 8/10 при возврате HITL
 
@@ -231,7 +231,7 @@ Bridge (Ива сама webhook не ставит: `setWebhook` в коде не
 `respond()` — каждый ответ владельца теряется молча: 8.
 
 **Воспроизвести.** `sh specs/input-question-check.sh` → `FINDING F2 InputQuestion-respond: AnswerNotLost violated`;
-`node specs/input-question-replay.mjs` → `REPRODUCED F2`.
+`node specs/input-question-replay.ts` → `REPRODUCED F2`.
 
 ### F3. Кнопка `eve:<n>` не сопоставляется с вопросом — оценка 3/10 сейчас, 8/10 при возврате HITL
 
@@ -255,7 +255,7 @@ iva-core; путь тот же, что у F2): на шаге `Reply`/`DeliverTap
 сопоставления по сессии каждое нажатие уходит с чужим `requestId`. Оценка 3 сейчас, 8 при возврате.
 
 **Воспроизвести.** `sh specs/input-question-check.sh` → `FINDING F3 InputQuestion-state: AnswerNotLost violated`;
-`node specs/input-question-replay.mjs` → `REPRODUCED F3`.
+`node specs/input-question-replay.ts` → `REPRODUCED F3`.
 
 ### F4. Нажатие в чате без сессии заводит пустую сессию — оценка 2/10
 
@@ -264,7 +264,7 @@ iva-core; путь тот же, что у F2): на шаге `Reply`/`DeliverTap
 сессии бросал «Cannot deliver inputResponses — the target session was not found»
 (`eve/packages/eve/src/channel/channel-address.ts:124-127`) и сессию не заводил. Следствие: старая кнопка `eve:` в чате, где сессия сброшена, оставляет
 файл пустой сессии; следующее сообщение владельца пойдёт в неё. Вреда данным нет, оценка 2.
-**Воспроизвести.** `node specs/input-question-replay.mjs` → `REPRODUCED F4`.
+**Воспроизвести.** `node specs/input-question-replay.ts` → `REPRODUCED F4`.
 
 ## Обещания eve из описи `ENGINE.md` по этой подсистеме
 

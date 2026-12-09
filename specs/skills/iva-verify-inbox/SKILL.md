@@ -32,7 +32,7 @@ bash specs/session-inbox-check.sh
 Повтор на настоящем коде (около 10 с, нужен `npm ci` в корне):
 
 ```sh
-node specs/repro/session-inbox-repro.mjs        # или F1 … F4, H1 … H3 по одному
+node specs/repro/session-inbox-repro.ts        # или F1 … F4, H1 … H3 по одному
 ```
 
 Ожидание: `REPRODUCED F1`–`F4` (находки на месте) и `HOLDS H1`–`H3` (держащиеся обещания на
@@ -112,7 +112,7 @@ Bridge), `QueueDrain.tla` (очередь Bridge, склейка пачкой, l
   `docs/state-machines/findings/inbox.md`, модель не ослабляй. Если какого-то шага в коде нет —
   ошибка моделирования: правь модель.
 - **`FAIL [finding] …`, ожидание `<Inv>`, получено `none`** — находка больше не воспроизводится.
-  Проверь повтором `node specs/repro/session-inbox-repro.mjs F<n>`. Если `NOT REPRODUCED` — код
+  Проверь повтором `node specs/repro/session-inbox-repro.ts F<n>`. Если `NOT REPRODUCED` — код
   исправил расхождение: поменяй переключатель кода в модели под новое поведение, перенеси
   инвариант в `SessionInbox.cfg`, а находку в `findings/inbox.md` пометь исправленной с коммитом.
 - **`FAIL [witness] …`** — свидетель перестал ломать свой инвариант: модель потеряла способность
@@ -129,7 +129,7 @@ Bridge), `QueueDrain.tla` (очередь Bridge, склейка пачкой, l
    `Coalesce`, `Durable`). Новое поведение — новый переключатель со значением кода в
    `SessionInbox.cfg` и свидетель, который его снимает.
 2. Обнови строки в шапке модели и в таблице охвата.
-3. `bash specs/session-inbox-check.sh` и `node specs/repro/session-inbox-repro.mjs` должны дать
+3. `bash specs/session-inbox-check.sh` и `node specs/repro/session-inbox-repro.ts` должны дать
    ожидаемое; ожидания поменяй только вместе с причиной в `findings/inbox.md`.
 4. Только после того, как прочитал изменённый код и убедился, что модель его описывает,
    передвинь коммит сверки в этом файле и в шапке модели на новый коммит.

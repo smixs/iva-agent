@@ -58,7 +58,7 @@ iva-core зовёт `run()` на каждом срабатывании и бро
 8. `openJobFailures` берёт последний по `finishedAt` факт (`job-facts.ts:323-341`) — успех B.
    Провал A закрыт, работы не было.
 
-**Словами владельца** (`/statechart`, вид `schedules/chart/job-view.mjs`):
+**Словами владельца** (`/statechart`, вид `schedules/chart/job-view.ts`):
 
 0. Открытого провала нет / Прогонов нет, ждёт cron
 1. наступает :00 или :30, хозяин зовёт прогон → Один прогон стартует
@@ -87,8 +87,8 @@ iva-core зовёт `run()` на каждом срабатывании и бро
 
 ```sh
 # нужен node >= 23 и node_modules Ивы (zod) в корне рабочей копии
-node docs/state-machines/findings/schedules/repro-falseclose.mjs        # iva-core
-node docs/state-machines/findings/schedules/repro-falseclose.mjs --eve  # как в eve
+node docs/state-machines/findings/schedules/repro-falseclose.ts        # iva-core
+node docs/state-machines/findings/schedules/repro-falseclose.ts --eve  # как в eve
 ```
 
 Ожидаемо на `75548b70`: без флага — `факт: ok=false error=killed by SIGTERM`, затем
@@ -130,7 +130,7 @@ node docs/state-machines/findings/schedules/repro-falseclose.mjs --eve  # как
    строку только перед отправкой (`fire.ts:718-737`). Если повтор успел первым, в чат уходят
    два текста.
 
-**Словами владельца** (`/statechart`, вид `schedules/chart/tick-view.mjs`; модель iva-core
+**Словами владельца** (`/statechart`, вид `schedules/chart/tick-view.ts`; модель iva-core
 больше 500 состояний, карта — только пути к нарушениям):
 
 ```mermaid
@@ -213,11 +213,11 @@ stateDiagram-v2
 
 **Воспроизведение** (настоящие `runReminderTick` и `reminder-store.ts`; ход `fire.ts` не
 исполняется — его запуск записывается; пауза тика A сразу после взятия строки — обёртка
-`pause-store.mjs` над `sweepFired`):
+`pause-store.ts` над `sweepFired`):
 
 ```sh
-node docs/state-machines/findings/schedules/repro-closelive.mjs        # iva-core
-node docs/state-machines/findings/schedules/repro-closelive.mjs --eve  # как в eve
+node docs/state-machines/findings/schedules/repro-closelive.ts        # iva-core
+node docs/state-machines/findings/schedules/repro-closelive.ts --eve  # как в eve
 ```
 
 Ожидаемо на `75548b70`: без флага — `запуски fire.ts: ["reminder-mama-retry","reminder-mama"]`
@@ -229,7 +229,7 @@ node docs/state-machines/findings/schedules/repro-closelive.mjs --eve  # как 
 
 ## Карта eve: тик proactive (все правила держатся)
 
-`/statechart`, `ScheduleHost` с `Host = "eve"`, `Lane = "job"` (вид `schedules/chart/job-view.mjs`,
+`/statechart`, `ScheduleHost` с `Host = "eve"`, `Lane = "job"` (вид `schedules/chart/job-view.ts`,
 конфиг `schedules/chart/job-eve.cfg`):
 
 ```mermaid

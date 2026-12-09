@@ -1,7 +1,7 @@
 #!/bin/sh
 # Лимит сессии, свёртка и ротация в iva-core (скилл specs/skills/iva-verify-limit-compaction).
 # Одна команда: AcpCompactionRotation.tla и TurnLimitCompaction.tla под TLC с ожиданием
-# по каждому конфигу и повтор находок на настоящем коде iva-core (limit-compaction-replay.mjs).
+# по каждому конфигу и повтор находок на настоящем коде iva-core (limit-compaction-replay.ts).
 # OK — итог совпал с ожиданием (зелёное или ожидаемое красное). FAIL — не совпал.
 # FIXED — находка больше не воспроизводится: перенесите инвариант в рабочий конфиг и обновите скилл.
 set -u
@@ -71,7 +71,7 @@ if ! command -v node >/dev/null 2>&1; then
   echo "FAIL replay: node not found (нужен Node 23.6+)"; failed=1
 else
   out="$META/replay.out"
-  if node limit-compaction-replay.mjs >"$out" 2>&1; then
+  if node limit-compaction-replay.ts >"$out" 2>&1; then
     for want in "FINDING CoreKeepsNewestCheckpoint" "FINDING LimitTurnEndsWithText" \
                 "FINDING PriorCheckpointWhole" "FINDING EveryOlderMessageSummarized" \
                 "HOLDS ShortConversationControl"; do
