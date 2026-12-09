@@ -911,5 +911,5 @@ what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every i
 specs/limit-compaction-check.sh
 ```
 
-`specs/acp-compaction-rotation-check.sh` runs the same command. `IdleCompaction.cfg` is an orphan: its model
+It replaces the former `specs/acp-compaction-rotation-check.sh`. `IdleCompaction.cfg` is an orphan: its model
 was removed with `agent/lib/idle-compaction.ts` in `e88681ff` (ADR 0028).
