@@ -90,6 +90,10 @@ git diff --stat 75548b70 HEAD -- packages/iva-core/src/server.ts packages/iva-co
 Пусто — модель описывает код, проверка ничего нового не скажет. Есть изменения — открой
 `git diff 75548b70 HEAD -- <файл>` и посмотри, задеты ли функции из таблицы.
 
+Уже просмотрено после коммита сверки: `cd23e7e0` (T2368) добавил в `server.ts`
+`normalizeSkillDefinition` и нормализацию динамических скиллов в прологе хода — поведение
+ящика не задето, но строки `server.ts` после 139 сдвинулись на +22, после 516 — ещё на +1.
+
 Соседние модели (не дублировать, ссылаться): до `send()` — `MultiBotPoll.tla` (inbox и курсоры
 Bridge), `QueueDrain.tla` (очередь Bridge, склейка пачкой, ledger `update_id`, повтор доставки);
 перезапуск — `DeferredRestart.tla` (только при свободном чате), `RestartRecovery.tla`
