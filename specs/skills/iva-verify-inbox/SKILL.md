@@ -1,6 +1,6 @@
 ---
 name: iva-verify-inbox
-description: Проверка TLA+ входящего ящика сессии iva-core — что происходит с сообщением владельца, пришедшим во время хода (очередь sessionQueues, steer/queue, /stop, /new, /compact, перезапуск процесса): порядок, потеря, повтор, склейка. Используй, когда правка задевает packages/iva-core/src/server.ts (runSessionTurn, enqueueSessionOp, enqueueSessionTurn, compactSessionNow, makeSessionApi, makeRouteArgs), packages/iva-core/src/sessions.ts (beginTurn, endTurn, cancelTurn, reset, get), точки отмены в tool-loop.ts, turnPolicy в agent/lib/telegram-acceptance*.ts или прямую доставку Bridge в scripts/poller/routing.ts.
+description: "Проверка TLA+ входящего ящика сессии iva-core — что происходит с сообщением владельца, пришедшим во время хода (очередь sessionQueues, steer/queue, /stop, /new, /compact, перезапуск процесса): порядок, потеря, повтор, склейка. Используй, когда правка задевает packages/iva-core/src/server.ts (runSessionTurn, enqueueSessionOp, enqueueSessionTurn, compactSessionNow, makeSessionApi, makeRouteArgs), packages/iva-core/src/sessions.ts (beginTurn, endTurn, cancelTurn, reset, get), точки отмены в tool-loop.ts, turnPolicy в agent/lib/telegram-acceptance*.ts или прямую доставку Bridge в scripts/poller/routing.ts."
 ---
 
 # Проверка ящика сессии iva-core (SessionInbox)
