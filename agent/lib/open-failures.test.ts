@@ -167,12 +167,19 @@ function day(): number {
   return 24 * HOUR;
 }
 
-test("доставленное напоминание с записью ошибки не считается провалом", () => {
-  // Проверка T20 (раунд 3): ход пробуждения мог упасть уже ПОСЛЕ доставки текста, и строка
-  // несёт причину при delivered=true. Спека считает провалом именно недоставку.
+test("доставленный запасной текст не прячет провал хода от Ивы", () => {
+  // Провал хода открыт и при delivered=true: Ива видит его в 40-open-failures следующим ходом.
+  assert.equal(
+    openReminderFailures(
+      [reminder({ delivered: true, error: "agent turn failed: turn stuck" })],
+      NOW,
+    ).length,
+    1,
+  );
+  // Ошибка без провала хода по-прежнему не открывает строку при доставленном тексте.
   assert.deepEqual(
     openReminderFailures(
-      [reminder({ delivered: true, error: "agent wake failed: turn stuck" })],
+      [reminder({ delivered: true, error: "delivery fact not recorded" })],
       NOW,
     ),
     [],

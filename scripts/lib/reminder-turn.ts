@@ -1,5 +1,4 @@
 import type { MessageStreamEvent } from "eve/client";
-import type { ModelFailure } from "#lib/model-response.ts";
 // One Reminder turn against the eve client: create a session, read its event stream up to a
 // turn boundary, and always reset the session. While the turn runs its owner may hand it a
 // chat to watch (TurnWatch), so the /stop path that cancels a channel turn cancels this one
@@ -99,27 +98,20 @@ export type CreateClient = (
 ) => Promise<ReminderClient>;
 
 export type ReminderTurn = {
-  readonly failureInfo?: ModelFailure;
   readonly status: "completed" | "failed" | "waiting";
   /** Ход погашен снаружи (/stop): текста от него не ждут. */
   readonly cancelled?: boolean;
-  /**
-   * Ход упёрся в лимит токенов сессии eve и встал на вопрос «Approve/Stop», который в фоне
-   * некому показать: status "failed", message — причина, а не промежуточный текст хода.
-   */
-  readonly sessionLimit?: boolean;
+  /** Финальный текст хода; промежуточный текст шага сюда не попадает. */
   readonly message?: string;
+  /** Причина провала хода или его чтения. Она не выбрасывает уже написанный финальный текст. */
+  readonly failure?: string;
   readonly feedback: (message: string) => Promise<unknown>;
 };
 
 export class ReminderTurnError extends Error {}
 
-/** Причина провала хода, который встал на запрос лимита сессии eve. */
-const SESSION_LIMIT_FAILURE = "the turn hit the eve session token limit";
-
-// Сколько ждать ответа eve на остановку хода, вставшего на лимит: ответ не пришёл — ход
-// всё равно провален, а сессию снимает reset.
-const SESSION_LIMIT_CANCEL_MS = 30_000;
+// Сколько ждать ответа eve на остановку или сброс хода после срока или тишины.
+const CANCEL_ANSWER_MS = 30_000;
 
 /**
  * Присмотр чата за ходом: пока запись есть, `/stop` из этого чата гасит его сессию тем же
@@ -218,13 +210,12 @@ export function reminderPrompt(
 }
 
 type TurnState = {
-  readonly failureInfo?: ModelFailure;
   readonly status: "completed" | "failed" | "waiting" | undefined;
   readonly message: string | undefined;
   readonly failure: string | undefined;
   readonly cancelled: boolean;
-  /** Ход встал на запрос лимита сессии eve (input.requested kind "session-limit"). */
-  readonly sessionLimit: boolean;
+  /** Сервер уже сказал turn.completed: последний message.completed — финальный ответ. */
+  readonly turnDone: boolean;
 };
 
 const EMPTY_TURN: TurnState = {
@@ -232,7 +223,7 @@ const EMPTY_TURN: TurnState = {
   message: undefined,
   failure: undefined,
   cancelled: false,
-  sessionLimit: false,
+  turnDone: false,
 };
 
 // eve carries the text under `data.message` in message.completed, session.failed and
@@ -244,42 +235,18 @@ function eventText(event: TurnStreamEvent): string | undefined {
   return typeof text === "string" ? text : undefined;
 }
 
-// eve паркует ход на лимите сессии запросом ввода kind "session-limit"
-// (eve/dist/src/harness/session-limit-continuation.js); остальные запросы не про лимит.
-function asksSessionLimit(event: TurnStreamEvent): boolean {
-  const data = event.data;
-  if (typeof data !== "object" || data === null) return false;
-  const requests = (data as { readonly requests?: unknown }).requests;
-  return (
-    Array.isArray(requests) &&
-    requests.some(
-      (request: unknown) =>
-        typeof request === "object" &&
-        request !== null &&
-        (request as { readonly kind?: unknown }).kind === "session-limit",
-    )
-  );
-}
-
-// Метки хода: отмена снаружи, причина провала шага и вопрос лимита сессии. Отмена и лимит
-// липкие: поздние и повторные события их не снимают.
+// Метки хода: отмена снаружи липкая, причина провала — из turn.failed.
 function applyTurnMark(state: TurnState, event: TurnStreamEvent): TurnState {
   switch (event.type) {
-    case "input.requested":
-      return asksSessionLimit(event) ? { ...state, sessionLimit: true } : state;
     // Гасят ход снаружи (/stop): eve всегда доводит такой ход до session.waiting, но
     // для вызывающего это не «ход поработал и припарковался», а отмена.
     case "turn.cancelled":
       return { ...state, cancelled: true };
-    case "step.failed":
-      return { ...state, failureInfo: event.data as ModelFailure };
+    case "turn.completed":
+      return { ...state, turnDone: true };
     case "turn.failed": {
       const failure = eventText(event) ?? state.failure ?? "";
-      return {
-        ...state,
-        failure,
-        failureInfo: { ...state.failureInfo, ...(event.data as ModelFailure) },
-      };
+      return { ...state, failure };
     }
     default:
       return state;
@@ -293,12 +260,8 @@ function applyTurnEvent(state: TurnState, event: TurnStreamEvent): TurnState {
       return message === undefined ? state : { ...state, message };
     }
     case "session.failed": {
-      const message = eventText(event);
-      return {
-        ...state,
-        status: "failed",
-        ...(message === undefined ? {} : { message }),
-      };
+      const failure = eventText(event) ?? state.failure ?? "";
+      return { ...state, status: "failed", failure };
     }
     case "session.completed":
       return { ...state, status: "completed" };
@@ -404,6 +367,13 @@ async function readTurnStream(
       // Отменённый ход остаётся отменённым при любом окончании стрима: на броске признак
       // отмены терять нельзя, иначе владельцу уйдёт текст, который он остановил.
       if (state.cancelled) return state;
+      if (
+        state.failure !== undefined ||
+        (state.turnDone && state.message !== undefined)
+      ) {
+        const cause = error instanceof Error ? error.message : String(error);
+        return { ...state, status: "failed", failure: state.failure ?? cause };
+      }
       throw error;
     } finally {
       idle.stop();
@@ -412,12 +382,6 @@ async function readTurnStream(
     trackTool(step.value, pending);
     state = applyTurnEvent(state, step.value);
     if (onEvent) onEvent();
-    // Вопрос лимита в фоне некому показать: дальше читать нечего, ход останавливает
-    // вызывающий, а стрим отпускается без ожидания.
-    if (state.sessionLimit) {
-      stream.return?.().catch(() => {});
-      return state;
-    }
   }
 }
 
@@ -462,18 +426,25 @@ async function readWatchedTurn(
 function turnBoundary(state: TurnState): {
   readonly status: ReminderTurn["status"];
   readonly cancelled: boolean;
+  readonly failure?: string;
 } {
   if (state.status !== undefined)
     return { status: state.status, cancelled: state.cancelled };
   if (state.cancelled) return { status: "waiting", cancelled: true };
+  if (state.failure !== undefined || (state.turnDone && state.message !== undefined))
+    return {
+      status: "failed",
+      cancelled: false,
+      failure: "stream ended without a session boundary",
+    };
   throw new ReminderTurnError("stream ended without a session boundary");
 }
 
-/** Ответ eve на остановку или сброс — не дольше SESSION_LIMIT_CANCEL_MS, иначе отказ. */
+/** Ответ eve на остановку или сброс — не дольше CANCEL_ANSWER_MS, иначе отказ. */
 async function answeredInTime(work: Promise<unknown>, what: string) {
   const deadline = stallAfter(
-    SESSION_LIMIT_CANCEL_MS,
-    `${what} timed out after ${SESSION_LIMIT_CANCEL_MS}ms`,
+    CANCEL_ANSWER_MS,
+    `${what} timed out after ${CANCEL_ANSWER_MS}ms`,
   );
   try {
     await Promise.race([work, deadline.stalled]);
@@ -482,11 +453,11 @@ async function answeredInTime(work: Promise<unknown>, what: string) {
   }
 }
 
-/** Ограниченная отмена с задачами по пределу сессии, сроку или тишине; отказ идёт в журнал. */
+/** Ограниченная отмена с задачами по сроку или тишине; отказ идёт в журнал. */
 async function stopParkedTurn(
   session: { cancel(options: { readonly tasks: boolean }): Promise<unknown> },
   log: (...args: unknown[]) => void,
-  why: "session-limit" | "deadline" | "inactivity",
+  why: "deadline" | "inactivity",
 ): Promise<void> {
   try {
     await answeredInTime(session.cancel({ tasks: true }), "cancel");
@@ -495,25 +466,14 @@ async function stopParkedTurn(
   }
 }
 
-/** Ход, вставший на лимит сессии, — провал с причиной; промежуточный текст не отдаётся. */
-function limitedTurn(feedback: ReminderTurn["feedback"]): ReminderTurn {
-  return {
-    status: "failed",
-    cancelled: false,
-    sessionLimit: true,
-    message: SESSION_LIMIT_FAILURE,
-    feedback,
-  };
-}
-
 /** Причина провала хода, не уложившегося в срок прогона. */
 const DEADLINE_FAILURE = "the turn ran past its deadline";
 
-/** Ход, кончившийся по сроку, — провал с причиной; текст хода не отдаётся. */
+/** Ход, кончившийся по сроку, — провал с причиной. */
 const deadlineTurn = (feedback: ReminderTurn["feedback"]): ReminderTurn => ({
   status: "failed",
   cancelled: false,
-  message: DEADLINE_FAILURE,
+  failure: DEADLINE_FAILURE,
   feedback,
 });
 
@@ -543,7 +503,7 @@ type Session = Created["session"];
 
 /**
  * Сброс сессии. Срок, снятый до или во время сброса, ограничивает его ожидание
- * SESSION_LIMIT_CANCEL_MS с этой минуты; без сигнала сброс ждётся, как раньше.
+ * CANCEL_ANSWER_MS с этой минуты; без сигнала сброс ждётся, как раньше.
  */
 async function resetSession(
   session: Session,
@@ -617,7 +577,7 @@ function readBefore(
   return Promise.race([reading, aborted]);
 }
 
-/** Исход хода: срок, запрос eve «session-limit» или граница потока. */
+/** Исход хода: срок, причина хода или граница потока; финальный текст не выбрасывается. */
 async function settleTurn(
   state: TurnState | typeof ABORTED,
   session: Session,
@@ -628,23 +588,34 @@ async function settleTurn(
     await stopParkedTurn(session, log, "deadline");
     return deadlineTurn(feedback);
   }
-  if (state.sessionLimit && !state.cancelled) {
-    await stopParkedTurn(session, log, "session-limit");
-    return limitedTurn(feedback);
-  }
-  if (state.failure !== undefined && !state.cancelled)
+  const boundary = turnBoundary(state);
+  // Текст ответа финален, если ход уже кончился (turn.completed) или дошёл до границы
+  // сессии без провала. Текст шага перед turn.failed остаётся промежуточным и не отдаётся.
+  const answer =
+    state.message !== undefined &&
+    (state.failure === undefined ? state.turnDone || state.status !== undefined : state.turnDone)
+      ? state.message
+      : undefined;
+  const failure = state.failure ?? boundary.failure;
+  if (state.cancelled)
+    return {
+      status: boundary.status,
+      cancelled: true,
+      ...(answer === undefined ? {} : { message: answer }),
+      feedback,
+    };
+  if (failure !== undefined)
     return {
       status: "failed",
       cancelled: false,
-      message: state.failure || "ход упал",
-      failureInfo: state.failureInfo,
+      failure: failure || "ход упал",
+      ...(answer === undefined ? {} : { message: answer }),
       feedback,
     };
-  const { status, cancelled } = turnBoundary(state);
   return {
-    status,
-    cancelled,
-    ...(state.message === undefined ? {} : { message: state.message }),
+    status: boundary.status,
+    cancelled: boundary.cancelled,
+    ...(answer === undefined ? {} : { message: answer }),
     feedback,
   };
 }

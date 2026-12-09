@@ -1,11 +1,13 @@
 # Мелкие расхождения движка: оценка 1–5
 
-Записанные решения свода `docs/state-machines/FINDINGS.md` (R280-D, T2344): каждое
-расхождение iva-core с обещанием eve с оценкой 1–5. Отдельных задач починки по ним не ставим;
-крупные (6–10) — в `FINDINGS.md`. Здесь ничего не чинилось.
+Записанные решения свода `docs/state-machines/FINDINGS.md` (R280-D, T2344; дополнено сверкой со
+списком Neon в R285-C, T2378): каждое расхождение iva-core с обещанием eve с оценкой 1–5.
+Отдельных задач починки по ним не ставим; крупные (6–10) — в `FINDINGS.md`. Здесь ничего не
+чинилось.
 
 Коммиты, шкала оценки и как повторять — `FINDINGS.md`, раздел «Коммиты и как повторять».
-Коротко: ссылки iva-core и Ивы — на базу `1769793c`, eve — `951deb0c`
+Коротко: ссылки записей T2344 (`I-01`…`I-66`) — на базу `1769793c`, ссылки дополнения T2378
+(`I-71`…`I-91`, база задачи) — на `9c3671b5` (origin/beta), eve — `951deb0c`
 (`eve/packages/eve/src/…`); повторам на коде нужен `node_modules` (`npm ci`), TLC — на mini или
 zenbook. Где находка взята из `findings/*.md`, повтор — её проверка оттуда; где только из
 `ENGINE.md` и без модели — команда чтения кода, которая показывает расхождение на базе.
@@ -27,7 +29,9 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   `scripts/proactive/tick.ts:917-922`, `scripts/reminders/fire.ts:446`.
 - **Повтор.** `ONLY=SessionTurn-find-F1-step-failed sh specs/session-turn-check.sh`;
   `node --test docs/state-machines/findings/session-turn.repro.test.ts` (тест «F1 F3»).
-- **Источник.** session-turn F1; ENGINE вход 1 «`step.failed` и восстановимый провал» (вместе с D7).
+- **Источник.** session-turn F1; ENGINE вход 1 «`step.failed` и восстановимый провал» (вместе с D7); **подтверждено Neon** (SM-02).
+- **Закрыто в T2391** как мёртвая цепочка: отправителя `step.failed` в iva-core нет, поэтому
+  `failureInfo`, `stepLimitNotice` и `isEmptyModelResponse` сняты; причина идёт из `turn.failed`.
 
 ### I-02. Сессия живёт после `session.failed` — 5
 
@@ -38,7 +42,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   (`server.ts:687-702`), стартует после провала хода 1 и шлёт `turn.started` той же сессии.
   eve: `session.failed` терминален (`harness/emission.ts:162-170`).
 - **Повтор.** `ONLY=SessionTurn-find-F3-failed-final sh specs/session-turn-check.sh`; тест «F1 F3».
-- **Источник.** session-turn F3; ENGINE вход 1 «`step.failed` и восстановимый провал».
+- **Источник.** session-turn F3; ENGINE вход 1 «`step.failed` и восстановимый провал»; **подтверждено Neon** (SM-02).
 
 ### I-03. Предел не назван: нет `reason: "step-limit"` — 5
 
@@ -48,7 +52,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   (`packages/iva-core/src/server.ts:619-630`); исход `ceiling` ставится только по
   `reason === "step-limit"` (`agent/lib/helper-snapshot.ts:83-86`). eve — `harness/emission.ts:214-226`.
 - **Повтор.** `ONLY=SessionTurn-find-F5-limit-named sh specs/session-turn-check.sh`; тест «F4 F5».
-- **Источник.** session-turn F5; ENGINE вход 1 «`turn.completed.reason = "step-limit"`». Чинить
+- **Источник.** session-turn F5; ENGINE вход 1 «`turn.completed.reason = "step-limit"`»; **подтверждено Neon** (SM-09, включая остаток `STEP_LIMIT_REACHED`). Чинить
   вместе с D5.
 - **Закрыто в T2385** (`50227d34`) вместе с D5: `turn.completed` хода на пределе несёт
   `reason: "step-limit"` (`packages/iva-core/src/server.ts:655`); инвариант `LimitNamed` в
@@ -68,7 +72,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   (eve `protocol/cancel-turn.ts:7-9`); журнал — `agent/lib/telegram-stop.ts:205-212`.
 - **Повтор.** `ONLY=SessionTurn-find-F10-cancel-answer sh specs/session-turn-check.sh`; тест «F10».
 - **Источник.** session-turn F10; ENGINE вход 2 «Отмена `accepted`/`no_active_turn`», вход 5
-  «Отмена хода из `/stop`».
+  «Отмена хода из `/stop`»; **подтверждено Neon** (SM-04).
 
 ### I-05. Бросок до `try` оставляет ход без конца — 4
 
@@ -94,7 +98,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   индекса (`client/session.ts:188-241`). Тест `scripts/iva-core-stream-boundary.test.ts:486-525`
   закрепляет повтор.
 - **Повтор.** `ONLY=SessionTurn-find-F9-stream-replay sh specs/session-turn-check.sh`; тест «F9».
-- **Источник.** session-turn F9; ENGINE вход 2 «Индекс потока между ходами».
+- **Источник.** session-turn F9; ENGINE вход 2 «Индекс потока между ходами»; **подтверждено Neon** (SM-26, NEW-08).
 
 ### I-07. `turn_0` идёт с `sequence: 1` — 2
 
@@ -114,7 +118,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   со `status: "reset"`, а `get()` читает её как «сессии нет» (`sessions.ts:83`). eve ждал конца
   хода (`execution/turn-control-receiver.ts:129-136`).
 - **Повтор.** `ONLY=SessionTurn-find-F12-ghost-file sh specs/session-turn-check.sh`; тест «F12».
-- **Источник.** session-turn F12; ENGINE вход 5 «Сброс посреди хода».
+- **Источник.** session-turn F12; ENGINE вход 5 «Сброс посреди хода»; **подтверждено Neon** (SM-06, NEW-02; расширение гонки очередью `sessionQueues` — I-78).
 
 ### I-67. Отказ провайдера 401, 403, 404 паркует сессию, eve её хоронил — 2
 
@@ -128,6 +132,53 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
 - **Повтор.** `sed -n 165,172p packages/iva-core/src/tool-loop.ts`;
   `git show 951deb0c:eve/packages/eve/src/harness/model-call-error.ts | sed -n 366,375p`.
 - **Источник.** T2387 (D7): разница классификаторов, не чинилось.
+
+### I-71. Семантика сбоя модели заменена плоской строкой (нет `details` и `error.code`) — 5
+
+- **Для Сергея.** При провале модели Telegram-уведомление не отличает обрыв посреди ответа
+  (`details.answerStarted`), сбой авторизации 401/403 без кода в тексте `error.message` может пройти
+  мимо `modelAuthFailure`, помощник не распознаёт пустой ответ (`empty-model-response`), а Trace
+  теряет `errorId`, `attempts`, `answerStarted` и `errorCode`.
+- **Код** (на `9c3671b5`). `classifyModelCallError` возвращает только класс
+  `"retry" | "recoverable" | "terminal"` (`packages/iva-core/src/tool-loop.ts:149-188`), без
+  семантических правил; `turn.failed` и `session.failed` уходят с плоской строкой `message`/`error`
+  и без `details` (`packages/iva-core/src/server.ts:708-735`). Потребители Ивы ждут `details` и
+  объект `error`: `agent/hooks/trace.ts:450-455` (`errorId`, `attempts`, `answerStarted`),
+  `agent/lib/telegram-failure-notice.ts:71-84` → `agent/lib/error-humanizer.ts:365` (`answerStarted`),
+  `agent/lib/model-auth.ts:56-74` (`statusCode`, `upstreamStatusCode`, `apiErrorMessage`),
+  `agent/lib/model-response.ts:8` (`semanticErrorId === "empty-model-response"`). eve —
+  `harness/emission.ts:129-160`, `harness/model-call-error.ts:44-106`,
+  `harness/semantic-errors/rules/model-provider.ts:29`.
+- **Повтор.** `sed -n 708,735p packages/iva-core/src/server.ts; sed -n 450,455p agent/hooks/trace.ts; sed -n 56,74p agent/lib/model-auth.ts; sed -n 6,9p agent/lib/model-response.ts`.
+- **Источник.** сверка T2377 (источник: Neon, SM-11); ENGINE вход 1 «Семантика сбоя модели».
+
+### I-77. Откат незавершённого хода при отмене выкинут — 2
+
+- **Для Сергея.** После «Стоп» посреди хода сообщение пользователя и уже завершённые шаги
+  инструментов остаются в истории сессии без пометки и отката, неотличимо от штатного хода.
+- **Код** (на `9c3671b5`). Сообщение пользователя кладётся в `record.messages` и сохраняется до
+  цикла (`packages/iva-core/src/server.ts:560-562`); ветка отмены (`server.ts:656-671`, `:691-707`)
+  сохраняет `result.messages` и шлёт `turn.cancelled`/`session.waiting` без отката незавершённого
+  шага. eve — `execution/settle-cancelled-turn-step.ts:58-105`, `execution/cancelled-turn-message.ts:5-13`.
+- **Повтор.** `sed -n 560,562p packages/iva-core/src/server.ts; sed -n 656,671p packages/iva-core/src/server.ts; sed -n 691,707p packages/iva-core/src/server.ts`.
+- **Источник.** сверка T2377 (источник: Neon, SM-04); ENGINE вход 5 «Откат незавершённого хода при отмене».
+
+### I-78. Гонка `reset` с очередью `sessionQueues` и незащищённым `sessions.save` — 3
+
+- **Для Сергея.** Если `/new` пришёл, когда в очереди сессии уже стоял следующий ход (reply мимо
+  очереди Bridge или HTTP-клиент), этот ход просыпается на сброшенной записи и молча падает с
+  `Session … not found` в журнал, а поздний `sessions.save` активного хода всё ещё воскрешает
+  удалённый файл (T2398 закрыл только фоновую свёртку).
+- **Код** (на `9c3671b5`). `sessions.reset` (`packages/iva-core/src/sessions.ts:243-259`) ставит
+  `rec.status = "reset"`, удаляет запись из кэша и диска, но не трогает `sessionQueues`
+  (`packages/iva-core/src/server.ts:744-774`). Поставленный заранее ход держит `record` в замыкании,
+  после пробуждения мутирует `record.auth`/`channelState` (`server.ts:532-540`) и бросает в
+  `sessions.beginTurn` (`sessions.ts:201-202`, `Session … not found`), что проглатывает `.catch`
+  (`server.ts:770-772`); а `sessions.save` (`sessions.ts:148-158`) не проверяет `record.status === "reset"`,
+  поэтому `server.ts:453` и `:657` по-прежнему пишут удалённый файл. eve пропускал `reset` через
+  упорядоченный `SessionCommandInbox` (`execution/parked-delivery-wait.ts:113-115`).
+- **Повтор.** `sed -n 148,158p packages/iva-core/src/sessions.ts; sed -n 243,259p packages/iva-core/src/sessions.ts; sed -n 744,774p packages/iva-core/src/server.ts`.
+- **Источник.** сверка T2377 (источник: Neon, SM-06, NEW-02); ENGINE вход 5 «Сброс посреди хода», P2 «Сессия» (дополняет I-08 и I-70).
 
 I-09 и I-10 (оценка 1) — в таблице в конце файла.
 
@@ -146,7 +197,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`execution/durable-session-store.ts:1-17`, `session-command-inbox.ts:81-88`).
 - **Повтор.** `bash specs/session-inbox-check.sh` → `SessionInbox-crash: NoLoss violated`;
   `node specs/repro/session-inbox-repro.ts F1` → `REPRODUCED F1`.
-- **Источник.** inbox F1; ENGINE вход 5 «Durable-ящик и водитель сессии».
+- **Источник.** inbox F1; ENGINE вход 5 «Durable-ящик и водитель сессии»; **подтверждено Neon** (NEW-01).
 
 ### I-12. Склейки нет: два сообщения за ход — два хода — 3
 
@@ -155,7 +206,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Код.** Каждое `send()` — отдельный ход в цепочке (`packages/iva-core/src/server.ts:704-717`);
   eve склеивал буфер (`execution/parked-delivery-wait.ts:163-171`, `:270-298`).
 - **Повтор.** `SessionInbox-coalesce: Coalesced violated`; `node specs/repro/session-inbox-repro.ts F2`.
-- **Источник.** inbox F2; ENGINE вход 5 «Склейка сообщений во время хода».
+- **Источник.** inbox F2; ENGINE вход 5 «Склейка сообщений во время хода»; **подтверждено Neon** (SM-05).
 
 ### I-13. `steer` не перебивает ход, ждущий в цепочке — 3
 
@@ -166,7 +217,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   abort уходит ему же. eve — `turn-control-receiver.ts:140-148`. Заодно `cancel` и `steer`
   неразличимы (ENGINE вход 5 «`steer`»).
 - **Повтор.** `SessionInbox-steer: SteerPreempts violated`; `node specs/repro/session-inbox-repro.ts F3`.
-- **Источник.** inbox F3; ENGINE вход 5 «`steer`».
+- **Источник.** inbox F3; ENGINE вход 5 «`steer`»; **подтверждено Neon** (SM-05).
 
 ### I-14. Без `turnPolicy` ход не перебивается — 2
 
@@ -176,7 +227,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`channel/types.ts:197-200`). Без политики шлют прямой webhook
   (`packages/iva-core/src/telegram.ts:975-981`) и `POST /eve/v1/session/:id` (`server.ts:1051-1052`).
 - **Повтор.** `SessionInbox-nopolicy: SteerCancelsActive violated`; `node specs/repro/session-inbox-repro.ts F4`.
-- **Источник.** inbox F4; ENGINE вход 5 «Политика по умолчанию».
+- **Источник.** inbox F4; ENGINE вход 5 «Политика по умолчанию»; **подтверждено Neon** (SM-05).
 
 ## Вопрос владельцу (HITL)
 
@@ -197,7 +248,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Повтор.** `sh specs/input-question-check.sh` → `FINDING F1 InputQuestion: NoGuessWhenAsking violated`;
   `node specs/input-question-replay.ts` → `REPRODUCED F1`.
 - **Источник.** input-question F1; ENGINE вход 3 «`ask_question`», вход 8
-  «`input.requested`/`input.resolved`», класс T2334 «`input.requested` / `input.resolved`».
+  «`input.requested`/`input.resolved`», класс T2334 «`input.requested` / `input.resolved`»; **подтверждено Neon** (SM-01).
 
 ### I-16. `respond()` подтверждает и выбрасывает ответ — 4 (8 при возврате HITL)
 
@@ -210,7 +261,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Повтор.** `FINDING F2 InputQuestion-respond: AnswerNotLost violated`; `REPRODUCED F2`
   (`acks:1, messages:0, events:0`).
 - **Источник.** input-question F2; ENGINE вход 5 «`respond()`», вход 8 «Reply на бота →
-  `respond()`».
+  `respond()`»; **подтверждено Neon** (SM-01).
 
 ### I-17. Кнопка `eve:<n>` не сопоставляется с вопросом — 3 (8 при возврате HITL)
 
@@ -220,7 +271,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `deliver` — тождество (`:1024`), `resolveTelegramInputResponses` (`:660-687`) никто не зовёт.
   eve — `public/channels/telegram/telegramChannel.ts:746-762`, `hitl.ts:132-158`.
 - **Повтор.** `FINDING F3 InputQuestion-state: AnswerNotLost violated`; `REPRODUCED F3`.
-- **Источник.** input-question F3; ENGINE вход 8 «Кнопки HITL».
+- **Источник.** input-question F3; ENGINE вход 8 «Кнопки HITL»; **подтверждено Neon** (SM-01, SM-24).
 
 ### I-18. Нажатие в чате без сессии заводит пустую сессию — 2
 
@@ -229,7 +280,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Код.** `respond()` для токена без сессии создаёт новую (`packages/iva-core/src/server.ts:924-932`);
   eve бросал «target session was not found» (`channel/channel-address.ts:124-127`).
 - **Повтор.** `node specs/input-question-replay.ts` → `REPRODUCED F4`.
-- **Источник.** input-question F4 (вне описи).
+- **Источник.** input-question F4 (вне описи T2336); **подтверждено Neon** (SM-01, внесено T2377 в ENGINE вход 5 «`respond()`»).
 
 ## Предел, свёртка, модель
 
@@ -243,7 +294,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   обещает обратное (`tool-loop.ts:256-258`).
 - **Повтор.** `sh specs/limit-compaction-check.sh` →
   `OK AcpCompactionRotation-finding-compact-overlap: SingleCompactionPerSession violated`.
-- **Источник.** limit-compaction 5.
+- **Источник.** limit-compaction 5; **подтверждено Neon** (NEW-05).
 
 ### I-70. Фоновая свёртка не отменяется при `/new` (лишний вызов пересказчика) — 2
 
@@ -256,7 +307,28 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   модели.
 - **Повтор.** `node --test scripts/core-reset-ghost.test.ts` (пересказчик дорабатывает до конца,
   после чего его итог отбрасывается).
-- **Источник.** R286 T2389 (L1); вынесено вне объёма при починке T2398.
+- **Источник.** R286 T2389 (L1); вынесено вне объёма при починке T2398; **подтверждено Neon** (SM-12, NEW-05 — также переживает `close()`).
+
+### I-72. Раздвоение маркера чекпоинта свёртки между фоновым и ручным путями — 4
+
+- **Для Сергея.** На бою c1 (Antigravity ACP) при ротации после фоновой свёртки пересказ уходит
+  модели дважды (в `systemPrompt` и в `historyText`, лишние токены), а ручной `/compact` сразу
+  после фоновой свёртки не узнаёт одиночный чекпоинт и сжимает его повторно вместо
+  `nothing_to_compact`. Память после T2383 не теряется (`splitPreviousCheckpoint` читает оба вида).
+- **Код** (на `9c3671b5`). `applyPendingBackgroundCheckpoint` (`packages/iva-core/src/tool-loop.ts:43-56`)
+  пишет одно `user`-сообщение с `<!-- eve:compaction-checkpoint -->\n<compacted_conversation_checkpoint>`,
+  а `buildCheckpointMessages` (`packages/iva-core/src/compaction.ts:325-330`) — пару `user`/`assistant`
+  с `COMPACTION_CHECKPOINT_MARKER` (`"Summary of our conversation so far:"`). Из-за этого:
+  1) `isSingleCheckpointHistory` (`packages/iva-core/src/server.ts:776-782`) в `/compact` узнаёт
+  только пару с `COMPACTION_CHECKPOINT_MARKER`;
+  2) `withResumptionGuard` (`compaction.ts:527-535`) пропускает только `COMPACTION_CHECKPOINT_MARKER`,
+  принимая фоновый чекпоинт за сообщение пользователя;
+  3) `compactionCheckpointIndex` и `historyWithoutCompactionCheckpoint` (`agent/lib/antigravity-acp.ts:1757`,
+  `:1833-1851`, `:2408-2413`) ищут только `EVE_COMPACTION_CHECKPOINT_MARKER` — ротация срабатывает
+  по `epochChanged`, но чекпоинт из `extracted.history` не вырезается. eve держал единый маркер
+  (`harness/compaction-prompt.ts:5-27`).
+- **Повтор.** `sed -n 43,56p packages/iva-core/src/tool-loop.ts; sed -n 776,782p packages/iva-core/src/server.ts; sed -n 527,535p packages/iva-core/src/compaction.ts; sed -n 1833,1851p agent/lib/antigravity-acp.ts`.
+- **Источник.** сверка T2377 (источник: Neon, SM-12, NEW-05); ENGINE P2 «Свёртка».
 
 ### I-21. Предел входных токенов хода `iva_max_input_tokens` не действует — 5
 
@@ -268,7 +340,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `harness/tool-loop.ts:1144-1150`.
 - **Повтор.** `git grep -n iva_max_input_tokens 1769793c -- packages/iva-core/src` — пусто;
   `git grep -n iva_max_input_tokens 1769793c -- agent/lib/eve-auth.ts` — `:125`.
-- **Источник.** ENGINE вход 1 «Предел входных токенов `iva_max_input_tokens`».
+- **Источник.** ENGINE вход 1 «Предел входных токенов `iva_max_input_tokens`»; **подтверждено Neon** (SM-10).
 
 ### I-22. Свёртка задерживает шаг — 3
 
@@ -288,7 +360,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`agent/agent.ts:130`); сессия живёт до сброса (`sessions.ts:243-259`). eve —
   `execution/workflow-entry.ts:273-279`, `session-timeout-workflow.ts:11-16`.
 - **Повтор.** `git grep -n sessionTimeoutMs 1769793c -- packages/iva-core/src` — только `types.ts`.
-- **Источник.** ENGINE вход 1 «Срок жизни сессии `sessionTimeoutMs`».
+- **Источник.** ENGINE вход 1 «Срок жизни сессии `sessionTimeoutMs`»; **подтверждено Neon** (SM-08).
 
 ### I-37. `/think` не доходит до части моделей — 4
 
@@ -299,7 +371,43 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   читается: `streamText` без него (`tool-loop.ts:355-361`). eve — `harness/tool-loop.ts:1511`.
 - **Повтор.** `sed -n 355,361p packages/iva-core/src/tool-loop.ts` — параметры вызова без
   `reasoning`; `git grep -n "reasoning?" 1769793c -- packages/iva-core/src/types.ts`.
-- **Источник.** ENGINE вход 1 «`reasoning`».
+- **Источник.** ENGINE вход 1 «`reasoning`»; **подтверждено Neon** (SM-13).
+
+### I-79. Маркеры кэширования промпта выкинуты (`prompt-cache`) — 2
+
+- **Для Сергея.** Сейчас для штатных провайдеров Ивы (Antigravity ACP, Claude CLI, Codex, OpenCode,
+  Ollama) ничего: прямого `@ai-sdk/anthropic` и AI Gateway в `package.json` нет, провайдеры кэшируют
+  сами. Но `agent/lib/usage-tap.ts:133` (`cacheMarked`) никогда не видит меток в запросах ядра, а
+  при подключении прямого Anthropic/Bedrock/Gateway ядро точки кэширования не расставит.
+- **Код** (на `9c3671b5`). `streamText` (`packages/iva-core/src/tool-loop.ts:399-407`) вызывается
+  без `providerOptions` и без маркеров `cacheControl`/`cachePoint`. eve расставлял их в
+  `harness/prompt-cache.ts:69-100`.
+- **Повтор.** `sed -n 399,407p packages/iva-core/src/tool-loop.ts; git grep -nE "cacheControl|cachePoint" 9c3671b5 -- packages/iva-core/src` (пусто).
+- **Источник.** сверка T2377 (источник: Neon, SM-13); ENGINE вход 1 «Маркеры кэширования промпта».
+
+### I-80. Ошибки резолвера динамических инструкций глотаются молча без журнала — 2
+
+- **Для Сергея.** Если чтение файла в динамической инструкции (`20-core.ts`, `30-owner-rules.ts`,
+  `40-open-failures.ts`, `41-helper-outcomes.ts`) бросит ошибку, блок незаметно пропадает из
+  промпта без единой записи в журнал сервиса.
+- **Код** (на `9c3671b5`). `resolveDynamicInstructions` делает
+  `Promise.resolve(fn(startEvent, hookCtx)).catch(() => null)` (`packages/iva-core/src/server.ts:183-191`)
+  без логирования; eve писал ошибку в журнал (`context/dynamic-instruction-lifecycle.ts:145-169`).
+- **Повтор.** `sed -n 183,191p packages/iva-core/src/server.ts; git show 951deb0c:eve/packages/eve/src/context/dynamic-instruction-lifecycle.ts | sed -n 145,169p`.
+- **Источник.** сверка T2377 (источник: Neon, SM-16); ENGINE вход 12.
+
+### I-81. `load_skill` принимает `name` вместо `skill`, `normalizeSkillPackage` не вызывается — 2
+
+- **Для Сергея.** Штатные вызовы Ивы работают (модель получает схему с `name`), но промпт или
+  инструкция по контракту eve с аргументом `{ skill: "..." }` получит `Skill "" not found`, а
+  имя и пути файлов динамических скиллов не проходят проверку `normalizeSkillPackage` на `..` и
+  абсолютные пути (сейчас файлы не пишутся на диск, I-62).
+- **Код** (на `9c3671b5`). Схема и диспетчер `load_skill` требуют `name`
+  (`packages/iva-core/src/tool-broker.ts:304-311`, `:435-451`; eve — `{ skill }` в
+  `execution/tools/load-skill.ts:22`). `normalizeSkillPackage` (`packages/iva-core/src/skills.ts:6-29`)
+  экспортируется, но `server.ts` зовёт только `normalizeSkillDefinition` (`server.ts:161-176`, `:589`).
+- **Повтор.** `sed -n 304,311p packages/iva-core/src/tool-broker.ts; sed -n 435,442p packages/iva-core/src/tool-broker.ts; git grep -n normalizeSkillPackage 9c3671b5 -- packages/iva-core/src`.
+- **Источник.** сверка T2377 (источник: Neon, SM-17); ENGINE вход 17 (наряду с X1 и I-62).
 
 ### I-38. `step.started.modelId` — не та модель — 2
 
@@ -308,7 +416,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Код.** Шлётся `providerModelId` (`packages/iva-core/src/tool-loop.ts:318-322`), читается
   `modelId` (`agent/lib/helper-snapshot.ts:59-60`).
 - **Повтор.** `sed -n 318,322p packages/iva-core/src/tool-loop.ts`.
-- **Источник.** ENGINE вход 1 «`step.started.modelId`».
+- **Источник.** ENGINE вход 1 «`step.started.modelId`»; **подтверждено Neon** (SM-02).
 
 ### I-39. Снимок помощника — 400 событий без дельт — 3
 
@@ -317,7 +425,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Код.** Журнал сессии — не больше 400 событий (`packages/iva-core/src/sessions.ts:34`,
   `:150-152`), дельты не хранятся (`:164-169`); снимок — `client.ts:307-338`.
 - **Повтор.** `sed -n 34p packages/iva-core/src/sessions.ts; sed -n 150,169p packages/iva-core/src/sessions.ts`.
-- **Источник.** ENGINE вход 2 «Снимок помощника».
+- **Источник.** ENGINE вход 2 «Снимок помощника»; **подтверждено Neon** (SM-26, NEW-02).
 
 ## Доставка в канал, хуки, брокер
 
@@ -334,7 +442,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`packages/iva-core/src/server.ts:519-525`); срок записи — `agent/lib/run-status.ts:446-448`.
 - **Повтор.** `node docs/state-machines/delivery-auth-hooks/replay-left-running.ts` →
   `F3 reproduced …`, выход 1; `sh specs/channel-delivery-check.sh` → `ChannelDelivery-left-running`.
-- **Источник.** delivery F3; ENGINE вход 5 «Порядок и ожидание обработчиков канала».
+- **Источник.** delivery F3; ENGINE вход 5 «Порядок и ожидание обработчиков канала»; **подтверждено Neon** (SM-03; закрыто T2382).
 
 ### I-30. Чат свободен раньше, чем ушёл ответ — 4
 
@@ -346,7 +454,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   обработчик `message.completed` ещё шлёт ответ; замер — `agent/lib/telegram-turn-start.ts:487-523`.
 - **Повтор.** `node docs/state-machines/delivery-auth-hooks/replay-helper-mark.ts` — строки 3–5
   (`session.waiting` раньше `Outbox sends the reply`); `ChannelDelivery-reply-before-idle`.
-- **Источник.** delivery F4; ENGINE вход 5 «Порядок и ожидание обработчиков канала».
+- **Источник.** delivery F4; ENGINE вход 5 «Порядок и ожидание обработчиков канала»; **подтверждено Neon** (SM-03; закрыто T2382).
 
 ### I-31. Ход ACP дольше 30 минут теряет инструменты брокера — 5
 
@@ -357,7 +465,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `server.ts:981-987`), хотя ход жив. Путь AI SDK идёт мимо проверки (`tool-loop.ts:197-199`).
 - **Повтор.** `node docs/state-machines/delivery-auth-hooks/replay-broker-grant.ts` →
   `F5 reproduced …`; `sh specs/broker-grant-check.sh` → `BrokerGrant-live-ttl: LiveCallServed`.
-- **Источник.** delivery F5; ENGINE P2 «Гранты брокера».
+- **Источник.** delivery F5; ENGINE P2 «Гранты брокера»; **подтверждено Neon** (NEW-03).
 
 ### I-32. Список дел `todo` живёт один ход — 3
 
@@ -366,7 +474,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Код.** Список в гранте хода (`packages/iva-core/src/tool-broker.ts:45`, `:251`, `:453-477`;
   описание — `:69`); eve — `execution/tools/todo.ts:18-60`.
 - **Повтор.** `replay-broker-grant.ts` → `F6 reproduced …`; `BrokerGrant-todo: TodoKept`.
-- **Источник.** delivery F6; ENGINE вход 3 «`todo` сессии».
+- **Источник.** delivery F6; ENGINE вход 3 «`todo` сессии»; **подтверждено Neon** (SM-18).
 
 ### I-33. Trace получает события хода не по порядку — 2
 
@@ -379,7 +487,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   одном куске (`tool-loop.ts:454-477`), `model-auth.ts` стоит раньше `trace.ts`.
 - **Повтор.** `node docs/state-machines/delivery-auth-hooks/replay-hook-order.ts` → `F7 reproduced …`;
   `sh specs/hook-order-check.sh` → `HookOrder: PerHookOrder`.
-- **Источник.** delivery F7; ENGINE вход 11 «Ожидание и порядок».
+- **Источник.** delivery F7; ENGINE вход 11 «Ожидание и порядок»; **подтверждено Neon** (SM-03; закрыто T2382).
 
 ### I-34. Подсказки инструментов пропадают из черновика — 2
 
@@ -391,6 +499,32 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Повтор.** `sed -n 365,371p packages/iva-core/src/tool-broker.ts` (`stepIndex: 0`).
 - **Источник.** delivery F8; ENGINE вход 3 «`stepIndex` и `sequence` действий».
 
+### I-73. Сбой инструмента в `action.result`: `isError` и `{ code, message }` без `throw` выглядят `completed` — 3
+
+- **Для Сергея.** MCP-сервер или инструмент, вернувший ошибку объектом `{ isError: true, … }` или
+  `{ code, message }` без исключения, проходит в потоке и индикаторе прогресса со статусом
+  `completed` и `isError: false` вместо `failed` (в Trace `answer.isError` ловится отдельно,
+  `agent/hooks/trace.ts:326`).
+- **Код** (на `9c3671b5`). `createActionResultEvent` (`packages/iva-core/src/tool-broker.ts:161-225`)
+  умеет распознавать `isError === true` и `{ code, message }`, но в рантайме не вызывается.
+  `ToolBroker.executeTool` (`tool-broker.ts:388-426`) ставит `isError = true` и `status: "failed"`
+  только в `catch`, не кладёт `result.isError` в событие, а `mcp-client.ts:276` возвращает ответ
+  `tools/call` как есть. eve — `protocol/message.ts:1268-1291`, `harness/action-result-helpers.ts:48-72`.
+- **Повтор.** `sed -n 388,426p packages/iva-core/src/tool-broker.ts; git grep -n createActionResultEvent 9c3671b5 -- packages/iva-core/src` (только объявление).
+- **Источник.** сверка T2377 (источник: Neon, SM-14); ENGINE вход 3 «Сбой инструмента в `action.result`».
+
+### I-74. Сброс крупных ответов инструментов (`capToolOutputWithSpill`) без уборки и со сменой схемы — 3
+
+- **Для Сергея.** Ответ инструмента больше 24 KiB пишется файлом в `data/tool-outputs/` и никогда
+  не удаляется (диск растёт и хранит сырые ответы); потребитель или модель, ждущие исходную схему
+  результата без проверки `truncated`, получают обёртку `{ truncated, originalBytes, fullOutputFile, hint, head, tail }`.
+- **Код** (на `9c3671b5`). `ToolBroker.executeTool` зовёт `capToolOutputWithSpill` на каждом
+  результате (`packages/iva-core/src/tool-broker.ts:131-159`, `:396-399`, `spillDir` —
+  `server.ts:398`). Никакой ротации или удаления файлов `data/tool-outputs/` в `packages/iva-core`,
+  `agent/` и `scripts/` нет.
+- **Повтор.** `sed -n 131,159p packages/iva-core/src/tool-broker.ts; git grep -n tool-outputs 9c3671b5 -- agent scripts packages` (только `server.ts:398`).
+- **Источник.** сверка T2377 (источник: Neon, NEW-04); ENGINE P2 «Сброс крупных ответов инструментов».
+
 ## web_fetch
 
 ### I-40. Страница за редиректом не открывается — 4
@@ -401,7 +535,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`packages/iva-core/src/web-fetch.ts:179-185`); eve шёл до 10 переходов с проверкой каждого
   (`execution/web-fetch/request.ts:9-10`, `:38-58`).
 - **Повтор.** `sed -n 179,185p packages/iva-core/src/web-fetch.ts`.
-- **Источник.** ENGINE вход 4 «Редиректы».
+- **Источник.** ENGINE вход 4 «Редиректы»; **подтверждено Neon** (SM-23).
 
 ### I-41. Проверенный адрес ≠ адрес соединения (DNS rebinding) — 4
 
@@ -412,7 +546,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `fetch` резолвит имя заново (`web-fetch.ts:170`); eve соединял сокет ровно с проверенными
   адресами (`execution/web-fetch/request.ts:132-150`).
 - **Повтор.** `sed -n 90,96p packages/iva-core/src/web-fetch.ts; sed -n 170p packages/iva-core/src/web-fetch.ts`.
-- **Источник.** ENGINE вход 4 «Проверенный адрес = адрес соединения».
+- **Источник.** ENGINE вход 4 «Проверенный адрес = адрес соединения»; **подтверждено Neon** (SM-23).
 
 ### I-42. Ответ не 2xx — исключение без тела — 2
 
@@ -461,7 +595,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   401 — обычная `McpHttpError` (`packages/iva-core/src/mcp-client.ts:69`); eve сбрасывал токен и бросал
   `ConnectionAuthorizationRequiredError` (`runtime/connections/mcp-client.ts:234-245`).
 - **Повтор.** `git grep -n "authorization\." 1769793c -- packages/iva-core/src` — только `types.ts:466`, `:473`.
-- **Источник.** ENGINE вход 8 «Авторизация связей», E10d.
+- **Источник.** ENGINE вход 8 «Авторизация связей», E10d; **подтверждено Neon** (SM-21).
 
 ### I-59. Ошибка `tools/list` — прошлый кеш или пустой список — 2
 
@@ -470,7 +604,56 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Код.** Кеш 30 с (`packages/iva-core/src/mcp-client.ts:128-129`, `:231`), ошибка пишется
   (`:222`) и даёт `cachedTools ?? []` (`:251-254`).
 - **Повтор.** `sed -n 251,254p packages/iva-core/src/mcp-client.ts`.
-- **Источник.** ENGINE P2 «Кеш MCP», E10c.
+- **Источник.** ENGINE P2 «Кеш MCP», E10c; **подтверждено Neon** (NEW-06).
+
+### I-75. Имя MCP-связи с подчёркиванием `_` не вызывается — 3
+
+- **Для Сергея.** Если владелец добавит MCP-связь с `_` в имени файла
+  (`data/custom/agent/connections/my_crm.ts`), её инструменты видны модели в списке и
+  `connection_search`, но каждый вызов падает «Unknown tool». Штатные `telegram-userbot` и плагины
+  `mcp-<plugin>--<server>` (`scripts/lib/plugin-build.ts:189`) используют дефисы и не задеты.
+- **Код** (на `9c3671b5`). `mcp-client.ts:257` публикует `qualifiedName: connection__${name}__${t.name}`,
+  а `dispatchTool` разбирает его регуляркой `/^connection__([^_]+(?:-[^_]+)*)__(.+)$/u`
+  (`packages/iva-core/src/tool-broker.ts:512-523`), которая запрещает `_` в `<server>` и падает мимо
+  ветки MCP на «Unknown tool».
+- **Повтор.** `sed -n 255,259p packages/iva-core/src/mcp-client.ts; sed -n 512,523p packages/iva-core/src/tool-broker.ts; node -e 'console.log(/^connection__([^_]+(?:-[^_]+)*)__(.+)$/u.exec("connection__my_crm__ping"))'` → `null`.
+- **Источник.** сверка T2377 (источник: Neon, SM-21); ENGINE вход 9 «Имя MCP-связи с подчёркиванием».
+
+### I-82. `initialTelegramState` на каждом webhook-сообщении затирает поля `channelState` — 2
+
+- **Для Сергея.** На c1 работает Bridge и HITL/OAuth выкинуты, поэтому сейчас не бьёт. На прямом
+  webhook каждое входящее сообщение сбрасывает накопленные в `record.channelState` поля
+  `hitlCallbacks`, `nextHitlCallbackId`, `pendingAuthMessageIds` и `pendingFreeformReplies`.
+- **Код** (на `9c3671b5`). Обработчик входящего сообщения строит `state` поверх
+  `initialTelegramState(config.botUsername)` (`packages/iva-core/src/telegram.ts:732-742`, `:909-919`),
+  а `runSessionTurn` поверхностно сливает `opts.state` на каждом `send`
+  (`packages/iva-core/src/server.ts:538-540`). В eve `options.state` применялся только при создании
+  новой сессии (`channel/channel-address.ts:122-137`).
+- **Повтор.** `sed -n 732,742p packages/iva-core/src/telegram.ts; sed -n 909,919p packages/iva-core/src/telegram.ts; sed -n 538,540p packages/iva-core/src/server.ts`.
+- **Источник.** сверка T2377 (источник: Neon, SM-24); ENGINE P2 «Состояние канала» (расширяет I-17 на все сообщения).
+
+### I-83. Групповой `conversationId` берёт reply любому участнику — 2
+
+- **Для Сергея.** Сейчас на c1 работает Bridge со своей маршрутизацией; на прямом webhook в группе
+  ответ одного человека другому без упоминания бота может привязаться к чужому `conversationId` и
+  продолжить чужую сессию.
+- **Код** (на `9c3671b5`). `packages/iva-core/src/telegram.ts:913-917` задаёт
+  `conversationId: msg.replyToMessage?.messageId ?? msg.messageId` без проверки
+  `msg.replyToMessage.from?.isBot === true`; eve проверял `replyToMessage.from?.isBot === true`
+  (`public/channels/telegram/state.ts:62-66`).
+- **Повтор.** `sed -n 913,917p packages/iva-core/src/telegram.ts; git show 951deb0c:eve/packages/eve/src/public/channels/telegram/state.ts | sed -n 60,68p`.
+- **Источник.** сверка T2377 (источник: Neon, SM-25); ENGINE вход 8 «Групповой `conversationId`».
+
+### I-84. Нарезка длинных ответов Telegram копирует `...body` в каждый чанк — 2
+
+- **Для Сергея.** Outbox Ивы шлёт напрямую через `tg.post`, но любая отправка длинного сообщения
+  (>4096 знаков) через `tg.send` дублирует `reply_markup` (кнопки) и `reply_parameters` (цитату)
+  на каждом куске ответа.
+- **Код** (на `9c3671b5`). `sendBody` (`packages/iva-core/src/telegram.ts:754-768`) разворачивает
+  `...body` в каждый элемент `splitTelegramMessageText(body.text)`; eve передавал `reply_markup` и
+  `reply_parameters` только в первый чанк (`public/channels/telegram/telegramChannel.ts:551-576`).
+- **Повтор.** `sed -n 754,768p packages/iva-core/src/telegram.ts; git show 951deb0c:eve/packages/eve/src/public/channels/telegram/telegramChannel.ts | sed -n 551,576p`.
+- **Источник.** сверка T2377 (источник: Neon, SM-25); ENGINE вход 8 «Нарезка длинных ответов».
 
 ## Песочница, расписания, цикл шагов
 
@@ -483,7 +666,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`packages/iva-core/src/server.ts:516`). eve сеял файлы в песочницу
   (`execution/tools/load-skill.ts:31-38`).
 - **Повтор.** `sed -n 445,450p packages/iva-core/src/tool-broker.ts; sed -n 516p packages/iva-core/src/server.ts`.
-- **Источник.** ENGINE входы 14–15 «Песочница», остаток входа 17 после X1.
+- **Источник.** ENGINE входы 14–15 «Песочница», остаток входа 17 после X1; **подтверждено Neon** (SM-17, SM-19).
 
 ### I-63. Пустой успех тика proactive закрывает провал по сроку — 4
 
@@ -498,7 +681,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Повтор.** `specs/schedule-host-check.sh` → `FINDING ScheduleHost-core-falseclose`;
   `node docs/state-machines/findings/schedules/repro-falseclose.ts` → «РЕЗУЛЬТАТ: провал A
   закрыт «успехом» B…».
-- **Источник.** schedules S2; ENGINE вход 16 (вердикт входа).
+- **Источник.** schedules S2; ENGINE вход 16 (вердикт входа); **подтверждено Neon** (SM-29, NEW-10 — в т.ч. `close()` не ждёт запущенные `waitUntil`-задачи, `server.ts:1258-1275`).
 
 ### I-64. Тик напоминаний после паузы процесса — два хода на срабатывание — 2
 
@@ -511,7 +694,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   сериализации нет.
 - **Повтор.** `specs/schedule-host-check.sh` → `FINDING ScheduleHost-core-twotexts`;
   `node docs/state-machines/findings/schedules/repro-closelive.ts`.
-- **Источник.** schedules S1; ENGINE вход 16 (вердикт входа).
+- **Источник.** schedules S1; ENGINE вход 16 (вердикт входа); **подтверждено Neon** (SM-29, NEW-10).
 
 ### I-66. Повтор шага после сбоя потока повторяет вызов инструмента и текст — 3
 
@@ -527,7 +710,18 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
   `message.appended` прерванной попытки уже ушли (`:376-383`), `stepText` сброшен (`:342`).
   Окно узкое: обрыв между исполнением инструмента и концом шага.
 - **Повтор.** `sed -n 338,346p packages/iva-core/src/tool-loop.ts; sed -n 414,427p packages/iva-core/src/tool-loop.ts`.
-- **Источник.** ENGINE P2 «Цикл шагов».
+- **Источник.** ENGINE P2 «Цикл шагов»; **подтверждено Neon** (NEW-07).
+
+### I-76. Непрерываемый backoff ретрая вызова модели (`setTimeout` без `abortSignal`, до 10 с) — 3
+
+- **Для Сергея.** Если нажать «Стоп» или перебить ход (`steer`) в паузу между повторами сбойного
+  запроса к модели (5 с после первой ошибки, 10 с после второй), отмена ждёт окончания таймера до
+  10 секунд.
+- **Код** (на `9c3671b5`). В `runToolLoop` (`packages/iva-core/src/tool-loop.ts:460-470`) между
+  попытками стоит голый `await new Promise((resolve) => { setTimeout(..., 5_000 * (attempt + 1)); })`
+  без подписки на `grant.abortController.signal`.
+- **Повтор.** `sed -n 460,470p packages/iva-core/src/tool-loop.ts`.
+- **Источник.** сверка T2377 (источник: Neon, NEW-07); ENGINE P2 «Цикл шагов».
 
 ### I-68. Настройки кодового плагина не доходят до его инструментов — 4
 
@@ -550,33 +744,41 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 
 | ID   | Для Сергея                                                           | Код (контрпример)                                                                                                                                                                                                                        | Повтор                                                                                                                | Источник                                       |
 | ---- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| I-09 | ничего: `session.started` читает только Trace                        | первое событие сессии — `turn.started` (`packages/iva-core/src/server.ts:527-532`); eve — `harness/emission.ts:85-87`                                                                                                                    | `ONLY=SessionTurn-find-F6-session-started sh specs/session-turn-check.sh`                                             | session-turn F6; вход 1                        |
-| I-10 | ничего: замер реплея в Trace мёртв, реплея нет                       | `message.received` не шлётся (`tool-loop.ts:318-322` идёт за `turn.started`); `agent/hooks/trace.ts:183-207`                                                                                                                             | `ONLY=SessionTurn-find-F7-message-received sh specs/session-turn-check.sh`                                            | session-turn F7; вход 1                        |
-| I-19 | ничего: HTTP-клиенты Ивы `inputResponses` не шлют                    | тело читается как `message`/`turnPolicy`, вместо ответа — ход с пустым сообщением (`server.ts:1051-1052`)                                                                                                                                | `sed -n 1051,1052p packages/iva-core/src/server.ts`                                                                   | вход 6 «`inputResponses`»                      |
-| I-24 | ничего: Ива задаёт порог в двух местах одинаково                     | статический `compaction.thresholdPercent` не читается, порог — из резолвера (`server.ts:454-460`); Ива — `agent/agent.ts:105`, `:121`                                                                                                    | `git grep -n thresholdPercent 1769793c -- packages/iva-core/src/server.ts packages/iva-core/src/tool-loop.ts` — пусто | вход 1                                         |
-| I-25 | ничего: потолок сессии снят намеренно (`d86a661a`); мёртвые хвосты   | атрибут `iva_session_limit_auto_continue` (`agent/lib/telegram-inbound.ts:371`) и ветка `session-limit` (`scripts/lib/reminder-turn.ts:249-263`) не нужны; `maxInputTokensPerSession` только в типе (`types.ts:589`)                     | `git grep -n iva_session_limit 1769793c -- packages/iva-core/src` — пусто                                             | вход 1 (2 строки), класс T2334 `session-limit` |
-| I-26 | ничего: хвост тяжелее, пары вызов/результат целы                     | хвост хранит `tool`-сообщения (`compaction.ts:217-225`); eve — `harness/compaction.ts:398-420`                                                                                                                                           | `sed -n 217,225p packages/iva-core/src/compaction.ts`                                                                 | вход 19                                        |
-| I-27 | ничего: глоссарий отстал от кода                                     | `CONTEXT.md:133-137` против `/compact` сразу (`server.ts:726-883`) и фоновой свёртки (`tool-loop.ts:481-535`)                                                                                                                            | `sed -n 133,137p CONTEXT.md`                                                                                          | вход 19                                        |
-| I-28 | ничего: Ива переписана под ответ `compacted`/`nothing_to_compact`    | `/compact` сворачивает сразу (`server.ts:726-883`); `agent/lib/telegram-compact-route.ts:26-50`                                                                                                                                          | `sed -n 26,50p agent/lib/telegram-compact-route.ts`                                                                   | вход 2                                         |
-| I-35 | ничего: Ива `meta` не читает                                         | `meta` не ставится (`types.ts:564`)                                                                                                                                                                                                      | `git grep -n "meta:" 1769793c -- packages/iva-core/src/server.ts` — пусто                                             | вход 11                                        |
-| I-36 | ничего: ветки `subagent.event` мертвы                                | событие не шлётся; `agent/hooks/trace.ts:547-552`, `agent/hooks/usage.ts:147-170`                                                                                                                                                        | `git grep -n subagent.event 1769793c -- packages/iva-core/src` — только типы                                          | вход 11                                        |
-| I-44 | ничего: Ива `reject` не шлёт                                         | значение в типе (`types.ts:106`), уходит как `queue` (`server.ts:709`)                                                                                                                                                                   | `git grep -n '"reject"' 1769793c -- agent scripts services bin`                                                       | вход 5                                         |
-| I-45 | ничего: Ива `clear()` не зовёт                                       | отвечает `cleared` без действия (`server.ts:895`, `:934`)                                                                                                                                                                                | `sed -n 895p packages/iva-core/src/server.ts`                                                                         | вход 5                                         |
-| I-46 | ничего: задач сессии в iva-core нет                                  | `tasks: true` не читается (`server.ts:894`, `:943-946`); Ива просит каскад (`agent/lib/eve-cancel.ts:29-33`)                                                                                                                             | `sed -n 943,946p packages/iva-core/src/server.ts`                                                                     | вход 5                                         |
-| I-48 | ничего: Ива шлёт только `queue`/`steer`                              | любая строка `turnPolicy` — 202 (`server.ts:1051-1058`); eve — 400 (`eve-channel/request.ts:387-394`)                                                                                                                                    | `sed -n 1051,1058p packages/iva-core/src/server.ts`                                                                   | вход 6                                         |
-| I-49 | ничего: клиенты смотрят только статус                                | любое исключение стратегии — голый 401 (`packages/iva-core/src/auth.ts:68-79`)                                                                                                                                                           | `sed -n 68,79p packages/iva-core/src/auth.ts`                                                                         | вход 7                                         |
-| I-50 | ничего на бою: под `eve dev` нелокальный `Host` — 401                | `localDev` требует loopback в `Host`, `principalType: "developer"` (`auth.ts:35-50`)                                                                                                                                                     | `sed -n 35,50p packages/iva-core/src/auth.ts`                                                                         | вход 7                                         |
-| I-51 | ничего: self-host `VERCEL_ENV` не задаёт                             | `placeholderAuth` всегда `null` (`auth.ts:53-55`)                                                                                                                                                                                        | `sed -n 53,55p packages/iva-core/src/auth.ts`                                                                         | вход 7                                         |
-| I-52 | ничего: bearer Ивы не OIDC-токен                                     | `vercelOidc` всегда `null` (`auth.ts:57-59`)                                                                                                                                                                                             | `sed -n 57,59p packages/iva-core/src/auth.ts`                                                                         | вход 7                                         |
-| I-54 | ничего: держит фильтр Ивы (`agent/lib/telegram-inbound.ts:251`)      | сообщения ботов идут в `onMessage` (`packages/iva-core/src/telegram.ts:906-922`)                                                                                                                                                         | `sed -n 906,922p packages/iva-core/src/telegram.ts`                                                                   | вход 8                                         |
-| I-56 | ничего: Ива качает файлы сама (`agent/channels/telegram.ts:591-596`) | `fetchFile` только в типах                                                                                                                                                                                                               | `git grep -n fetchFile 1769793c -- packages/iva-core/src`                                                             | вход 8                                         |
-| I-57 | ничего: Ива не использует                                            | у канала нет `receive`                                                                                                                                                                                                                   | `git grep -n "receive(" 1769793c -- packages/iva-core/src/telegram.ts` — пусто                                        | вход 8                                         |
-| I-58 | ничего: прокси плагинов и userbot — streamable HTTP                  | клиент шлёт только `POST` (`packages/iva-core/src/mcp-client.ts:59`), ответ SSE читает, но на 400/404/405 на SSE-транспорт не переходит — 400/404 считаются потерей сессии (`:113-114`); eve — `runtime/connections/mcp-client.ts:73-89` | `sed -n 59p packages/iva-core/src/mcp-client.ts; sed -n 113,114p packages/iva-core/src/mcp-client.ts`                 | вход 9                                         |
-| I-60 | ничего: `setup()` Ивы ловит ошибки сам                               | ошибка `setup()` пишется в журнал, сервер стартует (`server.ts:365-369`)                                                                                                                                                                 | `sed -n 365,369p packages/iva-core/src/server.ts`                                                                     | вход 13                                        |
-| I-61 | ничего сейчас; OTel к ходам модели подключить нечем                  | `experimental_telemetry` нет (`tool-loop.ts:355-361`)                                                                                                                                                                                    | `git grep -n experimental_telemetry 1769793c -- packages/iva-core/src` — пусто                                        | вход 13                                        |
-| I-65 | ничего: все четыре расписания Ивы — `run({ waitUntil })`             | тип знает только `cron` и `run` (`types.ts:604-608`); eve — `channel/schedule.ts:42-48`, `:82-90`                                                                                                                                        | `sed -n 604,608p packages/iva-core/src/types.ts`                                                                      | вход 16                                        |
-| I-69 | ничего: `reasoning.completed` читает только Trace                    | iva-core шлёт только дельты `reasoning.appended` (`packages/iva-core/src/tool-loop.ts:396`), журнал сессии их не хранит (`sessions.ts:166`), итогового `reasoning.completed` нет; на c1 у eve 142 события, у iva-core 0                  | `ssh c1 python3 - < docs/state-machines/reconcile/live-c1.py` → `[T1]` `reasoning.completed: eve=142 core=0`          | сверка T2381, живая Ива                        |
+| I-09 | ничего: `session.started` читает только Trace                        | первое событие сессии — `turn.started` (`packages/iva-core/src/server.ts:527-532`); eve — `harness/emission.ts:85-87`                                                                                                                    | `ONLY=SessionTurn-find-F6-session-started sh specs/session-turn-check.sh`                                             | session-turn F6; вход 1; подтверждено Neon (SM-02)          |
+| I-10 | ничего: замер реплея в Trace мёртв, реплея нет                       | `message.received` не шлётся (`tool-loop.ts:318-322` идёт за `turn.started`); `agent/hooks/trace.ts:183-207`                                                                                                                             | `ONLY=SessionTurn-find-F7-message-received sh specs/session-turn-check.sh`                                            | session-turn F7; вход 1; подтверждено Neon (SM-02)          |
+| I-19 | ничего: HTTP-клиенты Ивы `inputResponses` не шлют                    | тело читается как `message`/`turnPolicy`, вместо ответа — ход с пустым сообщением (`server.ts:1051-1052`)                                                                                                                                | `sed -n 1051,1052p packages/iva-core/src/server.ts`                                                                   | вход 6 «`inputResponses`»                                   |
+| I-24 | ничего: Ива задаёт порог в двух местах одинаково                     | статический `compaction.thresholdPercent` не читается, порог — из резолвера (`server.ts:454-460`); Ива — `agent/agent.ts:105`, `:121`                                                                                                    | `git grep -n thresholdPercent 1769793c -- packages/iva-core/src/server.ts packages/iva-core/src/tool-loop.ts` — пусто | вход 1; подтверждено Neon (SM-12)                           |
+| I-25 | ничего: потолок сессии снят намеренно (`d86a661a`); мёртвые хвосты   | атрибут `iva_session_limit_auto_continue` (`agent/lib/telegram-inbound.ts:371`) не нужен; ветка `session-limit` в `scripts/lib/reminder-turn.ts` снята в T2391; `maxInputTokensPerSession` только в типе (`types.ts:589`)                     | `git grep -n iva_session_limit 1769793c -- packages/iva-core/src` — пусто                                             | вход 1 (2 строки), класс T2334; подтверждено Neon (SM-10)   |
+| I-26 | ничего: хвост тяжелее, пары вызов/результат целы                     | хвост хранит `tool`-сообщения (`compaction.ts:217-225`); eve — `harness/compaction.ts:398-420`                                                                                                                                           | `sed -n 217,225p packages/iva-core/src/compaction.ts`                                                                 | вход 19                                                     |
+| I-27 | ничего: глоссарий отстал от кода                                     | `CONTEXT.md:133-137` против `/compact` сразу (`server.ts:726-883`) и фоновой свёртки (`tool-loop.ts:481-535`)                                                                                                                            | `sed -n 133,137p CONTEXT.md`                                                                                          | вход 19                                                     |
+| I-28 | ничего: Ива переписана под ответ `compacted`/`nothing_to_compact`    | `/compact` сворачивает сразу (`server.ts:726-883`); `agent/lib/telegram-compact-route.ts:26-50`                                                                                                                                          | `sed -n 26,50p agent/lib/telegram-compact-route.ts`                                                                   | вход 2; подтверждено Neon (SM-12)                           |
+| I-35 | ничего: Ива `meta` не читает                                         | `meta` не ставится (`types.ts:564`)                                                                                                                                                                                                      | `git grep -n "meta:" 1769793c -- packages/iva-core/src/server.ts` — пусто                                             | вход 11                                                     |
+| I-36 | ничего: ветки `subagent.event` мертвы                                | событие не шлётся, `ctx.session.parent` нет; `agent/hooks/trace.ts:547-552`, `agent/hooks/usage.ts:147-170`                                                                                                                              | `git grep -n subagent.event 1769793c -- packages/iva-core/src` — только типы                                          | вход 11; подтверждено Neon (SM-22)                          |
+| I-44 | ничего: Ива `reject` не шлёт                                         | значение в типе (`types.ts:106`), уходит как `queue` (`server.ts:709`)                                                                                                                                                                   | `git grep -n '"reject"' 1769793c -- agent scripts services bin`                                                       | вход 5; подтверждено Neon (SM-05)                           |
+| I-45 | ничего: Ива `clear()` не зовёт                                       | отвечает `cleared` без действия (`server.ts:895`, `:934`)                                                                                                                                                                                | `sed -n 895p packages/iva-core/src/server.ts`                                                                         | вход 5; подтверждено Neon (SM-07)                           |
+| I-46 | ничего: задач сессии в iva-core нет                                  | `tasks: true` не читается (`server.ts:894`, `:943-946`); Ива просит каскад (`agent/lib/eve-cancel.ts:29-33`)                                                                                                                             | `sed -n 943,946p packages/iva-core/src/server.ts`                                                                     | вход 5; подтверждено Neon (SM-04)                           |
+| I-48 | ничего: Ива шлёт только `queue`/`steer`                              | любая строка `turnPolicy` — 202 (`server.ts:1051-1058`); eve — 400 (`eve-channel/request.ts:387-394`)                                                                                                                                    | `sed -n 1051,1058p packages/iva-core/src/server.ts`                                                                   | вход 6                                                      |
+| I-49 | ничего: клиенты смотрят только статус                                | любое исключение стратегии — голый 401 без `WWW-Authenticate` (`packages/iva-core/src/auth.ts:68-79`)                                                                                                                                    | `sed -n 68,79p packages/iva-core/src/auth.ts`                                                                         | вход 7; подтверждено Neon (SM-27)                           |
+| I-50 | ничего на бою: под `eve dev` нелокальный `Host` — 401                | `localDev` требует loopback в `Host`, `principalType: "developer"` (`auth.ts:35-50`)                                                                                                                                                     | `sed -n 35,50p packages/iva-core/src/auth.ts`                                                                         | вход 7                                                      |
+| I-51 | ничего: self-host `VERCEL_ENV` не задаёт                             | `placeholderAuth` всегда `null` (`auth.ts:53-55`)                                                                                                                                                                                        | `sed -n 53,55p packages/iva-core/src/auth.ts`                                                                         | вход 7; подтверждено Neon (SM-27)                           |
+| I-52 | ничего: bearer Ивы не OIDC-токен                                     | `vercelOidc` всегда `null` (`auth.ts:57-59`)                                                                                                                                                                                             | `sed -n 57,59p packages/iva-core/src/auth.ts`                                                                         | вход 7; подтверждено Neon (SM-27)                           |
+| I-54 | ничего: держит фильтр Ивы (`agent/lib/telegram-inbound.ts:251`)      | сообщения ботов идут в `onMessage` (`packages/iva-core/src/telegram.ts:906-922`)                                                                                                                                                         | `sed -n 906,922p packages/iva-core/src/telegram.ts`                                                                   | вход 8; подтверждено Neon (SM-25)                           |
+| I-56 | ничего: Ива качает файлы сама (`agent/channels/telegram.ts:591-596`) | `fetchFile` только в типах                                                                                                                                                                                                               | `git grep -n fetchFile 1769793c -- packages/iva-core/src`                                                             | вход 8; подтверждено Neon (SM-24)                           |
+| I-57 | ничего: Ива не использует                                            | у канала нет `receive`                                                                                                                                                                                                                   | `git grep -n "receive(" 1769793c -- packages/iva-core/src/telegram.ts` — пусто                                        | вход 8; подтверждено Neon (SM-24)                           |
+| I-58 | ничего: прокси плагинов и userbot — streamable HTTP                  | клиент шлёт только `POST` (`packages/iva-core/src/mcp-client.ts:59`), ответ SSE читает, но на 400/404/405 на SSE-транспорт не переходит — 400/404 считаются потерей сессии (`:113-114`); eve — `runtime/connections/mcp-client.ts:73-89` | `sed -n 59p packages/iva-core/src/mcp-client.ts; sed -n 113,114p packages/iva-core/src/mcp-client.ts`                 | вход 9; подтверждено Neon (SM-21)                           |
+| I-60 | ничего: `setup()` Ивы ловит ошибки сам                               | ошибка `setup()` пишется в журнал, сервер стартует (`server.ts:365-369`)                                                                                                                                                                 | `sed -n 365,369p packages/iva-core/src/server.ts`                                                                     | вход 13                                                     |
+| I-61 | ничего сейчас; OTel к ходам модели подключить нечем                  | `experimental_telemetry` нет (`tool-loop.ts:355-361`)                                                                                                                                                                                    | `git grep -n experimental_telemetry 1769793c -- packages/iva-core/src` — пусто                                        | вход 13; подтверждено Neon (SM-28)                          |
+| I-65 | ничего: все четыре расписания Ивы — `run({ waitUntil })`             | тип знает только `cron` и `run` (`types.ts:604-608`); eve — `channel/schedule.ts:42-48`, `:82-90`                                                                                                                                        | `sed -n 604,608p packages/iva-core/src/types.ts`                                                                      | вход 16                                                     |
+| I-69 | ничего: `reasoning.completed` читает только Trace                    | iva-core шлёт только дельты `reasoning.appended` (`packages/iva-core/src/tool-loop.ts:396`), журнал сессии их не хранит (`sessions.ts:166`), итогового `reasoning.completed` нет; на c1 у eve 142 события, у iva-core 0                  | `ssh c1 python3 - < docs/state-machines/reconcile/live-c1.py` → `[T1]` `reasoning.completed: eve=142 core=0`          | сверка T2381, живая Ива                                     |
+| I-85 | ничего: Ива task-режим не использует                                 | на `9c3671b5` успешный ход всегда кончается `session.waiting` (`packages/iva-core/src/server.ts:668-683`); `session.completed` только в проверке границы потока (`server.ts:1144`), нигде не испускается; eve — `harness/emission.ts:214-240` | `git grep -n "session\.completed" 9c3671b5 -- packages/iva-core/src` (только `server.ts:1144` и `types.ts`)           | сверка T2377 (источник: Neon, SM-02); вход 1                |
+| I-86 | ничего: HTTP-клиенты Ивы не шлют `turnPolicy` через `/send`          | на `9c3671b5` `POST /eve/v1/session/:id/send` читает только `body.message` (`packages/iva-core/src/server.ts:1223-1224`), `AttachedSession.send` не передаёт `turnPolicy` (`packages/iva-core/src/client.ts:272-278`)                      | `sed -n 1223,1224p packages/iva-core/src/server.ts; sed -n 272,278p packages/iva-core/src/client.ts`                  | сверка T2377 (источник: Neon, SM-05); вход 5                |
+| I-87 | ничего: HTTP-клиенты Ивы не шлют `context`/`mode`/`outputSchema`     | на `9c3671b5` `POST /eve/v1/session` читает только `body.message` (`packages/iva-core/src/server.ts:1081-1084`); поля `context`, `mode`, `outputSchema`, `capabilities`, `callback` игнорируются; eve — `eve-channel/index.ts:249-286`   | `sed -n 1081,1088p packages/iva-core/src/server.ts`                                                                   | сверка T2377 (источник: Neon, SM-26); вход 6                |
+| I-88 | ничего: инструкции Ивы не требуют фильтра по имени связи             | на `9c3671b5` `connection_search` принимает только `{ query, limit }` (`packages/iva-core/src/tool-broker.ts:327-337`, `:479-496`), без параметра `connection`; eve — `execution/tools/connection-search.ts:43-58`                         | `sed -n 327,337p packages/iva-core/src/tool-broker.ts; sed -n 479,496p packages/iva-core/src/tool-broker.ts`          | сверка T2377 (источник: Neon, SM-21); вход 9                |
+| I-89 | ничего сверх I-68: плагины с простыми тулами грузятся (T2388)        | на `9c3671b5` `eve extension build` (`packages/iva-core/bin/eve.js:160-205`) собирает `dist/index.mjs` разбором имён файлов без полной компиляции `tsc`; eve — `cli/commands/extension-build.ts:21-45`                                     | `sed -n 160,195p packages/iva-core/bin/eve.js`                                                                        | сверка T2377 (источник: Neon, SM-20); вход 10 (с I-68)      |
+| I-90 | ничего: у Ивы один канал `telegram`, `metadata` не читается          | на `9c3671b5` `from(token)` не добавляет `${channelName}:` (`packages/iva-core/src/server.ts:965-983`; eve — `channel/channel-address.ts:79`); `ctx.channel` — только `{ kind }` (`server.ts:448`, `:566`); `opts.attachments` не читаются (`server.ts:530-562`) | `sed -n 965,976p packages/iva-core/src/server.ts; sed -n 448p packages/iva-core/src/server.ts; sed -n 566p packages/iva-core/src/server.ts` | сверка T2377 (источник: Neon, SM-24); P2 «Состояние канала» |
+| I-91 | ничего на бою: штатно грузит `agent/`; риск — коллизии и тесты       | на `9c3671b5` модульный синглтон `tsResolveHookInstalled` + `registerHooks` (`packages/iva-core/src/server.ts:8-37`, `:200`) глобально подменяет отсутствующие `.js` на `.ts` один раз на процесс Node.js                                | `sed -n 8,37p packages/iva-core/src/server.ts; sed -n 199,201p packages/iva-core/src/server.ts`                       | сверка T2377 (источник: Neon, NEW-09); P2 «ESM-резолвер»    |
 
-Номера I-01…I-70 сквозные с `FINDINGS.md` и `RECONCILE.md`; пропусков нет: I-09, I-10 и остальные записи
-оценки 1 (включая I-69) — в таблице выше, записи оценки 2–5 (включая I-67 из T2387, I-68 из T2388 и I-70 из
-T2398) — блоками выше. I-69 добавила сверка T2381 (`RECONCILE.md`) по живой Иве.
+Номера I-01…I-91 сквозные с `FINDINGS.md` и `RECONCILE.md`; пропусков нет: I-09, I-10 и остальные записи
+оценки 1 (включая I-69 из T2381 и I-85…I-91 из T2378) — в таблице выше, записи оценки 2–5 (включая I-67
+из T2387, I-68 из T2388, I-70 из T2398 и I-71…I-84 из T2378) — блоками выше. I-69 добавила сверка T2381
+(`RECONCILE.md`) по живой Иве; I-71…I-91 и пометки «подтверждено Neon» добавила сверка R285-C (T2378).

@@ -175,6 +175,7 @@ test(
       });
       assert.equal(turn.status, "failed");
       assert.equal(turn.cancelled, false);
-      assert.match(turn.message ?? "", new RegExp(TRANSIENT, "u"));
+      assert.match(turn.failure ?? "", new RegExp(TRANSIENT, "u"));
+      assert.equal(turn.message, undefined);
     }),
 );

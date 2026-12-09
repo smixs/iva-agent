@@ -29,7 +29,6 @@ for (const cause of [
         data: {
           sequence: 1,
           message: cause,
-          details: { semanticErrorId: "empty-model-response" },
         },
       },
     ];
@@ -37,7 +36,7 @@ for (const cause of [
     await f.flush();
     const row = await s.getHelper(a.id);
     assert.equal(row?.outcome, "failed");
-    assert.equal(row?.reason, "модель не дала ответа");
+    assert.equal(row?.reason, cause);
     assert.equal(row?.deliveredAt, null);
     const { readHelperOutcome, helperOutcomesMarkdown, discardHelperOutcomes } =
       await import("./helper-outcome.ts");
@@ -47,7 +46,7 @@ for (const cause of [
       reason: unknown;
     };
     assert.equal(body.outcome, "failed");
-    assert.equal(body.reason, "модель не дала ответа");
+    assert.equal(body.reason, cause);
     assert.match(
       await helperOutcomesMarkdown(chat),
       /прочитай helper outcome и расскажи/,
@@ -515,7 +514,7 @@ for (const snapshot of ["error", "garbage"])
     assert.equal(f.state.calls.filter((x) => x === "cancel").length, 2);
   });
 
-test("r339 helper step ceiling records a localized failure outcome", async (t) => {
+test("r339 helper failure records its cause", async (t) => {
   const { failedModelEvents } =
     await import("../../scripts/fixtures/reminder-events.test-fixture.ts");
   const f = await setup(t),
@@ -527,9 +526,7 @@ test("r339 helper step ceiling records a localized failure outcome", async (t) =
   assert.equal(result?.outcome, "failed");
   assert.equal(
     result?.reason,
-    process.env.AGENT_LANGUAGE === "en"
-      ? "Stopped after 40 steps without a final summary."
-      : "Остановилась на 40 шагах и не успела подвести итог.",
+    "upstream failure",
   );
   assert.equal(result?.deliveredAt, null);
 });
