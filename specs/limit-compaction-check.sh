@@ -19,8 +19,8 @@ META=$(mktemp -d) || exit 2
 trap 'rm -rf "$META"' EXIT
 failed=0
 
-check() { # spec config expected [-deadlock]
-  spec=$1; cfg=$2; expect=$3; dlflag=${4:-}
+check() { # config expected [-deadlock]; модуль — имя конфига до первого дефиса
+  cfg=$1; expect=$2; dlflag=${3:-}; spec=${cfg%%-*}
   log="$META/$cfg.log"
   # shellcheck disable=SC2086
   "$TLC" -workers "$WORKERS" $dlflag -metadir "$META/$cfg.states" -config "$cfg.cfg" "$spec.tla" >"$log" 2>&1
@@ -40,33 +40,31 @@ check() { # spec config expected [-deadlock]
   fi
 }
 
-A=AcpCompactionRotation
 # Код iva-core как есть: инварианты, которые он держит, живость и отсутствие тупиков.
-check $A $A none
+check AcpCompactionRotation none
 # Обещания eve включены: все девять инвариантов держатся.
-check $A $A-eve none
+check AcpCompactionRotation-eve none
 # Находки на коде как есть (красное ожидаемо; при починке кода станет FAIL — см. скилл).
-check $A $A-finding-stale-checkpoint CoreKeepsNewestCheckpoint -deadlock
-check $A $A-finding-compact-overlap SingleCompactionPerSession -deadlock
-check $A $A-finding-limit-no-text LimitTurnEndsWithText -deadlock
+check AcpCompactionRotation-finding-stale-checkpoint CoreKeepsNewestCheckpoint -deadlock
+check AcpCompactionRotation-finding-compact-overlap SingleCompactionPerSession -deadlock
+check AcpCompactionRotation-finding-limit-no-text LimitTurnEndsWithText -deadlock
 # Мутанты: каждый ломает одну защиту кода и обязан дать контрпример.
-check $A $A-no-atomic-store NoContextLoss -deadlock
-check $A $A-no-bg-guard SingleCompactionPerSession -deadlock
-check $A $A-early-erase-summary PendingSummaryDurableUntilDelivered -deadlock
-check $A $A-intervening-wipes-summary PendingSummaryDurableUntilDelivered -deadlock
-check $A $A-persist-bg-flag NoZombieBgInFlight -deadlock
-check $A $A-no-epoch-sync RotationAfterCompactionOrThreshold -deadlock
-check $A $A-no-threshold-rotation RotationAfterCompactionOrThreshold -deadlock
-check $A $A-stale-lock PostRestartTurnCompletes -deadlock
+check AcpCompactionRotation-no-atomic-store NoContextLoss -deadlock
+check AcpCompactionRotation-no-bg-guard SingleCompactionPerSession -deadlock
+check AcpCompactionRotation-early-erase-summary PendingSummaryDurableUntilDelivered -deadlock
+check AcpCompactionRotation-intervening-wipes-summary PendingSummaryDurableUntilDelivered -deadlock
+check AcpCompactionRotation-persist-bg-flag NoZombieBgInFlight -deadlock
+check AcpCompactionRotation-no-epoch-sync RotationAfterCompactionOrThreshold -deadlock
+check AcpCompactionRotation-no-threshold-rotation RotationAfterCompactionOrThreshold -deadlock
+check AcpCompactionRotation-stale-lock PostRestartTurnCompletes -deadlock
 
-T=TurnLimitCompaction
 # Обещание eve (лимит сессии с паузой и грантом) и режим iva-core (лимита нет).
-check $T $T none -deadlock
-check $T $T-hide-usage HiddenUsageIsRecorded -deadlock
-check $T $T-lose-grant GrantSurvivesCancel -deadlock
-check $T $T-iva-core none -deadlock
-check $T $T-iva-core-hide-usage HiddenUsageIsRecorded -deadlock
-check $T $T-iva-core-session-cap NeverParkedOnSessionLimit -deadlock
+check TurnLimitCompaction none -deadlock
+check TurnLimitCompaction-hide-usage HiddenUsageIsRecorded -deadlock
+check TurnLimitCompaction-lose-grant GrantSurvivesCancel -deadlock
+check TurnLimitCompaction-iva-core none -deadlock
+check TurnLimitCompaction-iva-core-hide-usage HiddenUsageIsRecorded -deadlock
+check TurnLimitCompaction-iva-core-session-cap NeverParkedOnSessionLimit -deadlock
 
 # Повтор на настоящем коде iva-core.
 if ! command -v node >/dev/null 2>&1; then
