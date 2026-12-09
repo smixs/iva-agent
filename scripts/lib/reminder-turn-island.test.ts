@@ -22,6 +22,7 @@ const ROOT = join(import.meta.dirname, "../..");
 // Весь статический граф обоих входов: сам ход, его политика (node:fs) и то, что тянет CLI.
 const ISLAND_FILES = [
   "packages/alert-state/index.ts",
+  "packages/iva-core/src/turn-outcome.ts",
   "scripts/lib/reminder-turn.ts",
   "scripts/lib/notice-policy.ts",
   "scripts/lib/env-file.ts",
@@ -36,7 +37,7 @@ const turn = await import(process.env.__TURN_URL);
 const cli = await import(process.env.__CLI_URL);
 const response = Object.assign(
   (async function* () {
-    yield { type: "message.completed", data: { message: "ок" } };
+    yield { type: "turn.completed", data: { outcome: { kind: "text", text: "ок" } } };
     yield { type: "session.completed" };
   })(),
   { cancel: () => Promise.resolve(), sessionId: "island-sess" },
@@ -75,6 +76,7 @@ const cmd = cli.createRemindCommand(
       Promise.resolve({
         status: "waiting",
         message: "ок",
+        outcome: { kind: "text", text: "ок" },
         feedback: () => Promise.resolve(),
       }),
   },

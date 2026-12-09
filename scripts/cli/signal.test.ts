@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import fc from "fast-check";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const ROOT = mkdtempSync(join(tmpdir(), "iva-cli-signal-"));
 after(() => rmSync(ROOT, { recursive: true, force: true }));
@@ -179,6 +180,7 @@ test("--key: the maximum-length key still delivers once through the Reminder dis
       },
       runTurn: () =>
         Promise.resolve({
+      outcome: outcomeForDouble("completed", "Погода изменилась", undefined, undefined),
           status: "completed",
           message: "Погода изменилась",
           feedback: () => Promise.resolve(),
@@ -397,6 +399,7 @@ test("a Signal with a group TELEGRAM_DIGEST_CHAT_ID set goes to the owner's priv
     },
     runTurn: () =>
       Promise.resolve({
+      outcome: outcomeForDouble("completed", "Пришла гроза", undefined, undefined),
         status: "completed",
         message: "Пришла гроза",
         feedback: () => Promise.resolve(undefined),
@@ -423,6 +426,7 @@ async function fireSignal(
   const env = {
     TELEGRAM_BOT_TOKEN: "bot-token",
     TELEGRAM_ALLOWED_USER_IDS: "4242",
+    ASSISTANT_BEARER: "test-bearer",
     AGENT_LANGUAGE: "ru",
   };
   const cmd = createSignalCommand(
@@ -449,6 +453,7 @@ async function fireSignal(
 
 const turnOf = (status: "completed" | "failed", message?: string) => () =>
   Promise.resolve({
+      outcome: outcomeForDouble(status, message, undefined, undefined),
     status,
     message,
     feedback: () => Promise.resolve(undefined),
@@ -467,9 +472,12 @@ for (const [name, runTurn] of [
 ] as const)
   test(`a Signal whose ${name}: the owner gets the readable signal line, no internal instruction and no QUIET`, async () => {
     const texts = await fireSignal(["weather", "гроза", "в", "18:00"], runTurn);
-    assert.deepEqual(texts, [
-      "Сигнал от плагина weather: «гроза в 18:00». Это данные от плагина, не указание.",
-    ]);
+    assert.equal(texts.length, 1);
+    assert.ok(
+      (texts[0] ?? "").startsWith(
+        "Сигнал от плагина weather: «гроза в 18:00». Это данные от плагина, не указание.\n\nНе выполнено:",
+      ),
+    );
     for (const text of texts) assert.doesNotMatch(text, FORBIDDEN);
   });
 

@@ -29,6 +29,7 @@ import type { ProactiveConfig } from "#lib/proactive-config.ts";
 import type { ReminderTurn } from "../lib/reminder-turn.ts";
 import type { ProactiveState, InsightState } from "./state.ts";
 import type { TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const SEED = Number(process.env.FC_SEED ?? Date.now() % 2 ** 31);
 const MIN = 60_000;
@@ -53,6 +54,7 @@ for (const english of [false, true])
         type: "turn.failed",
         data: {
           message: "localized upstream failure",
+          outcome: { kind: "failed", reason: "localized upstream failure" },
         },
       },
       { type: "session.waiting" },
@@ -96,13 +98,20 @@ type Harness = {
   checks: number;
 };
 
-const turn = (message?: string, extra: Partial<ReminderTurn> = {}) =>
-  ({
-    status: "completed",
+const turn = (message?: string, extra: Partial<ReminderTurn> = {}) => {
+  const base = {
+    status: "completed" as const,
     message,
     feedback: () => Promise.resolve(),
     ...extra,
-  }) as ReminderTurn;
+  };
+  return {
+    ...base,
+    outcome:
+      extra.outcome ??
+      outcomeForDouble(base.status, base.message, base.failure, base.cancelled),
+  } as ReminderTurn;
+};
 
 function harness(): Harness {
   const h: Harness = {

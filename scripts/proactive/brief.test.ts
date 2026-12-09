@@ -24,6 +24,10 @@ import type { ReminderTurn } from "../lib/reminder-turn.ts";
 import type { WatchItem } from "./precheck.ts";
 import type { ProactiveState } from "./state.ts";
 import type { TickDeps } from "./tick.ts";
+import {
+  eventsWithCoreOutcomes,
+  outcomeForDouble,
+} from "../fixtures/turn-outcome.test-fixture.ts";
 
 const SEED = Number(process.env.FC_SEED ?? Date.now() % 2 ** 31);
 const MIN = 60_000;
@@ -41,15 +45,17 @@ for (const english of [false, true])
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness();
     h.english = english;
-    h.reply = await reminderFromEvents([
-      {
-        type: "turn.failed",
-        data: {
-          message: "The model did not return a response",
+    h.reply = await reminderFromEvents(
+      eventsWithCoreOutcomes([
+        {
+          type: "turn.failed",
+          data: {
+            message: "The model did not return a response",
+          },
         },
-      },
-      { type: "session.waiting" },
-    ]);
+        { type: "session.waiting" },
+      ]),
+    );
     assert.equal(await runProactiveTick(at(8, 30), h.deps), 1);
     assert.deepEqual(h.sent, [
       {
@@ -81,6 +87,7 @@ function turn(
   status: ReminderTurn["status"] = "completed",
 ): ReminderTurn {
   return {
+      outcome: outcomeForDouble(status, message, undefined, undefined),
     status,
     ...(message === undefined ? {} : { message }),
     feedback: () => Promise.resolve(),

@@ -24,6 +24,7 @@ import type { ReminderTurn } from "../lib/reminder-turn.ts";
 import type { Source, SourceResult, Systemctl } from "./precheck.ts";
 import type { ProactiveState } from "./state.ts";
 import type { TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -50,6 +51,7 @@ type Harness = {
 
 function turn(message: string): ReminderTurn {
   return {
+      outcome: outcomeForDouble("completed", message, undefined, undefined),
     status: "completed",
     message,
     feedback: () => Promise.resolve(),
@@ -259,14 +261,14 @@ test("the turn about a failure fails → no throttle; the next run tells it", as
   h.reply = new Error("provider down");
   assert.equal(await runProactiveTick(NOON, h.deps), 1);
   assert.equal(h.prompts.length, 1);
-  assert.deepEqual(h.sent, []);
+  assert.deepEqual(h.sent, ["Обзор не собран: provider down."]);
   h.reply = turn("ещё раз");
   assert.equal(await runProactiveTick(NOON + HOUR, h.deps), 0);
   assert.equal(h.prompts.length, 2, "a failure: a double, not silence");
   // «ещё раз» сбой не называет — его строка идёт следом от кода.
-  assert.equal(h.sent[0], "ещё раз");
-  assert.match(h.sent[1] ?? "", /^a regular job failed: backup\.service/u);
-  assert.equal(h.sent.length, 2);
+  assert.equal(h.sent[1], "ещё раз");
+  assert.match(h.sent[2] ?? "", /^a regular job failed: backup\.service/u);
+  assert.equal(h.sent.length, 3);
 });
 
 test("a failure whose message was not delivered comes again on the next run", async () => {

@@ -19,6 +19,7 @@ import {
   type ProactiveState,
 } from "./state.ts";
 import { runProactiveTick, type TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const EVIDENCE = process.env.BIRTHDAY_TEST_ROOT ?? tmpdir();
 const NOW = Date.parse("2026-10-26T04:00:00Z"); // 09:00 в Ташкенте, Watch и Brief допустимы.
@@ -66,6 +67,7 @@ async function scenario(
     runTurn: (prompt, kind) => {
       prompts.push({ prompt, kind });
       return Promise.resolve({
+      outcome: outcomeForDouble("completed", body(birthdays), undefined, undefined),
         status: "completed",
         message: body(birthdays),
         feedback: () => Promise.resolve(),
@@ -172,6 +174,7 @@ test("PR382 P2: QUIET is not a birthday delivery acknowledgement", async () => {
       ...deps,
       runTurn: () =>
         Promise.resolve({
+      outcome: outcomeForDouble("completed", "QUIET", undefined, undefined),
           status: "completed",
           message: "QUIET",
           feedback: () => Promise.resolve(),
@@ -258,6 +261,7 @@ test("PR382 P2: failed generated Brief and QUIET Watch retain a retry after rest
       runTurn: (prompt, kind) => {
         prompts.push({ prompt, kind });
         return Promise.resolve({
+      outcome: outcomeForDouble("completed", kind === "brief" ? body(data()) : "QUIET", undefined, undefined),
           status: "completed",
           message: kind === "brief" ? body(data()) : "QUIET",
           feedback: () => Promise.resolve(),
@@ -278,6 +282,7 @@ test("PR382 P2: failed generated Brief and QUIET Watch retain a retry after rest
 const SEED = Number(process.env.FC_SEED ?? 20261026);
 const turn = (message: string): Promise<ReminderTurn> =>
   Promise.resolve({
+      outcome: outcomeForDouble("completed", message, undefined, undefined),
     status: "completed",
     message,
     feedback: () => Promise.resolve(),
@@ -613,6 +618,7 @@ test("an ordinary failed Brief still permits Watch", async () => {
         prompts.push({ prompt, kind });
         return kind === "brief"
           ? Promise.resolve({
+      outcome: outcomeForDouble("failed", "fixture model failure", undefined, undefined),
               status: "failed",
               message: "fixture model failure",
               feedback: () => Promise.resolve(),

@@ -13,6 +13,7 @@ import {
   readProactiveState,
   type ProactiveState,
 } from "./state.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const SEED = Number(process.env.FC_SEED ?? Date.now() % 2 ** 31);
 const ROOT = mkdtempSync(join(tmpdir(), "iva-proactive-state-"));
@@ -275,6 +276,7 @@ test(`Watch and Brief writes carry insight.tree byte for byte on any sequence of
             ],
             runTurn: () =>
               Promise.resolve({
+      outcome: outcomeForDouble("completed", run.reply, undefined, undefined),
                 status: "completed",
                 message: run.reply,
                 feedback: () => Promise.resolve(),

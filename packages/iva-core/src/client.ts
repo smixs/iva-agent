@@ -1,6 +1,8 @@
 import type { CompactSessionResult, MessageStreamEvent } from "./types.ts";
+import { failedTurnOutcome, outcomeFromFinalText, readTurnOutcome, type TurnOutcome } from "./turn-outcome.ts";
 
-export type { MessageStreamEvent };
+export type { MessageStreamEvent, TurnOutcome };
+export { failedTurnOutcome, outcomeFromFinalText, readTurnOutcome };
 
 export class ClientError extends Error {
   readonly status: number;
@@ -22,7 +24,11 @@ export interface ClientOptions {
 
 export type StreamHandle = AsyncIterable<MessageStreamEvent> & {
   readonly sessionId: string;
-  result(): Promise<{ readonly message?: string; readonly status?: string }>;
+  result(): Promise<{
+    readonly outcome: TurnOutcome;
+    readonly message?: string;
+    readonly status?: string;
+  }>;
   cancel(): Promise<Record<string, unknown>>;
 };
 
@@ -221,7 +227,11 @@ export class Client {
       opts: { readonly method: string; readonly body?: Record<string, unknown>; readonly signal?: AbortSignal },
     ) => this.requestJson(path, opts);
     const host = this.host;
-    let cachedPromise: Promise<{ readonly message?: string; readonly status?: string }> | null = null;
+    let cachedPromise: Promise<{
+      readonly outcome: TurnOutcome;
+      readonly message?: string;
+      readonly status?: string;
+    }> | null = null;
     async function* iterate(): AsyncGenerator<MessageStreamEvent> {
       const headers = await buildHeaders({ accept: "application/x-ndjson, text/event-stream" });
       delete headers["content-type"];
@@ -241,17 +251,16 @@ export class Client {
       sessionId,
       result: () => {
         cachedPromise ??= (async () => {
-          let lastMessage: string | undefined;
+          let outcome: TurnOutcome | undefined;
           let lastStatus: string | undefined;
           for await (const ev of iterate()) {
-            if (ev.type === "message.completed" && typeof ev.data?.message === "string") {
-              lastMessage = ev.data.message;
-            }
-            if (ev.type === "turn.completed") lastStatus = "completed";
-            else if (ev.type === "turn.failed") lastStatus = "failed";
-            else if (ev.type === "turn.cancelled") lastStatus = "cancelled";
+            if (ev.type !== "turn.completed" && ev.type !== "turn.failed" && ev.type !== "turn.cancelled") continue;
+            lastStatus = ev.type === "turn.completed" ? "completed" : ev.type === "turn.failed" ? "failed" : "cancelled";
+            outcome ??= readTurnOutcome(ev.data?.outcome) ??
+              failedTurnOutcome("the turn ended without its core outcome", { cancelled: ev.type === "turn.cancelled" });
           }
-          return { message: lastMessage, status: lastStatus };
+          outcome ??= failedTurnOutcome("the event stream ended before the turn outcome");
+          return { outcome, ...(outcome.kind === "text" ? { message: outcome.text } : {}), status: lastStatus };
         })();
         return cachedPromise;
       },

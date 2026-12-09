@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
 import { classicScreen } from "../telegram-buttons.ts";
+import { outcomeForDouble } from "../../fixtures/turn-outcome.test-fixture.ts";
 
 // settings.ts берёт каталог данных из окружения на импорте — задаём ДО загрузки экрана,
 // чтобы тумблер не тронул настоящий data/ (тот же приём, что в lang.test.ts).
@@ -545,6 +546,7 @@ test("settings drive CLI, menu and tick despite legacy state times (seed 2026101
             runTurn: (_prompt, source) => {
               turns.push(source);
               return Promise.resolve({
+      outcome: outcomeForDouble("completed", "QUIET", undefined, undefined),
                 status: "completed",
                 message: "QUIET",
                 feedback: () => Promise.resolve(),
