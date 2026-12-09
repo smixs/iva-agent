@@ -70,7 +70,7 @@ import {
 } from "../lib/reminder-turn.ts";
 import { sendTelegramHtml } from "../lib/telegram-send.ts";
 
-const USAGE = "usage: fire.ts <reminder id> [abandoned]";
+const USAGE = "usage: fire.ts <reminder id> [abandoned | running <minutes>]";
 /** Сколько текста строки называет Alert: по нему владелец узнаёт напоминание. */
 const ALERT_EXCERPT = 200;
 
@@ -452,6 +452,11 @@ async function agentOutcome(
       watch: chatWatch(row, target, deps, (stopped) => {
         ownerStopped = stopped;
       }),
+      // Событийная сверка состояния у сервера по сигналу от тика напоминания (P1).
+      reconcile: (check) => {
+        process.on("SIGHUP", check);
+        return () => process.removeListener("SIGHUP", check);
+      },
     });
     return {
       ...replyOf(turn, fallbackFor, allowQuiet, tr),
@@ -783,6 +788,39 @@ async function loadRow(id: string, deps: Wiring): Promise<Reminder | number> {
 }
 
 /**
+ * Уведомление владельцу на следующем тике напоминания, пока прошлый ход ещё жив на сервере (P2).
+ * Строку в таблице не закрывает: настоящий исход допишет идущий ход.
+ */
+async function notifyStillRunning(
+  id: string,
+  minutesArg: string | undefined,
+  deps: Wiring,
+): Promise<number> {
+  const row = await loadRow(id, deps);
+  if (typeof row === "number") return row;
+  const routed = route(row, deps);
+  if (!("target" in routed)) {
+    deps.log(`reminders: ${row.id} running notice not delivered: ${routed.reason}`);
+    return 1;
+  }
+  const parsed = Number(minutesArg);
+  const minutes =
+    Number.isFinite(parsed) && parsed >= 1
+      ? Math.round(parsed)
+      : Math.max(
+          1,
+          Math.round((deps.now() - (row.firedAt ?? deps.now())) / 60_000),
+        );
+  const tr = await deps.translator(deps.env);
+  const text = tr(
+    `Reminder ${row.id}: previous turn has been running for ${minutes} minutes, /stop will cancel it.`,
+    `Напоминание ${row.id}: прошлый ход идёт ${minutes} минут, /stop снимет.`,
+  );
+  const sent = await deliver(row, routed.target, text, deps);
+  return sent.delivered ? 0 : 1;
+}
+
+/**
  * Одно срабатывание. Возвращает код выхода вместо process.exit: так его проверяет тест, а
  * точку входа закрывает нижний `isEntrypoint`.
  */
@@ -790,20 +828,33 @@ export async function runReminderFire(
   id: string,
   dependencies?: ReminderFireDependencies,
   mode?: string,
+  detail?: string,
 ): Promise<number> {
-  if (id.trim() === "" || (mode !== undefined && mode !== "abandoned")) {
+  if (
+    id.trim() === "" ||
+    (mode !== undefined && mode !== "abandoned" && mode !== "running")
+  ) {
     console.error(USAGE);
     return 2;
   }
   const deps: Wiring = { ...DEFAULTS, ...dependencies };
   if (mode === "abandoned") return retryAbandoned(id, deps);
+  if (mode === "running") return notifyStillRunning(id, detail, deps);
   const row = await loadRow(id, deps);
   if (typeof row === "number") return row;
   await fireRow(row, deps);
   return 0;
 }
 
-if (isEntrypoint(import.meta.url))
+if (isEntrypoint(import.meta.url)) {
+  // Гасим дефолтный SIGHUP до входа в ход и после него: сигнал нужен только для сверки.
+  process.on("SIGHUP", () => {});
   process.exit(
-    await runReminderFire(process.argv[2] ?? "", undefined, process.argv[3]),
+    await runReminderFire(
+      process.argv[2] ?? "",
+      undefined,
+      process.argv[3],
+      process.argv[4],
+    ),
   );
+}

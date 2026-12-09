@@ -84,7 +84,13 @@ export type TurnStreamEvent = {
 /** Ответ хода: события сессии и её идентификатор — по нему её гасит стоп из чата. */
 type TurnResponse = AsyncIterable<TurnStreamEvent> & {
   cancel(): Promise<unknown>;
+  close?(): void;
   readonly sessionId: string;
+};
+
+export type ReminderSessionStatus = {
+  readonly status: string;
+  readonly events?: readonly TurnStreamEvent[];
 };
 
 export type ReminderClient = {
@@ -96,6 +102,10 @@ export type ReminderClient = {
         /** Остановка хода сессии вместе с порождёнными им задачами (session.cancel у eve). */
         cancel(options: { readonly tasks: boolean }): Promise<unknown>;
         reset(options: { readonly reason: string }): Promise<unknown>;
+        /** Состояние сессии на сервере (/snapshot); null — 404 (сессии нет). */
+        status?(options?: {
+          readonly signal?: AbortSignal;
+        }): Promise<ReminderSessionStatus | null>;
       };
     }>;
   };
@@ -159,6 +169,16 @@ export function describeTurnFailure(
     return tr("the turn did not fit its deadline", "ход не уложился в срок");
   if (failure === "the model returned an empty reply")
     return tr("the model returned an empty reply", "модель вернула пустой ответ");
+  if (failure === "session not found on the server")
+    return tr(
+      "the session is no longer on the server",
+      "сессии больше нет на сервере",
+    );
+  if (failure === "turn is not running on the server")
+    return tr(
+      "the turn is no longer running on the server",
+      "ход на сервере уже не идёт",
+    );
   return tr(`the turn failed: ${failure}`, `ход упал: ${failure}`);
 }
 
@@ -297,25 +317,128 @@ async function defaultCreateClient(
   return new Client(options);
 }
 
+const SERVER_STATUS_TIMEOUT_MS = 10_000;
+
 /**
- * Чтение стрима хода: сторожа тишины нет (D4849, W1078) — ход кончается только ответом,
- * ошибкой, закрытием потока или отменой снаружи.
+ * Сверка состояния хода у сервера по событию (тик напоминания, закрытие/ошибка потока).
+ * Живой ход (running) и временный сбой запроса ход не трогают (P3); отсутствие сессии (404)
+ * или завершённый без событий ход (status !== "running") возвращают фактический итог (P1).
+ */
+async function reconcileWithServer(
+  session: Session,
+  state: TurnState,
+  log: (...args: unknown[]) => void,
+): Promise<TurnState | null> {
+  if (session.status === undefined) return null;
+  let snapshot: ReminderSessionStatus | null;
+  try {
+    snapshot = await session.status({
+      signal: AbortSignal.timeout(SERVER_STATUS_TIMEOUT_MS),
+    });
+  } catch (error) {
+    log("remind: server status check failed:", error);
+    return null;
+  }
+  if (snapshot === null) {
+    return {
+      ...state,
+      status: "failed",
+      outcome: failedTurnOutcome("session not found on the server"),
+    };
+  }
+  if (snapshot.status === "running") return null;
+  const folded = (snapshot.events ?? []).reduce(applyTurnEvent, state);
+  if (folded.outcome !== undefined) return folded;
+  return {
+    ...state,
+    status: "failed",
+    outcome: failedTurnOutcome("turn is not running on the server"),
+  };
+}
+
+/**
+ * Чтение стрима хода: сторожа тишины нет (D4849, W1078) — ход кончается ответом, ошибкой,
+ * закрытием потока, отменой снаружи или фактическим ответом сервера при событийной сверке.
  */
 async function readTurnStream(
   response: TurnResponse,
-  onEvent?: () => void,
+  session: Session,
+  options: {
+    readonly onEvent?: () => void;
+    readonly reconcile?: (check: () => void) => () => void;
+    readonly log: (...args: unknown[]) => void;
+  },
 ): Promise<TurnState> {
   let state = EMPTY_TURN;
-  try {
-    for await (const event of response) {
-      state = applyTurnEvent(state, event);
-      if (onEvent) onEvent();
+  let settled = false;
+  let checking = false;
+  let serverVerdict: TurnState | undefined;
+  let resolveVerdict: ((verdict: TurnState) => void) | undefined;
+  const verdictPromise = new Promise<TurnState>((resolve) => {
+    resolveVerdict = resolve;
+  });
+
+  const checkServer = () => {
+    if (settled || checking || state.outcome !== undefined) return;
+    checking = true;
+    void reconcileWithServer(session, state, options.log)
+      .then((verdict) => {
+        if (settled || verdict === null || state.outcome !== undefined) return;
+        serverVerdict = verdict;
+        response.close?.();
+        resolveVerdict?.(verdict);
+      })
+      .finally(() => {
+        checking = false;
+      });
+  };
+
+  const unsubscribe =
+    session.status !== undefined && options.reconcile !== undefined
+      ? options.reconcile(checkServer)
+      : undefined;
+
+  const consume = (async (): Promise<TurnState> => {
+    try {
+      for await (const event of response) {
+        state = applyTurnEvent(state, event);
+        if (options.onEvent) options.onEvent();
+      }
+    } catch (error) {
+      if (state.outcome !== undefined) return state;
+      if (serverVerdict !== undefined) return serverVerdict;
+      const recovered = await reconcileWithServer(session, state, options.log);
+      if (
+        recovered !== null &&
+        recovered.outcome !== undefined &&
+        recovered.outcome.kind !== "failed"
+      ) {
+        return recovered;
+      }
+      throw error;
     }
-  } catch (error) {
     if (state.outcome !== undefined) return state;
-    throw error;
+    if (serverVerdict !== undefined) return serverVerdict;
+    const checked = await reconcileWithServer(session, state, options.log);
+    if (
+      checked !== null &&
+      checked.outcome !== undefined &&
+      (checked.outcome.kind !== "failed" ||
+        checked.outcome.reason === "session not found on the server")
+    ) {
+      return checked;
+    }
+    return state;
+  })();
+
+  // Если победил verdictPromise, отложенный отказ consume после response.close() не теряется.
+  consume.catch(() => {});
+  try {
+    return await Promise.race([consume, verdictPromise]);
+  } finally {
+    settled = true;
+    unsubscribe?.();
   }
-  return state;
 }
 
 /**
@@ -323,16 +446,25 @@ async function readTurnStream(
  */
 async function readWatchedTurn(
   response: TurnResponse,
-  watch?: TurnWatch,
+  session: Session,
+  options: {
+    readonly watch?: TurnWatch;
+    readonly reconcile?: (check: () => void) => () => void;
+    readonly log: (...args: unknown[]) => void;
+  },
 ): Promise<TurnState> {
-  if (watch === undefined) return readTurnStream(response);
+  const { watch, reconcile, log } = options;
+  if (watch === undefined) {
+    return readTurnStream(response, session, { reconcile, log });
+  }
   const sessionId = response.sessionId;
   const claimed = await watch.claim(sessionId);
   try {
-    return await readTurnStream(
-      response,
-      claimed ? () => watch.pulse(sessionId) : undefined,
-    );
+    return await readTurnStream(response, session, {
+      onEvent: claimed ? () => watch.pulse(sessionId) : undefined,
+      reconcile,
+      log,
+    });
   } finally {
     if (claimed) watch.release(sessionId);
   }
@@ -415,6 +547,7 @@ async function resetSession(
   try {
     await Promise.race([reset, bounded]);
   } catch (error) {
+    if ((error as { status?: unknown } | null)?.status === 404) return;
     console.error("remind: session reset failed:", error);
   }
 }
@@ -467,12 +600,17 @@ async function createBefore(
 /** Чтение хода наперегонки со сроком; срок уже прошёл — ход не читается. */
 function readBefore(
   response: TurnResponse,
+  session: Session,
   aborted: Promise<typeof ABORTED>,
   signal: AbortSignal | undefined,
-  watch?: TurnWatch,
+  options: {
+    readonly watch?: TurnWatch;
+    readonly reconcile?: (check: () => void) => () => void;
+    readonly log: (...args: unknown[]) => void;
+  },
 ): Promise<TurnState | typeof ABORTED> {
   if (isAborted(signal)) return Promise.resolve(ABORTED);
-  const reading = readWatchedTurn(response, watch);
+  const reading = readWatchedTurn(response, session, options);
   // Проигравшее чтение может отказать позже: этот отказ уже никому не нужен.
   reading.catch(() => {});
   return Promise.race([reading, aborted]);
@@ -521,6 +659,8 @@ type TurnDeps = {
    * ходят напоминания (решение владельца 21.09.2026); сигнал передаёт только тик proactive.
    */
   readonly signal?: AbortSignal;
+  /** Событийная подписка на сверку состояния у сервера (тик напоминания / SIGHUP). */
+  readonly reconcile?: (check: () => void) => () => void;
 };
 
 const withDefaults = (deps: TurnDeps) => ({
@@ -534,7 +674,7 @@ export async function runReminderTurn(
   deps: TurnDeps = {},
 ): Promise<ReminderTurn> {
   const { createClient, log } = withDefaults(deps);
-  const { signal, watch } = deps;
+  const { signal, watch, reconcile } = deps;
   if (isAborted(signal)) return deadlineTurn(noFeedback);
   const aborted = abortedBy(signal);
   const client = await createClient(options);
@@ -543,7 +683,11 @@ export async function runReminderTurn(
     const created = await createBefore(client, prompt, aborted, log);
     if (created === null) return deadlineTurn(noFeedback);
     session = created.session;
-    const state = await readBefore(created.response, aborted, signal, watch);
+    const state = await readBefore(created.response, created.session, aborted, signal, {
+      watch,
+      reconcile,
+      log,
+    });
     return await settleTurn(state, created.session, log);
   } finally {
     if (session) await resetSession(session, aborted);

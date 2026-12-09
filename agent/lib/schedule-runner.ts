@@ -105,6 +105,11 @@ export interface RunScheduledJobOptions {
   readonly killImpl?: (pid: number, signal: NodeJS.Signals) => unknown;
   readonly now?: () => number;
   readonly log?: (...args: unknown[]) => void;
+  /** Ссылка на живого ребёнка сразу после spawn (для событийного сигнала сверки). */
+  readonly onSpawn?: (child: {
+    readonly pid?: number;
+    kill(signal: NodeJS.Signals): boolean;
+  }) => void;
 }
 
 export interface RunScheduledJobResult {
@@ -491,6 +496,7 @@ function spawnChild(
       resolve({ code: null, signal: null, tail: "", errTail: "", error });
       return;
     }
+    o.onSpawn?.(child);
     watchChild(o, child, resolve);
   });
 }

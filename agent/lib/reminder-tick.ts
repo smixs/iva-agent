@@ -19,7 +19,9 @@
 // нему `iva doctor` и remind list говорят, жив ли диспетчер.
 import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Client } from "eve/client";
 import { dataDir } from "./data-dir.ts";
+import { nextCronRunMs } from "./reminder-time.ts";
 import {
   ABANDONED_RETRY_LIMIT,
   ReminderStoreError,
@@ -74,6 +76,18 @@ export function readTickPulse(dir?: string): number | null {
   }
 }
 
+/** Состояние сессии хода на сервере, как его видит тик напоминания. */
+export type SessionCheckResult =
+  | { readonly kind: "running" }
+  | { readonly kind: "idle" }
+  | { readonly kind: "missing" }
+  | { readonly kind: "unreachable" };
+
+type ActiveChild = {
+  kill?: (signal: NodeJS.Signals) => boolean;
+  nextBusyAt: number | null;
+};
+
 /**
  * Дети этого процесса агента, которые ещё идут (срабатывание или тихий повтор брошенной
  * строки), по ключу «файл, id, firedAt». Память умирает вместе с агентом; после перезапуска
@@ -81,10 +95,35 @@ export function readTickPulse(dir?: string): number | null {
  */
 export type TickMemory = {
   readonly firing: Set<string>;
+  active?: Map<string, ActiveChild>;
+  lastCheckMinute?: number | null;
 };
-const memory: TickMemory = { firing: new Set() };
+const memory: TickMemory = { firing: new Set(), active: new Map() };
 const childKey = (file: string, row: Reminder) =>
   `${file}\0${row.id}\0${row.firedAt}`;
+const activeOf = (mem: TickMemory): Map<string, ActiveChild> => {
+  mem.active ??= new Map<string, ActiveChild>();
+  return mem.active;
+};
+
+async function defaultCheckSession(
+  sessionId: string,
+): Promise<SessionCheckResult> {
+  const bearer = String(process.env.ASSISTANT_BEARER ?? "").trim();
+  if (!bearer) return { kind: "unreachable" };
+  const host =
+    process.env.ASSISTANT_HOST ??
+    `http://127.0.0.1:${process.env.IVA_PORT ?? "8723"}`;
+  try {
+    const snap = await new Client({ host, auth: { bearer } }).sessions
+      .attach(sessionId)
+      .status({ signal: AbortSignal.timeout(10_000) });
+    if (snap === null) return { kind: "missing" };
+    return snap.status === "running" ? { kind: "running" } : { kind: "idle" };
+  } catch {
+    return { kind: "unreachable" };
+  }
+}
 
 export interface ReminderTickOptions {
   readonly command?: boolean;
@@ -95,6 +134,7 @@ export interface ReminderTickOptions {
   readonly root?: string;
   readonly nodeBin?: string;
   readonly runJob?: typeof runScheduledJob;
+  readonly checkSession?: (sessionId: string) => Promise<SessionCheckResult>;
   readonly log?: (...args: unknown[]) => void;
   /** Шов теста: свежая память — перезапуск агента. */
   readonly memory?: TickMemory;
@@ -115,6 +155,7 @@ type TickWiring = {
   readonly root: string;
   readonly nodeBin: string;
   readonly runJob: typeof runScheduledJob;
+  readonly checkSession: (sessionId: string) => Promise<SessionCheckResult>;
   readonly log: (...args: unknown[]) => void;
   readonly memory: TickMemory;
 };
@@ -126,6 +167,7 @@ function tickWiring(options: ReminderTickOptions): TickWiring {
     root: options.root ?? process.cwd(),
     nodeBin: options.nodeBin ?? process.execPath,
     runJob: options.runJob ?? runScheduledJob,
+    checkSession: options.checkSession ?? defaultCheckSession,
     log:
       options.log ??
       ((...args: unknown[]) => console.log(new Date().toISOString(), ...args)),
@@ -221,11 +263,17 @@ async function fireRow(
   wiring: TickWiring,
 ): Promise<"spawned" | "filled" | null> {
   const key = childKey(file, row);
+  const active = activeOf(wiring.memory);
+  const entry: ActiveChild = {
+    nextBusyAt: row.schedule.kind === "cron" ? row.nextRunAtMs : null,
+  };
   wiring.memory.firing.add(key);
+  active.set(key, entry);
   try {
-    return await fireAndFill(row, file, command, wiring);
+    return await fireAndFill(row, file, command, wiring, entry);
   } finally {
     wiring.memory.firing.delete(key);
+    active.delete(key);
   }
 }
 
@@ -234,6 +282,7 @@ async function fireAndFill(
   file: string,
   command: boolean,
   { root, nodeBin, runJob, log }: TickWiring,
+  entry: ActiveChild,
 ): Promise<"spawned" | "filled" | null> {
   const result = await fireOnce(
     {
@@ -246,6 +295,9 @@ async function fireAndFill(
       // Commands have a deadline; prompt turns have no wall-clock cap or silence watchdog.
       timeoutMs: command ? commandTimeoutMs(row) + 10_000 : null,
       killGraceMs: command ? 0 : undefined,
+      onSpawn: (child) => {
+        entry.kill = (sig) => child.kill(sig);
+      },
       log,
     },
     runJob,
@@ -355,6 +407,87 @@ async function retryAbandoned(
   }
 }
 
+/**
+ * Сверка открытых живых срабатываний по факту сервера (T2489, без сторожа тишины):
+ * - P1: сервер говорит idle/missing -> шлём ребёнку SIGHUP, чтобы он закрыл поток и завершил ход;
+ * - P2: сервер говорит running и наступил новый плановый тик -> одна строка владельцу за тик;
+ * - P3: живой ход не обрываем и не дублируем.
+ */
+async function reconcileOpenRows(
+  allRows: readonly Reminder[],
+  file: string,
+  wiring: TickWiring,
+): Promise<void> {
+  const { nowMs, root, nodeBin, runJob, checkSession, log, memory } = wiring;
+  const active = activeOf(memory);
+  const openFiring = allRows.filter(
+    (row) =>
+      row.firedAt !== null &&
+      row.delivered === null &&
+      row.error === null &&
+      typeof row.sessionId === "string" &&
+      row.sessionId.length > 0 &&
+      memory.firing.has(childKey(file, row)),
+  );
+  if (openFiring.length === 0) return;
+
+  const minute = Math.floor(nowMs / 60_000);
+  const minuteTick = memory.lastCheckMinute !== minute;
+  const notices: Promise<RunScheduledJobResult>[] = [];
+
+  for (const row of openFiring) {
+    const key = childKey(file, row);
+    const entry = active.get(key);
+    const dueBusy =
+      row.schedule.kind === "cron" &&
+      row.status === "pending" &&
+      nowMs >= (entry?.nextBusyAt ?? row.nextRunAtMs);
+    if (!dueBusy && !minuteTick) continue;
+
+    const state = await checkSession(row.sessionId!);
+    if (state.kind === "idle" || state.kind === "missing") {
+      log(
+        `reminders: ${row.id} server reports ${state.kind} for ${row.sessionId}, signalling runner`,
+      );
+      try {
+        entry?.kill?.("SIGHUP");
+      } catch {
+        // child already exited
+      }
+      continue;
+    }
+    if (state.kind === "running" && dueBusy && row.schedule.kind === "cron") {
+      const minutes = Math.max(
+        1,
+        Math.round((nowMs - (row.firedAt ?? nowMs)) / 60_000),
+      );
+      let nextSlot: number;
+      try {
+        nextSlot = nextCronRunMs(row.schedule.expr, row.schedule.tz, nowMs);
+      } catch {
+        nextSlot = nowMs + 60_000;
+      }
+      if (entry) entry.nextBusyAt = nextSlot;
+      else active.set(key, { nextBusyAt: nextSlot });
+      notices.push(
+        fireOnce(
+          {
+            name: `reminder-${row.id}-running`,
+            argv: ["scripts/reminders/fire.ts", row.id, "running", String(minutes)],
+            root,
+            nodeBin,
+            timeoutMs: 60_000,
+            log,
+          },
+          runJob,
+        ),
+      );
+    }
+  }
+  if (minuteTick) memory.lastCheckMinute = minute;
+  if (notices.length > 0) await Promise.allSettled(notices);
+}
+
 /** Закрытые как брошенные строки без идущего ребёнка: их нужно молча повторить сейчас. */
 function pendingAbandonedRetries(
   rows: readonly Reminder[],
@@ -402,13 +535,22 @@ export async function runReminderTick(
   // повтора успевает её прочитать. Ожидающие повтора строки читаются из таблицы.
   let abandoned: Reminder[] = [];
   let retries: Reminder[] = [];
+  let allRows: Reminder[] = [];
   try {
     abandoned = await closeAbandoned(nowMs, file, (row) =>
       memory.firing.has(childKey(file, row)),
     );
-    retries = pendingAbandonedRetries(await list(file), file, memory.firing);
+    allRows = await list(file);
+    retries = pendingAbandonedRetries(allRows, file, memory.firing);
   } catch (error) {
     log(`reminders: closing abandoned rows failed: ${message(error)}`);
+  }
+  if (!command && allRows.length > 0) {
+    try {
+      await reconcileOpenRows(allRows, file, wiring);
+    } catch (error) {
+      log(`reminders: reconciling open rows failed: ${message(error)}`);
+    }
   }
 
   if (rows.length > 0)
