@@ -85,7 +85,7 @@ if ! command -v node >/dev/null 2>&1; then
   echo "FAIL replay: node not found (нужен Node 23.6+)"; failed=1
 else
   out="$META/replay.out"
-  if node limit-compaction-replay.mjs >"$out" 2>&1; then
+  if node limit-compaction-replay.ts >"$out" 2>&1; then
     for want in "HOLDS CoreKeepsNewestCheckpoint" "HOLDS LimitTurnEndsWithText" \
                 "HOLDS PriorCheckpointWhole" "HOLDS EveryOlderMessageSummarized" \
                 "HOLDS ShortConversationControl"; do
@@ -101,7 +101,7 @@ else
     echo "FAIL replay: node exited with error"; cat "$out"; failed=1
   fi
   fb_out="$META/fallback.out"
-  if node ../docs/state-machines/findings/repro/compaction-fallback.mjs >"$fb_out" 2>&1; then
+  if node ../docs/state-machines/findings/repro/compaction-fallback.ts >"$fb_out" 2>&1; then
     for want in "HOLDS SummarizerFailureKeepsHistory" "HOLDS CancelDuringCompactionKeepsHistory"; do
       id=${want#* }
       line=$(grep -E "^(FINDING|HOLDS) $id:" "$fb_out" | head -1)
@@ -111,7 +111,7 @@ else
       esac
     done
   else
-    echo "FAIL compaction-fallback.mjs: node exited with error"; cat "$fb_out"; failed=1
+    echo "FAIL compaction-fallback.ts: node exited with error"; cat "$fb_out"; failed=1
   fi
 fi
 

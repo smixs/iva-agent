@@ -5,7 +5,7 @@
 \* выбрасывается (harness/compaction-prompt.ts:85-126, degradeOversizedTranscript); прошлый
 \* пересказ идёт отдельным блоком <previous-checkpoint> целиком (harness/compaction.ts:370-388).
 \* Возвращено в T2383 (R286, находки D2 и D4 свода docs/state-machines/FINDINGS.md).
-\* Проверка: sh specs/limit-compaction-check.sh; повтор на коде — specs/limit-compaction-replay.mjs.
+\* Проверка: sh specs/limit-compaction-check.sh; повтор на коде — specs/limit-compaction-replay.ts.
 \*
 \* Длины — условные единицы: Clip — обрез одного сообщения (4 000 знаков, clipText),
 \* Degrade — сжатое сообщение (DEGRADED_TEXT_CHARS = 2 000), Budget — MAX_TRANSCRIPT_CHARS.

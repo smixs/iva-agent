@@ -10,7 +10,7 @@ R280-B, задача T2338. Модель — `specs/SessionInbox.tla`, пров�
 
 **Как читали контрпримеры.** Каждый путь ниже — кратчайший путь TLC, прочитанный скиллом
 `/statechart` (вид с подписями владельца), и пересказан словами кода. Каждый путь повторён на
-настоящем iva-core: `node specs/repro/session-inbox-repro.mjs F<n>` поднимает сервер
+настоящем iva-core: `node specs/repro/session-inbox-repro.ts F<n>` поднимает сервер
 `startIvaServer` в дочернем процессе с фикстурной моделью и печатает `REPRODUCED`.
 
 **Оценка 1–10** — вред для владельца с учётом того, как часто путь бывает на боевом пути
@@ -70,7 +70,7 @@ ledger и отвечает Bridge 204 «turn» (`agent/lib/telegram-acceptance.t
 не значит «записано», и комментарий приёмки описывает гарантию, которой нет.
 
 **Повтор.** `bash specs/session-inbox-check.sh` (строка `SessionInbox-crash: NoLoss violated`);
-на коде: `node specs/repro/session-inbox-repro.mjs F1` — m1 идёт, m2 принят, `SIGKILL`, в файле
+на коде: `node specs/repro/session-inbox-repro.ts F1` — m1 идёт, m2 принят, `SIGKILL`, в файле
 сессии только `["m1"]`, после старта ход с m2 не начинается.
 
 **Направление правки (не сделано, код продукта в задаче не меняется).** Писать сообщение в

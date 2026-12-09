@@ -6,7 +6,7 @@
 \* отмена хода («Стоп») не применяет свёртку.
 \* Возвращено в T2386 (R286-B5, находка D6 свода docs/state-machines/FINDINGS.md).
 \* Проверка: sh specs/limit-compaction-check.sh;
-\* повтор на настоящем коде: node docs/state-machines/findings/repro/compaction-fallback.mjs.
+\* повтор на настоящем коде: node docs/state-machines/findings/repro/compaction-fallback.ts.
 \*
 \* Одно действие = один шаг кода на границе await (ссылки — код после T2386):
 \*   StartPreStep           tool-loop.ts runToolLoop pre-step shouldCompact + failedAttemptInputTokens

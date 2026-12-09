@@ -38,10 +38,14 @@ function probe(script: string, mode: string, mutate?: (dir: string) => void) {
   try {
     const dir = join(root, "specs");
     cpSync(specs, dir, { recursive: true });
-    // limit-compaction-replay.mjs replays findings on the real iva-core from ../packages.
+    // limit-compaction-replay.ts and compaction-fallback.ts replay findings on real iva-core from ../packages and ../docs.
     symlinkSync(
       fileURLToPath(new URL("../packages", import.meta.url)),
       join(root, "packages"),
+    );
+    symlinkSync(
+      fileURLToPath(new URL("../docs", import.meta.url)),
+      join(root, "docs"),
     );
     const source = readFileSync(join(dir, script), "utf8");
     const rules: Rule[] = [

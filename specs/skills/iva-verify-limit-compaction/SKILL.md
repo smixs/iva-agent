@@ -31,9 +31,9 @@ Java 11+ и Node 23.6+ (снимает типы `.ts` сам, `node_modules` н�
 iva-core без лимита), `specs/CompactionTranscript.tla` (что видит пересказчик: стенограмма старой
 части и прошлый пересказ; вернули в T2383), `specs/CompactionFailure.tla` (сбой или «Стоп»
 пересказчика оставляет историю и ждёт роста; вернули в T2386). Повтор на коде:
-`specs/limit-compaction-replay.mjs` и `docs/state-machines/findings/repro/compaction-fallback.mjs`
+`specs/limit-compaction-replay.ts` и `docs/state-machines/findings/repro/compaction-fallback.ts`
 гоняют настоящие `runToolLoop` и `compactMessages`, подменяя только пакет `ai` заглушкой
-`specs/limit-compaction-ai-stub.mjs`.
+`specs/limit-compaction-ai-stub.ts`.
 
 | Правило | Простыми словами | Вред, если нарушено |
 |---|---|---|
@@ -81,12 +81,12 @@ iva-core без лимита), `specs/CompactionTranscript.tla` (что види
 - Повтор: семь `HOLDS` (`CoreKeepsNewestCheckpoint` — вернули в T2384; `LimitTurnEndsWithText` —
   вернули в T2385; `PriorCheckpointWhole`, `EveryOlderMessageSummarized` — вернули в T2383;
   контроль `ShortConversationControl`; `SummarizerFailureKeepsHistory`,
-  `CancelDuringCompactionKeepsHistory` в `compaction-fallback.mjs` — вернули в T2386); `FINDING`
+  `CancelDuringCompactionKeepsHistory` в `compaction-fallback.ts` — вернули в T2386); `FINDING`
   вместо `HOLDS` — находка вернулась, `FAIL`.
 
 Любое нарушение и любой зелёный конфиг читайте скиллом `/statechart` на модели и её `.cfg`:
 он рассказывает кратчайший путь к нарушению словами, а при зелёном рисует, как система ходит
-между состояниями. Вид с подписями по-русски для него — `view.mjs` рядом с этим файлом.
+между состояниями. Вид с подписями по-русски для него — `view.ts` рядом с этим файлом.
 Его команды и пути берите из самого `/statechart`, сюда они не копируются.
 
 ## Настоящая ошибка или ошибка модели
@@ -95,7 +95,7 @@ iva-core без лимита), `specs/CompactionTranscript.tla` (что види
    коду, шаг за шагом, по ссылкам у действий в шапке `AcpCompactionRotation.tla` (файл:строка
    на коммите сверки).
 2. Если путь проходит по коду — это ошибка кода. Добавьте сценарий в
-   `specs/limit-compaction-replay.mjs` и покажите её на настоящем `runToolLoop`/`compactMessages`.
+   `specs/limit-compaction-replay.ts` и покажите её на настоящем `runToolLoop`/`compactMessages`.
    Правило не ослабляйте и модель под зелёное не подгоняйте.
 3. Если по коду путь не проходит (шаг, которого в коде нет, или неделимое в коде действие
    разбито в модели) — ошибка модели: поправьте действие и ссылку.

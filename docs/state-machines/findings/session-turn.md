@@ -8,7 +8,7 @@
 Каждая находка — обещание eve, которое модель на коде iva-core нарушает, а на поведении eve
 (`SessionTurn-eve.cfg`) держит. Контрпример — кратчайший путь TLC (один поток), прочитанный
 скиллом `/statechart` и пересказанный словами кода. Каждую находку воспроизводит тест на
-настоящем iva-core: `node --test docs/state-machines/findings/session-turn.repro.test.mjs`
+настоящем iva-core: `node --test docs/state-machines/findings/session-turn.repro.test.ts`
 (тест проходит, пока находка в коде; нужен `node_modules`, где `eve` — `packages/iva-core`).
 
 Оценка — 1–10: насколько вероятно и насколько больно Иве сейчас.
@@ -320,7 +320,7 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 
 Скилл `/statechart` прочитал `specs/SessionTurn.tla` с конфигом
 `specs/SessionTurn-statechart.cfg` (код iva-core, бросок до `try`, два шага, без рестарта) и
-видом `specs/session-turn-view.mjs`. Состояний больше бюджета картинки (500), поэтому отчёт
+видом `specs/session-turn-view.ts`. Состояний больше бюджета картинки (500), поэтому отчёт
 рисует только пути к нарушенным правилам: 14 правил, по одному на каждый инвариант находок.
 Пути F1–F8, F10, F12 и контрпримеры 1–2 у F11 совпали с конфигами находок. Для F9 с броском
 до `try` нашёлся путь короче: поток хода 2 повторяет `turn.started` застрявшего хода 1 — тот

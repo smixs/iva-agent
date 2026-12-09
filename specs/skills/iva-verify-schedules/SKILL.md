@@ -96,7 +96,7 @@ git diff --name-only 75548b70 HEAD -- packages/iva-core/src/server.ts packages/i
 
 Каждый результат читай скиллом `/statechart`: нарушение — как кратчайший путь словами
 владельца, зелёный прогон — как карту переходов. Вид для него лежит в
-`docs/state-machines/findings/schedules/chart/` (`job-view.mjs`, `tick-view.mjs`, обёртка
+`docs/state-machines/findings/schedules/chart/` (`job-view.ts`, `tick-view.ts`, обёртка
 `ScheduleHostChart.tla` с шагом конца модели и конфиги); модель берётся из `specs/`.
 
 ## Настоящая ошибка или ошибка модели
@@ -107,8 +107,8 @@ git diff --name-only 75548b70 HEAD -- packages/iva-core/src/server.ts packages/i
    не ослабляй. Если какой-то шаг код сделать не может (порог другой, переход в коде неделим) —
    это ошибка модели: поправь действие и запиши ссылку.
 2. `FINDING` стал `FAIL` с «got none»: находку починили. Прогони воспроизведения
-   (`node docs/state-machines/findings/schedules/repro-falseclose.mjs`,
-   `repro-closelive.mjs`; без флага они ждут находку и выходят 1, когда её нет), переведи
+   (`node docs/state-machines/findings/schedules/repro-falseclose.ts`,
+   `repro-closelive.ts`; без флага они ждут находку и выходят 1, когда её нет), переведи
    конфиг находки в зелёные (ожидание `none`, вид `green` в скрипте) и отметь починку в
    `docs/state-machines/findings/schedules.md`.
 3. `CHANGE` стал `FAIL` с «got none»: iva-core вернул слияние срабатываний. Сверь `Fire` и
