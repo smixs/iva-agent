@@ -17,8 +17,8 @@ TLC=${TLC:-$(command -v tlc || echo "$HOME/.local/bin/tlc")}
 META=$(mktemp -d) || exit 2
 trap 'rm -rf "$META"' EXIT
 ok=0; failed=0
-check() { # group config expected; expected: none | <Invariant>
-  group=$1; cfg=$2; expect=$3; run="$META/$cfg"; log="$run.log"
+check() { # config expected group; expected: none | <Invariant>
+  cfg=$1; expect=$2; group=$3; run="$META/$cfg"; log="$run.log"
   cp "$cfg.cfg" "$run.cfg"
   "$TLC" -workers 1 -deadlock -metadir "$run.states" -config "$run.cfg" SessionInbox.tla >"$log" 2>&1
   code=$?
@@ -34,17 +34,17 @@ check() { # group config expected; expected: none | <Invariant>
     failed=$((failed+1))
   fi
 }
-check code      SessionInbox              none
-check eve       SessionInbox-eve          none
-check finding   SessionInbox-crash        NoLoss
-check finding   SessionInbox-coalesce     Coalesced
-check finding   SessionInbox-steer        SteerPreempts
-check finding   SessionInbox-nopolicy     SteerCancelsActive
-check witness   SessionInbox-nochain      OneAtATime
-check witness   SessionInbox-steerjump    FifoOrder
-check witness   SessionInbox-pushlate     NoLoss
-check witness   SessionInbox-restart-busy NoLoss
-check witness   SessionInbox-requeue      NoDoubleTurn
-check witness   SessionInbox-nosteer      SteerCancelsActive
+check SessionInbox              none               code
+check SessionInbox-eve          none               eve
+check SessionInbox-crash        NoLoss             finding
+check SessionInbox-coalesce     Coalesced          finding
+check SessionInbox-steer        SteerPreempts      finding
+check SessionInbox-nopolicy     SteerCancelsActive finding
+check SessionInbox-nochain      OneAtATime         witness
+check SessionInbox-steerjump    FifoOrder          witness
+check SessionInbox-pushlate     NoLoss             witness
+check SessionInbox-restart-busy NoLoss             witness
+check SessionInbox-requeue      NoDoubleTurn       witness
+check SessionInbox-nosteer      SteerCancelsActive witness
 echo "session-inbox-check: $ok ok, $failed failed"
 [ "$failed" -eq 0 ]

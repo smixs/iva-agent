@@ -3,8 +3,8 @@
 // так, как показал контрпример модели (то есть обещание eve нарушено). Код продукта не трогает.
 //
 // Запуск из корня репозитория с установленными зависимостями (npm ci):
-//   node specs/repro/session-inbox-repro.ts            # все случаи
-//   node specs/repro/session-inbox-repro.ts F1         # один случай
+//   node specs/repro/session-inbox-repro.mjs            # все случаи
+//   node specs/repro/session-inbox-repro.mjs F1         # один случай
 // F1–F4 — находки: ожидается REPRODUCED. H1–H3 — обещания, которые код держит: ожидается HOLDS.
 // Выход 0 — всё как ожидалось; 1 — NOT REPRODUCED или BROKEN (код изменился: сверить модель,
 // docs/state-machines/findings/inbox.md и скилл specs/skills/iva-verify-inbox).
@@ -13,7 +13,7 @@
 // SIGKILL, как сбой процесса. Модель — фикстура: пишет, какие сообщения владельца видел каждый
 // вызов, и ждёт заданное время. Канал — фикстура с одним маршрутом send(message, turnPolicy).
 import "../../scripts/lib/ts-esm-hooks.ts";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -33,14 +33,13 @@ const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
 
 // ---------- фикстура приложения ----------
-type ModelMode = { readonly delayMs: number; readonly firstTurnInstructionDelayMs?: number };
-
-function makeApp(mode: ModelMode): string {
+/** @param {{ delayMs: number, firstTurnInstructionDelayMs?: number }} mode */
+function makeApp(mode) {
   const appDir = mkdtempSync(join(tmpdir(), "iva-inbox-repro-"));
   mkdirSync(join(appDir, "agent", "channels"), { recursive: true });
   mkdirSync(join(appDir, "agent", "instructions"), { recursive: true });
   symlinkSync(join(ROOT, "node_modules"), join(appDir, "node_modules"));
-  const log = (name: string) => JSON.stringify(join(appDir, name));
+  const log = (name) => JSON.stringify(join(appDir, name));
   writeFileSync(
     join(appDir, "agent", "agent.ts"),
     `import { appendFileSync } from "node:fs";
@@ -121,16 +120,15 @@ export default defineChannel({
 }
 
 // ---------- помощники ----------
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const lines = (file: string): unknown[] =>
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const lines = (file) =>
   existsSync(file)
-    ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as unknown)
+    ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
     : [];
-type Ev = { type: string; turnId?: string };
-const events = (app: string) => lines(join(app, "events.log")) as Ev[];
-const calls = (app: string) => lines(join(app, "calls.log")) as string[][];
+const events = (app) => lines(join(app, "events.log"));
+const calls = (app) => lines(join(app, "calls.log"));
 
-async function until(what: string, cond: () => boolean, ms = 8000): Promise<void> {
+async function until(what, cond, ms = 8000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (cond()) return;
@@ -139,15 +137,15 @@ async function until(what: string, cond: () => boolean, ms = 8000): Promise<void
   throw new Error(`timeout waiting for ${what}`);
 }
 
-async function serve(app: string): Promise<{ child: ChildProcess; base: string }> {
+async function serve(app) {
   rmSync(join(app, "port"), { force: true });
   const child = spawn(process.execPath, [SELF, "--serve", app], { cwd: ROOT, stdio: ["ignore", "ignore", "pipe"] });
-  child.stderr?.on("data", (d: Buffer) => appendFileSync(join(app, "server.err"), d));
+  child.stderr?.on("data", (d) => appendFileSync(join(app, "server.err"), d));
   await until("server port", () => existsSync(join(app, "port")), 20000);
   return { child, base: `http://127.0.0.1:${readFileSync(join(app, "port"), "utf8")}` };
 }
 
-async function send(base: string, message: string, policy?: string): Promise<void> {
+async function send(base, message, policy) {
   const res = await fetch(`${base}/test/send`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -156,22 +154,18 @@ async function send(base: string, message: string, policy?: string): Promise<voi
   if (!res.ok) throw new Error(`send ${message}: HTTP ${res.status}`);
 }
 
-const count = (app: string, type: string) => events(app).filter((e) => e.type === type).length;
+const count = (app, type) => events(app).filter((e) => e.type === type).length;
 
-function sessionUserTexts(app: string): string[] {
+function sessionUserTexts(app) {
   const dir = join(app, "data", "sessions");
   const file = readdirSync(dir).find((f) => f.startsWith("iva_") && f.endsWith(".json"));
   if (!file) return [];
-  const rec = JSON.parse(readFileSync(join(dir, file), "utf8")) as {
-    messages: Array<{ role: string; content: unknown }>;
-  };
+  const rec = JSON.parse(readFileSync(join(dir, file), "utf8"));
   return rec.messages.filter((m) => m.role === "user").map((m) => String(m.content));
 }
 
 // ---------- случаи ----------
-type Case = { readonly id: string; readonly title: string; run(): Promise<string | null> };
-
-const cases: Case[] = [
+const cases = [
   {
     id: "F1",
     title: "перезапуск процесса теряет сообщение, принятое за идущим ходом (NoLoss)",
@@ -270,7 +264,7 @@ const cases: Case[] = [
 
 // Обещания, которые код держит (зелёные инварианты SessionInbox.cfg): здесь ожидается HOLDS.
 // Правка кода, ломающая обещание, даёт BROKEN — так проверка видна и на настоящем коде.
-const holds: Case[] = [
+const holds = [
   {
     id: "H1",
     title: "ходы по одному и по порядку, каждое сообщение — в одном ходе (OneAtATime, FifoOrder, NoDoubleTurn)",
@@ -283,7 +277,7 @@ const holds: Case[] = [
         await send(base, "m2", "queue");
         await send(base, "m3", "queue");
         await until("three turns", () => count(app, "turn.completed") >= 3);
-        const maxActive = Math.max(...(lines(join(app, "active.log")) as number[]));
+        const maxActive = Math.max(...lines(join(app, "active.log")));
         const lastOf = calls(app).map((c) => c[c.length - 1]);
         const once = ["m1", "m2", "m3"].every((m) => lastOf.filter((x) => x === m).length === 1);
         return maxActive === 1 && JSON.stringify(lastOf) === JSON.stringify(["m1", "m2", "m3"]) && once
@@ -338,7 +332,7 @@ const holds: Case[] = [
   },
 ];
 
-async function main(): Promise<void> {
+async function main() {
   if (!existsSync(join(ROOT, "node_modules", "eve"))) {
     console.error("session-inbox-repro: нет node_modules/eve — сначала npm ci в корне репозитория");
     process.exit(2);
@@ -368,7 +362,7 @@ async function main(): Promise<void> {
 
 // ---------- дочерний процесс: сервер iva-core ----------
 if (process.argv[2] === "--serve") {
-  const appDir = process.argv[3] as string;
+  const appDir = process.argv[3];
   process.env.ASSISTANT_DATA_DIR = join(appDir, "data");
   process.env.IVA_HEALTH_PROBE = "1";
   const { startIvaServer } = await import("eve/core/server");
