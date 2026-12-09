@@ -53,7 +53,12 @@ import {
 import { createMcpConnectionClient } from "./mcp-client.ts";
 import { SessionManager, type StoredSessionRecord } from "./sessions.ts";
 import { ToolBroker } from "./tool-broker.ts";
-import { classifyModelCallError, runToolLoop, type ToolLoopStepModel } from "./tool-loop.ts";
+import {
+  buildModelFailurePayload,
+  classifyModelCallError,
+  runToolLoop,
+  type ToolLoopStepModel,
+} from "./tool-loop.ts";
 import type {
   AgentConfig,
   AuthFn,
@@ -706,6 +711,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           data: { sessionId: record.id, turnId },
         });
       } else {
+        const failure = buildModelFailurePayload(error);
+        const verdict = classifyModelCallError(error);
+        const errorId = typeof failure.details.errorId === "string" ? failure.details.errorId : "";
+        console.error(
+          `[iva-core] turn failed sessionId=${record.id} turnId=${turnId} code=${failure.code} errorId=${errorId} verdict=${verdict}: ${failure.message}`,
+        );
         emit({
           type: "turn.failed",
           timestamp: new Date().toISOString(),
@@ -713,17 +724,27 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             turnId,
             sequence: turnSequence,
             sessionId: record.id,
-            message: errMsg,
-            error: errMsg,
+            code: failure.code,
+            message: failure.message,
+            error: failure.error,
+            details: failure.details,
+            recoverable: verdict !== "terminal",
           },
         });
         // Обещание eve (harness/emission.ts:162-198): сессию хоронит только терминальный
         // провал; временный сбой модели (429, перегрузка после повторов) паркует её.
-        if (classifyModelCallError(error) === "terminal") {
+        if (verdict === "terminal") {
           emit({
             type: "session.failed",
             timestamp: new Date().toISOString(),
-            data: { sessionId: record.id, turnId, message: errMsg, error: errMsg },
+            data: {
+              sessionId: record.id,
+              turnId,
+              code: failure.code,
+              message: failure.message,
+              error: failure.error,
+              details: failure.details,
+            },
           });
         } else {
           emit({

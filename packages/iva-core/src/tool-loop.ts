@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { jsonSchema, streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
 import {
   compactMessages,
@@ -136,6 +137,32 @@ export interface RunToolLoopResult {
 
 export type ModelCallErrorVerdict = "retry" | "recoverable" | "terminal";
 
+export class EmptyModelResponseError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super("The model did not return a response. Please try again.", options);
+    this.name = "EmptyModelResponseError";
+  }
+}
+
+export interface ModelFailurePayload {
+  readonly code: string;
+  readonly message: string;
+  readonly error: {
+    readonly code: string;
+    readonly message: string;
+    readonly retryable: boolean;
+  };
+  readonly details: Readonly<Record<string, unknown>>;
+}
+
+interface ModelCallAttemptMeta {
+  readonly attempts: number;
+  readonly answerStarted: boolean;
+}
+
+const modelCallAttemptMeta = new WeakMap<object, ModelCallAttemptMeta>();
+const API_ERROR_SUMMARY_LIMIT = 800;
+
 const TERMINAL_AI_ERROR_NAMES = new Set([
   "AI_InvalidPromptError",
   "AI_InvalidArgumentError",
@@ -146,6 +173,177 @@ const TERMINAL_AI_ERROR_NAMES = new Set([
   "AbortError",
 ]);
 
+function walkErrorChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  const seen = new Set<unknown>();
+  const queue: unknown[] = [error];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur === null || cur === undefined || seen.has(cur)) continue;
+    seen.add(cur);
+    chain.push(cur);
+    if (typeof cur === "object") {
+      const rec = cur as Record<string, unknown>;
+      if (rec.cause !== undefined) queue.push(rec.cause);
+      if (rec.lastError !== undefined) queue.push(rec.lastError);
+      if (Array.isArray(rec.errors)) {
+        for (const item of rec.errors) queue.push(item);
+      }
+    }
+  }
+  return chain;
+}
+
+function readErrorName(error: unknown): string | undefined {
+  if (error instanceof Error) return error.name;
+  if (typeof error === "object" && error !== null && typeof (error as { name?: unknown }).name === "string") {
+    return (error as { name: string }).name;
+  }
+  return undefined;
+}
+
+function isNoOutputGeneratedError(error: unknown): boolean {
+  return walkErrorChain(error).some((link) => readErrorName(link) === "AI_NoOutputGeneratedError");
+}
+
+function semanticErrorFor(error: unknown): { readonly id: string; readonly message?: string } | undefined {
+  for (const link of walkErrorChain(error)) {
+    const name = readErrorName(link);
+    if (link instanceof EmptyModelResponseError || name === "EmptyModelResponseError" || name === "AI_NoOutputGeneratedError") {
+      return { id: "empty-model-response", message: "The model did not return a response. Please try again." };
+    }
+    const msg = link instanceof Error ? link.message : typeof (link as { message?: unknown })?.message === "string" ? (link as { message: string }).message : "";
+    if (name === "LoadAPIKeyError" || name === "AI_LoadAPIKeyError" || /API key is missing/iu.test(msg)) {
+      return { id: "model-provider-api-key-missing" };
+    }
+    if (name === "AI_UnsupportedFunctionalityError") {
+      return { id: "model-capability-unsupported" };
+    }
+  }
+  return undefined;
+}
+
+function extractBodyMessage(raw: unknown): string | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const nested = typeof obj.error === "object" && obj.error !== null && !Array.isArray(obj.error)
+    ? (obj.error as Record<string, unknown>)
+    : undefined;
+  for (const candidate of [nested?.message, obj.message, obj.error_description]) {
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      return candidate.length > API_ERROR_SUMMARY_LIMIT
+        ? `${candidate.slice(0, API_ERROR_SUMMARY_LIMIT - 1)}…`
+        : candidate;
+    }
+  }
+  return undefined;
+}
+
+function readApiBodyMessage(link: Record<string, unknown>): string | undefined {
+  const fromData = extractBodyMessage(link.data);
+  if (fromData !== undefined) return fromData;
+  if (typeof link.responseBody === "string" && link.responseBody.length > 0) {
+    try {
+      return extractBodyMessage(JSON.parse(link.responseBody));
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function buildModelFailurePayload(error: unknown): ModelFailurePayload {
+  const verdict = classifyModelCallError(error);
+  const semantic = semanticErrorFor(error);
+  const code = "MODEL_CALL_FAILED";
+  const message =
+    semantic?.message ??
+    (error instanceof Error ? error.message : String(error));
+  const details: Record<string, unknown> = { errorId: randomUUID() };
+  if (semantic !== undefined) details.semanticErrorId = semantic.id;
+
+  let statusCode: number | undefined;
+  let upstreamStatusCode: number | undefined;
+  let apiErrorMessage: string | undefined;
+  let upstreamMessage: string | undefined;
+  let errCode: string | undefined;
+  let attemptMeta: ModelCallAttemptMeta | undefined;
+
+  for (const link of walkErrorChain(error)) {
+    if (typeof link !== "object" || link === null) continue;
+    const rec = link as Record<string, unknown>;
+    if (attemptMeta === undefined) attemptMeta = modelCallAttemptMeta.get(link);
+    if (errCode === undefined && typeof rec.code === "string" && rec.code.length > 0) {
+      errCode = rec.code;
+    }
+    const linkStatus =
+      typeof rec.statusCode === "number"
+        ? rec.statusCode
+        : typeof rec.status === "number"
+          ? rec.status
+          : undefined;
+    if (statusCode === undefined && linkStatus !== undefined) statusCode = linkStatus;
+    if (upstreamStatusCode === undefined && typeof rec.upstreamStatusCode === "number") {
+      upstreamStatusCode = rec.upstreamStatusCode;
+    }
+    const isUpstreamApi =
+      readErrorName(link) === "AI_APICallError" ||
+      typeof rec.responseBody === "string" ||
+      (typeof rec.data === "object" && rec.data !== null) ||
+      (typeof rec.requestBodyValues === "object" && rec.requestBodyValues !== null);
+    if (isUpstreamApi && upstreamStatusCode === undefined && linkStatus !== undefined) {
+      upstreamStatusCode = linkStatus;
+    }
+    if (apiErrorMessage === undefined && typeof rec.apiErrorMessage === "string" && rec.apiErrorMessage.length > 0) {
+      apiErrorMessage = rec.apiErrorMessage;
+    }
+    if (upstreamMessage === undefined && typeof rec.upstreamMessage === "string" && rec.upstreamMessage.length > 0) {
+      upstreamMessage = rec.upstreamMessage;
+    }
+    if (isUpstreamApi && (apiErrorMessage === undefined || upstreamMessage === undefined)) {
+      const bodyMsg = readApiBodyMessage(rec);
+      if (bodyMsg !== undefined) {
+        apiErrorMessage ??= bodyMsg;
+        upstreamMessage ??= bodyMsg;
+      }
+    }
+  }
+
+  if (statusCode === undefined && upstreamStatusCode !== undefined) statusCode = upstreamStatusCode;
+  if (statusCode !== undefined) details.statusCode = statusCode;
+  if (upstreamStatusCode !== undefined) details.upstreamStatusCode = upstreamStatusCode;
+  if (apiErrorMessage !== undefined) details.apiErrorMessage = apiErrorMessage;
+  if (upstreamMessage !== undefined) details.upstreamMessage = upstreamMessage;
+  if (errCode !== undefined) details.code = errCode;
+  if (attemptMeta !== undefined) {
+    details.attempts = attemptMeta.attempts;
+    if (attemptMeta.answerStarted) details.answerStarted = true;
+  }
+
+  return {
+    code,
+    message,
+    error: { code, message, retryable: verdict === "retry" },
+    details,
+  };
+}
+
+function hasStepContent(stepText: string, responseMessages: readonly ModelMessage[]): boolean {
+  if (stepText.trim().length > 0) return true;
+  for (const msg of responseMessages) {
+    if (typeof msg.content === "string" && msg.content.trim().length > 0) return true;
+    if (Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (!part || typeof part !== "object") continue;
+        const p = part as { type?: unknown; text?: unknown };
+        if (p.type === "tool-call" || p.type === "tool-result") return true;
+        if (p.type === "text" && typeof p.text === "string" && p.text.trim().length > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function classifyModelCallError(
   error: unknown,
   seen: Set<unknown> = new Set(),
@@ -153,6 +351,9 @@ export function classifyModelCallError(
   if (!(error instanceof Error)) return "recoverable";
   if (seen.has(error)) return "recoverable";
   seen.add(error);
+  if (error instanceof EmptyModelResponseError || error.name === "EmptyModelResponseError" || error.name === "AI_NoOutputGeneratedError") {
+    return "recoverable";
+  }
   if (
     TERMINAL_AI_ERROR_NAMES.has(error.name) ||
     /abort|cancel/iu.test(error.name)
@@ -167,6 +368,7 @@ export function classifyModelCallError(
     retryable?: boolean;
     fatal?: boolean;
     cause?: unknown;
+    lastError?: unknown;
   };
   if (anyErr.code === "ABORT_ERR") return "terminal";
   const status = anyErr.statusCode ?? anyErr.status;
@@ -180,8 +382,9 @@ export function classifyModelCallError(
   if (/ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|terminated|fetch failed|rate limit|overloaded/iu.test(error.message)) {
     return "retry";
   }
-  if (anyErr.cause !== undefined) {
-    const nested = classifyModelCallError(anyErr.cause, seen);
+  const nestedErr = anyErr.cause ?? anyErr.lastError;
+  if (nestedErr !== undefined) {
+    const nested = classifyModelCallError(nestedErr, seen);
     if (nested === "terminal" || nested === "retry") return nested;
   }
   return "recoverable";
@@ -385,6 +588,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       }
       stepText = "";
       attemptError = null;
+      let answerStarted = false;
       try {
         await activeBrokerStorage.run(
           {
@@ -407,9 +611,14 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               if (grant.abortController.signal.aborted) break;
               if (part.type === "error") {
                 const streamErr = (part as { error?: unknown }).error;
-                throw streamErr instanceof Error
-                  ? streamErr
-                  : new Error(typeof streamErr === "string" ? streamErr : "Model stream error");
+                if (streamErr instanceof Error) throw streamErr;
+                const msg =
+                  typeof streamErr === "string"
+                    ? streamErr
+                    : typeof (streamErr as { message?: unknown } | null)?.message === "string"
+                      ? (streamErr as { message: string }).message
+                      : "Model stream error";
+                throw new Error(msg, { cause: streamErr });
               }
               if (part.type === "text-delta") {
                 const delta =
@@ -419,6 +628,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
                       ? (part as unknown as { textDelta: string }).textDelta
                       : "";
                 if (delta) {
+                  answerStarted = true;
                   stepText += delta;
                   emit({
                     type: "message.appended",
@@ -454,13 +664,29 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               cacheWriteTokens: u?.cacheWriteTokens ?? 0,
             };
             responseMessages = resResp?.messages ?? [];
+            if (
+              !grant.abortController.signal.aborted &&
+              stepFinishReason !== "tool-calls" &&
+              !hasStepContent(stepText, responseMessages)
+            ) {
+              throw new EmptyModelResponseError();
+            }
           },
         );
         break;
       } catch (err) {
-        attemptError = err;
-        if (grant.abortController.signal.aborted || attempt === 2 || !isRetryableError(err)) {
-          throw err;
+        const normalized = isNoOutputGeneratedError(err)
+          ? new EmptyModelResponseError({ cause: err })
+          : err instanceof Error
+            ? err
+            : new Error(typeof err === "string" ? err : "Model step failed", { cause: err });
+        modelCallAttemptMeta.set(normalized, {
+          attempts: attempt + 1,
+          answerStarted,
+        });
+        attemptError = normalized;
+        if (grant.abortController.signal.aborted || attempt === 2 || !isRetryableError(normalized)) {
+          throw normalized;
         }
         await new Promise<void>((resolve) => {
           setTimeout(function done() {
