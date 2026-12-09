@@ -626,6 +626,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             sessionId: record.id,
             finishReason: result.finishReason,
             steps: result.steps,
+            ...(result.stepLimit ? { reason: "step-limit" } : {}),
           },
         });
         emit({

@@ -125,6 +125,8 @@ export interface RunToolLoopResult {
   readonly steps: number;
   readonly finishReason: string;
   readonly cancelled: boolean;
+  /** The turn spent its last allowed step (CONTEXT.md Ceiling): turn.completed names it. */
+  readonly stepLimit?: boolean;
 }
 
 export type ModelCallErrorVerdict = "retry" | "recoverable" | "terminal";
@@ -321,8 +323,13 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       data: { turnId, stepIndex, providerModelId: stepModel.providerModelId },
     });
 
-    const toolSpecs = await broker.listTools({ compact: false });
+    // Last allowed step: no tools, and a call-only note asks for the summary that names the ceiling.
+    const lastStep = stepIndex + 1 >= maxSteps;
+    const toolSpecs = lastStep ? [] : await broker.listTools({ compact: false });
     const aiTools = buildAiSdkToolSet(broker, grant, toolSpecs);
+    const callMessages: ModelMessage[] = lastStep
+      ? [...messages, { role: "user", content: stepLimitNote(stepIndex + 1) }]
+      : messages;
 
     let stepText = "";
     let stepFinishReason = "stop";
@@ -355,7 +362,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
             const stream = streamText({
               model: stepModel.model,
               system: input.systemPrompt,
-              messages,
+              messages: callMessages,
               tools: aiTools,
               abortSignal: grant.abortController.signal,
             });
@@ -537,7 +544,15 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     }
   }
 
-  return { messages, finalText, steps, finishReason, cancelled: false };
+  return { messages, finalText, steps, finishReason, cancelled: false, stepLimit: steps >= maxSteps };
+}
+
+function stepLimitNote(steps: number): string {
+  return (
+    `Step limit of this turn reached (${steps} steps); tools are off now. Reply in the owner's language: ` +
+    "first say that the step limit stopped this turn, then give what is done and what is left from what you already have. " +
+    "Never answer QUIET."
+  );
 }
 
 /** Lightweight adapter exposing the legacy `createToolLoopHarness` test seam over `runToolLoop`. */
