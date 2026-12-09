@@ -3,11 +3,11 @@
 # specs/skills/iva-verify-input-question/SKILL.md). Поиск в ширину, один поток — самый
 # короткий контрпример. Ожидания:
 #   InputQuestion-eve        обещание eve — без ошибок;
-#   InputQuestion            код iva-core как есть — находка F1 (NoGuessWhenAsking);
-#   InputQuestion-respond    respond() как в iva-core — находка F2 (AnswerNotLost);
-#   InputQuestion-state      колбэк и deliver как в iva-core — находка F3 (AnswerNotLost);
-#   InputQuestion-no-*       мутанты: каждый нарушает свой инвариант.
-# Находка — строка FINDING; выход 0, пока каждая конфигурация даёт ровно ожидаемое. Любой сбой
+#   InputQuestion            текущий iva-core — без ошибок;
+#   InputQuestion-respond    мутант без respond() — AnswerNotLost;
+#   InputQuestion-state      мутант без сопоставления по состоянию — AnswerNotLost;
+#   InputQuestion-no-remove/no-settle мутанты нарушают инварианты; no-mirror — устойчивость без run-status.
+# Выход 0, пока каждая конфигурация даёт ровно ожидаемое. Любой сбой
 # tlc или другое первое нарушение — ненулевой выход. LOG_DIR=<папка> сохраняет журналы TLC
 # с контрпримерами (их читают скиллом /statechart).
 set -u
@@ -38,11 +38,11 @@ check() { # config expected [finding]; expected: none | <Invariant>
   fi
 }
 check InputQuestion-eve none
-check InputQuestion NoGuessWhenAsking F1
-check InputQuestion-respond AnswerNotLost F2
-check InputQuestion-state AnswerNotLost F3
+check InputQuestion none
+check InputQuestion-respond AnswerNotLost
+check InputQuestion-state AnswerNotLost
 check InputQuestion-no-remove AnswerOnce
 check InputQuestion-no-settle NoLiveButtonsAfterAnswer
-check InputQuestion-no-mirror ReplyIsAnswer
+check InputQuestion-no-mirror none
 echo "input-question-check: $ok ok, $failed failed"
 [ "$failed" -eq 0 ]

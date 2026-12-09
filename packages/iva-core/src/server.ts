@@ -52,12 +52,14 @@ import {
   measureContextTokensBeforeCompaction,
 } from "./compaction.ts";
 import { createMcpConnectionClient } from "./mcp-client.ts";
-import { SessionManager, type StoredSessionRecord } from "./sessions.ts";
+import { SessionManager, type PendingInputRequest, type StoredSessionRecord } from "./sessions.ts";
 import { ToolBroker } from "./tool-broker.ts";
+import { resolveTelegramInputResponses } from "./telegram.ts";
 import {
   buildModelFailurePayload,
   classifyModelCallError,
   runToolLoop,
+  type PendingToolInputCall,
   type ToolLoopStepModel,
 } from "./tool-loop.ts";
 import { failedTurnOutcome, outcomeFromFinalText } from "./turn-outcome.ts";
@@ -69,6 +71,7 @@ import type {
   DynamicResolver,
   HookContext,
   HttpRouteDefinition,
+  InputResponse,
   McpConnectionDefinition,
   MessageStreamEvent,
   RouteHandlerArgs,
@@ -531,11 +534,324 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     };
   };
 
+  const emitInputEvent = (
+    record: StoredSessionRecord,
+    turnId: string,
+    event: MessageStreamEvent,
+  ): void => {
+    const hookCtx: HookContext = {
+      session: {
+        id: record.id,
+        turn: { id: turnId },
+        auth: record.auth ?? undefined,
+      },
+      channel: { kind: record.channelKind },
+      getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
+    };
+    deliverEvent(record, event, hookCtx, turnId);
+  };
+
+  const inputRequestedEvent = (
+    batch: readonly PendingInputRequest[],
+    turnId: string,
+  ): MessageStreamEvent => {
+    const first = batch[0];
+    return {
+      type: "input.requested",
+      timestamp: new Date().toISOString(),
+      data: {
+        turnId,
+        stepIndex: first?.stepIndex ?? 0,
+        requests: batch
+          .filter((item) => item.response === undefined)
+          .map((item) => ({
+            requestId: item.requestId,
+            kind: "question",
+            prompt: item.prompt,
+            allowFreeform: true,
+            ...(item.options !== undefined ? { options: item.options } : {}),
+            action: {
+              callId: item.callId,
+              kind: "tool-call",
+              toolName: item.toolName,
+              input: item.input,
+            },
+          })),
+      },
+    };
+  };
+
+  const completeInputBatch = (
+    record: StoredSessionRecord,
+    batch: readonly PendingInputRequest[],
+  ): void => {
+    const first = batch[0];
+    if (!first) return;
+    appendInputContinuationMessages(record, batch);
+    // Keep the answered batch durable until the continuation really finishes.
+    // If the process dies in between, startup schedules the idempotent continuation again.
+    sessions.save(record);
+    scheduleSessionTurn(record, null, {}, undefined, true, first.batchId);
+  };
+
+  const finishInputContinuation = (
+    record: StoredSessionRecord,
+    batchId: string,
+  ): void => {
+    if (sessions.get(record.id) !== record || record.status === "reset") return;
+    const remaining = (record.pendingInputs ?? []).filter(
+      (item) => item.batchId !== batchId,
+    );
+    if (remaining.length === (record.pendingInputs ?? []).length) return;
+    if (remaining.length === 0) delete record.pendingInputs;
+    else record.pendingInputs = remaining;
+    sessions.save(record);
+  };
+
+  const registerPendingInputCalls = (
+    record: StoredSessionRecord,
+    turnId: string,
+    calls: readonly PendingToolInputCall[],
+  ): readonly PendingInputRequest[] => {
+    const existing = new Set(
+      (record.pendingInputs ?? []).map((item) => item.requestId),
+    );
+    const created: PendingInputRequest[] = [];
+    for (const call of calls) {
+      if (existing.has(call.requestId)) continue;
+      created.push({
+        requestId: call.requestId,
+        batchId: `${turnId}:${String(call.stepIndex)}`,
+        turnId,
+        stepIndex: call.stepIndex,
+        callId: call.callId,
+        toolName: "ask_question",
+        prompt: call.prompt,
+        ...(call.options !== undefined ? { options: call.options } : {}),
+        input: call.input,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    if (created.length === 0) return [];
+    record.pendingInputs = [...(record.pendingInputs ?? []), ...created];
+    sessions.save(record);
+    emitInputEvent(record, turnId, inputRequestedEvent(created, turnId));
+    sessions.save(record);
+    return created;
+  };
+
+  const answerOutput = (pending: PendingInputRequest) => {
+    const response = pending.response;
+    const option = pending.options?.find(
+      (item) => item.id === response?.optionId,
+    );
+    return {
+      status: "answered",
+      requestId: pending.requestId,
+      ...(response?.optionId !== undefined
+        ? { optionId: response.optionId }
+        : {}),
+      ...(option !== undefined ? { optionLabel: option.label } : {}),
+      ...(response?.text !== undefined ? { text: response.text } : {}),
+    };
+  };
+
+  const hasAssistantToolCall = (
+    record: StoredSessionRecord,
+    pending: PendingInputRequest,
+  ): boolean =>
+    record.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        Array.isArray(message.content) &&
+        message.content.some(
+          (part) =>
+            typeof part === "object" &&
+            part !== null &&
+            (part as { type?: unknown; toolCallId?: unknown }).type ===
+              "tool-call" &&
+            (part as { toolCallId?: unknown }).toolCallId === pending.callId,
+        ),
+    );
+
+  const hasToolResult = (
+    record: StoredSessionRecord,
+    pending: PendingInputRequest,
+  ): boolean =>
+    record.messages.some(
+      (message) =>
+        message.role === "tool" &&
+        Array.isArray(message.content) &&
+        message.content.some(
+          (part) =>
+            typeof part === "object" &&
+            part !== null &&
+            (part as { type?: unknown; toolCallId?: unknown }).type ===
+              "tool-result" &&
+            (part as { toolCallId?: unknown }).toolCallId === pending.callId,
+        ),
+    );
+
+  const appendInputContinuationMessages = (
+    record: StoredSessionRecord,
+    batch: readonly PendingInputRequest[],
+  ): void => {
+    for (const pending of batch) {
+      if (!hasAssistantToolCall(record, pending)) {
+        record.messages.push({
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: pending.callId,
+              toolName: pending.toolName,
+              input: pending.input,
+            },
+          ],
+        });
+      }
+      if (!hasToolResult(record, pending)) {
+        record.messages.push({
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: pending.callId,
+              toolName: pending.toolName,
+              output: { type: "json", value: answerOutput(pending) },
+            },
+          ],
+        });
+      }
+    }
+  };
+
+  const resolveRecordInputResponses = (
+    record: StoredSessionRecord,
+    responses: readonly InputResponse[],
+  ): readonly InputResponse[] => {
+    if (record.channelKind === "channel:telegram") {
+      return resolveTelegramInputResponses(
+        record.channelState,
+        responses,
+      );
+    }
+    return responses;
+  };
+
+  const acceptInputResponses = (
+    record: StoredSessionRecord,
+    inputResponses: readonly InputResponse[],
+  ): boolean => {
+    const responses = resolveRecordInputResponses(record, inputResponses);
+    let accepted = false;
+    for (const response of responses) {
+      const pending = (record.pendingInputs ?? []).find(
+        (item) =>
+          item.requestId === response.requestId && item.response === undefined,
+      );
+      if (!pending) continue;
+      pending.response = {
+        requestId: pending.requestId,
+        ...(response.optionId !== undefined
+          ? { optionId: response.optionId }
+          : {}),
+        ...(response.text !== undefined ? { text: response.text } : {}),
+      };
+      pending.resolvedAt = new Date().toISOString();
+      accepted = true;
+      const hitlState = record.channelState as {
+        hitlCallbacks?: Record<string, InputResponse>;
+        pendingFreeformReplies?: Record<string, string>;
+      };
+      for (const [callback, mapped] of Object.entries(
+        hitlState.hitlCallbacks ?? {},
+      )) {
+        if (mapped.requestId === pending.requestId)
+          delete hitlState.hitlCallbacks?.[callback];
+      }
+      for (const [messageId, requestId] of Object.entries(
+        hitlState.pendingFreeformReplies ?? {},
+      )) {
+        if (requestId === pending.requestId)
+          delete hitlState.pendingFreeformReplies?.[messageId];
+      }
+      sessions.save(record);
+      emitInputEvent(record, pending.turnId, {
+        type: "input.resolved",
+        timestamp: new Date().toISOString(),
+        data: {
+          turnId: pending.turnId,
+          stepIndex: pending.stepIndex,
+          resolutions: [
+            {
+              requestId: pending.requestId,
+              kind: "question",
+              outcome: "answered",
+              ...(pending.response.optionId !== undefined
+                ? { optionId: pending.response.optionId }
+                : {}),
+              ...(pending.response.text !== undefined
+                ? { text: pending.response.text }
+                : {}),
+              response: pending.response,
+            },
+          ],
+        },
+      });
+      sessions.save(record);
+
+      const batch = (record.pendingInputs ?? []).filter(
+        (item) => item.batchId === pending.batchId,
+      );
+      if (
+        batch.length === 0 ||
+        batch.some((item) => item.response === undefined)
+      )
+        continue;
+      completeInputBatch(record, batch);
+    }
+    if (!accepted) sessions.save(record);
+    return accepted;
+  };
+
+  const textOfTurnMessage = (message: string | ModelMessage): string => {
+    if (typeof message === "string") return message.trim();
+    if (typeof message.content === "string") return message.content.trim();
+    if (Array.isArray(message.content)) {
+      return message.content
+        .map((part) =>
+          typeof part === "object" &&
+          part !== null &&
+          typeof (part as { text?: unknown }).text === "string"
+            ? ((part as { text: string }).text ?? "")
+            : "",
+        )
+        .join("\n")
+        .trim();
+    }
+    return "";
+  };
+
+  const freeformAnswerForMessage = (
+    record: StoredSessionRecord,
+    message: string | ModelMessage,
+  ): InputResponse | null => {
+    const pending = (record.pendingInputs ?? []).find(
+      (item) => item.response === undefined,
+    );
+    if (!pending) return null;
+    const text = textOfTurnMessage(message);
+    return text.length > 0 ? { requestId: pending.requestId, text } : null;
+  };
+
   const runSessionTurn = async (
     record: StoredSessionRecord,
-    userMessage: string | ModelMessage,
+    userMessage: string | ModelMessage | null,
     opts: SessionSendOptions = {},
     pendingTurnId?: string,
+    continuation = false,
+    inputBatchId?: string,
   ): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
     if (opts.auth) {
       record.auth =
@@ -562,38 +878,43 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         (tok) => {
           brokerToken = tok;
         },
+        continuation,
       );
     } finally {
       if (brokerToken) broker.revokeGrant(brokerToken);
       sessions.endTurn(record.id, turnId);
+      if (inputBatchId !== undefined) finishInputContinuation(record, inputBatchId);
     }
   };
 
   const executeSessionTurn = async (
     record: StoredSessionRecord,
-    userMessage: string | ModelMessage,
+    userMessage: string | ModelMessage | null,
     opts: SessionSendOptions,
     pendingTurnId: string | undefined,
     abortController: AbortController,
     turnId: string,
     setBrokerToken: (token: string) => void,
+    continuation = false,
   ): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
     const turnSequence = record.turnSeq;
 
-    const msgObj: ModelMessage =
-      typeof userMessage === "string"
-        ? {
-            role: "user",
-            content: [
-              ...(opts.context ?? []),
-              userMessage,
-            ]
-              .filter(Boolean)
-              .join("\n\n"),
-          }
-        : userMessage;
     const msgInsertIndex = record.messages.length;
-    record.messages.push(msgObj);
+    if (userMessage !== null) {
+      const msgObj: ModelMessage =
+        typeof userMessage === "string"
+          ? {
+              role: "user",
+              content: [
+                ...(opts.context ?? []),
+                userMessage,
+              ]
+                .filter(Boolean)
+                .join("\n\n"),
+            }
+          : userMessage;
+      record.messages.push(msgObj);
+    }
     if (pendingTurnId) sessions.removePendingTurn(record, pendingTurnId);
     sessions.save(record);
 
@@ -631,7 +952,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     // Resolve dynamic instructions on turn.started
     const { systemParts: instructionParts, userMessages: instructionUserMessages } =
       await resolveTurnInstructions(app, startEvent, hookCtx);
-    if (instructionUserMessages.length > 0) {
+    if (!continuation && instructionUserMessages.length > 0) {
       record.messages.splice(msgInsertIndex, 0, ...instructionUserMessages);
       sessions.save(record);
     }
@@ -652,6 +973,42 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       abortController,
       skills,
       emit,
+      onAskQuestion: async ({ prompt, options, input, callId }) => {
+        registerPendingInputCalls(record, turnId, [
+          {
+            requestId: `q_${callId}`,
+            callId,
+            toolName: "ask_question",
+            prompt,
+            ...(options !== undefined ? { options } : {}),
+            input,
+            stepIndex: 0,
+          },
+        ]);
+        // ACP runs its own inner agent loop around MCP tools. The only safe way to
+        // stop that loop at the question is to end this model call; the parked
+        // record above carries the question and the continuation reconstructs the
+        // tool call when the owner answers. User cancellation uses the same signal,
+        // so the parked record — not the abort reason — is the discriminator below.
+        abortController.abort(new Error("the turn is parked for owner input"));
+        const abortReason = (): Error => {
+          const reason: unknown = abortController.signal.reason;
+          return reason instanceof Error
+            ? reason
+            : new Error(typeof reason === "string" ? reason : "the turn was aborted");
+        };
+        await new Promise<never>((_, reject) => {
+          if (abortController.signal.aborted) {
+            reject(abortReason());
+            return;
+          }
+          abortController.signal.addEventListener(
+            "abort",
+            () => reject(abortReason()),
+            { once: true },
+          );
+        });
+      },
     });
     setBrokerToken(grant.token);
 
@@ -663,6 +1020,31 @@ export async function startIvaServer(options: StartServerOptions = {}) {
 
     const resolveStepModel = (stepIndex: number): Promise<ToolLoopStepModel> =>
       resolveModelForSession(turnId, stepIndex, hookCtx);
+
+    const hasParkedInput = (): boolean =>
+      (record.pendingInputs ?? []).some(
+        (item) => item.turnId === turnId && item.response === undefined,
+      );
+    const emitInputParkedEpilogue = (steps: number): void => {
+      emit({
+        type: "turn.completed",
+        timestamp: new Date().toISOString(),
+        data: {
+          turnId,
+          sequence: turnSequence,
+          sessionId: record.id,
+          finishReason: "input-required",
+          steps,
+          output: "",
+          outcome: { kind: "none", note: "waiting for the owner's answer" },
+        },
+      });
+      emit({
+        type: "session.waiting",
+        timestamp: new Date().toISOString(),
+        data: { sessionId: record.id, turnId },
+      });
+    };
 
     try {
       const result = await runToolLoop({
@@ -692,7 +1074,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       });
       record.messages = result.messages;
       sessions.save(record);
-      if (result.cancelled) {
+      if ((result.inputCalls?.length ?? 0) > 0) {
+        registerPendingInputCalls(record, turnId, result.inputCalls ?? []);
+      }
+      if (hasParkedInput()) {
+        emitInputParkedEpilogue(result.steps);
+      } else if (result.cancelled) {
         emit({
           type: "turn.cancelled",
           timestamp: new Date().toISOString(),
@@ -732,7 +1119,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     } catch (error) {
       const cancelled = abortController.signal.aborted;
       const errMsg = error instanceof Error ? error.message : String(error);
-      if (cancelled) {
+      if (cancelled && hasParkedInput()) {
+        emitInputParkedEpilogue(0);
+      } else if (cancelled) {
         emit({
           type: "turn.cancelled",
           timestamp: new Date().toISOString(),
@@ -824,9 +1213,11 @@ export async function startIvaServer(options: StartServerOptions = {}) {
 
   const scheduleSessionTurn = (
     record: StoredSessionRecord,
-    userMessage: string | ModelMessage,
+    userMessage: string | ModelMessage | null,
     opts: SessionSendOptions = {},
     pendingTurnId?: string,
+    continuation = false,
+    inputBatchId?: string,
   ): void => {
     void enqueueSessionOp(record.id, () => {
       // eve пропускал /new по порядку с ходами (execution/parked-delivery-wait.ts:113-115):
@@ -842,7 +1233,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         deliverEvent(record, { type: "session.completed", timestamp: new Date().toISOString(), data }, hookCtx, "");
         return Promise.resolve();
       }
-      return runSessionTurn(record, userMessage, opts, pendingTurnId).catch((err) => {
+      return runSessionTurn(record, userMessage, opts, pendingTurnId, continuation, inputBatchId).catch((err) => {
         console.error(`[iva-core] background turn failed for ${record.id}:`, err);
       });
     });
@@ -853,6 +1244,10 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     userMessage: string | ModelMessage,
     opts: SessionSendOptions = {},
   ): void => {
+    const freeformAnswer = freeformAnswerForMessage(record, userMessage);
+    if (freeformAnswer !== null && acceptInputResponses(record, [freeformAnswer])) {
+      return;
+    }
     if (opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
       sessions.cancelTurn(record.id);
     }
@@ -890,6 +1285,27 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           },
           item.id,
         );
+      }
+    }
+  };
+
+  const resumePendingInputs = (): void => {
+    for (const record of sessions.listPendingInputSessions()) {
+      const batches = new Map<string, PendingInputRequest[]>();
+      for (const item of record.pendingInputs ?? []) {
+        batches.set(item.batchId, [...(batches.get(item.batchId) ?? []), item]);
+      }
+      for (const batch of batches.values()) {
+        const first = batch[0];
+        if (!first) continue;
+        if (batch.every((item) => item.response !== undefined)) {
+          completeInputBatch(record, batch);
+          continue;
+        }
+        // The question is durable owner input: after a restart it is published again
+        // from the session record, while the original turn is already closed.
+        emitInputEvent(record, first.turnId, inputRequestedEvent(batch, first.turnId));
+        sessions.save(record);
       }
     }
   };
@@ -1064,7 +1480,15 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       enqueueSessionTurn(rec, msg as string | ModelMessage, opts);
       return Promise.resolve({ status: "accepted", sessionId: rec.id });
     },
-    respond: () => Promise.resolve({ status: "accepted", sessionId }),
+    respond: (responses) => {
+      const rec = sessions.get(sessionId);
+      if (!rec) return Promise.resolve({ status: "no_active_session" });
+      return Promise.resolve(
+        acceptInputResponses(rec, responses)
+          ? { status: "accepted" as const, sessionId: rec.id }
+          : { status: "ignored" as const, sessionId: rec.id },
+      );
+    },
     cancel: (opts) => Promise.resolve(sessions.cancelTurn(sessionId, opts?.turnId)),
     clear: () => Promise.resolve({ status: "cleared" }),
     reset: () => Promise.resolve(sessions.reset(sessionId)),
@@ -1095,15 +1519,20 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         enqueueSessionTurn(rec, msg as string | ModelMessage, opts);
         return Promise.resolve(makeSessionApi(rec.id));
       },
-      respond: (_responses, opts) => {
+      respond: (responses) => {
         const existing = sessions.resolveByToken(token);
-        if (existing) return Promise.resolve(makeSessionApi(existing.id));
-        const rec = sessions.create({
-          channelKind: `channel:${channelName}`,
-          channelState: (opts?.state as Record<string, unknown>) ?? {},
-          continuationToken: token,
+        if (!existing) {
+          return Promise.resolve({
+            ...makeSessionApi(""),
+            status: "no_active_session",
+          });
+        }
+        const accepted = acceptInputResponses(existing, responses);
+        return Promise.resolve({
+          ...makeSessionApi(existing.id),
+          status: accepted ? "accepted" : "ignored",
+          sessionId: existing.id,
         });
-        return Promise.resolve(makeSessionApi(rec.id));
       },
       clear: () => Promise.resolve({ status: "cleared" }),
       compact: () => {
@@ -1384,6 +1813,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       const addr = server.address();
       if (addr && typeof addr === "object") actualPort = addr.port;
       resumePendingTurns();
+      resumePendingInputs();
       resolveListen();
     });
   });

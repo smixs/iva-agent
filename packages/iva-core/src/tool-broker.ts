@@ -65,6 +65,8 @@ export interface TurnBrokerGrant {
   readonly onAskQuestion?: (input: {
     readonly prompt: string;
     readonly options?: readonly { readonly id: string; readonly label: string }[];
+    readonly input: Record<string, unknown>;
+    readonly callId: string;
   }) => Promise<unknown>;
   readonly todos: Array<{ id: string; text: string; status: string }>;
   executedToolCalls: number;
@@ -421,6 +423,29 @@ export class ToolBroker {
           required: ["query"],
         },
       },
+      {
+        name: "ask_question",
+        description: COMPACT_DESCRIPTIONS.ask_question,
+        inputSchema: {
+          type: "object",
+          properties: {
+            prompt: { type: "string" },
+            options: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  label: { type: "string" },
+                  description: { type: "string" },
+                },
+                required: ["id", "label"],
+              },
+            },
+          },
+          required: ["prompt"],
+        },
+      },
     ];
     for (const spec of builtIns) {
       if (fitsNameLimit(spec.name)) specs.push(spec);
@@ -612,10 +637,23 @@ export class ToolBroker {
           : typeof args.question === "string"
             ? args.question
             : "";
+      if (prompt.trim().length === 0) return { error: "ask_question requires a non-empty prompt" };
       const options = Array.isArray(args.options)
-        ? (args.options as { id: string; label: string }[])
+        ? args.options.flatMap((item) => {
+            if (!isRecord(item) || typeof item.id !== "string" || typeof item.label !== "string") return [];
+            return [{
+              id: item.id,
+              label: item.label,
+              ...(typeof item.description === "string" ? { description: item.description } : {}),
+            }];
+          })
         : undefined;
-      return grant.onAskQuestion({ prompt, options });
+      return grant.onAskQuestion({
+        prompt,
+        ...(options !== undefined && options.length > 0 ? { options } : {}),
+        input: args,
+        callId,
+      });
     }
 
     // Connected MCP tool: connection__<server>__<tool>

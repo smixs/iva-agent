@@ -20,6 +20,7 @@ export type {
   ChannelDefinition,
   ChannelFrom,
   ChannelResolveSession,
+  ChannelRespondResult,
   ChannelSource,
   ClearSessionResult,
   CompactSessionResult,

@@ -116,6 +116,44 @@ void test("slow initial rich send keeps the delivered question reference on the 
   );
 });
 
+void test("a republished input request does not duplicate the delivered question", async () => {
+  let posts = 0;
+  const state: QuestionState = {
+    chatId: "7",
+    chatType: "private",
+    conversationId: null,
+    messageThreadId: null,
+  };
+  const tg = {
+    chatId: "7",
+    post: () => {
+      posts += 1;
+      return Promise.resolve({ id: "9", raw: {} });
+    },
+    request: () => Promise.reject(new Error("not used")),
+  } as unknown as TelegramHandle;
+  const request = {
+    requestId: "restart-q",
+    kind: "question" as const,
+    prompt: "Confirm?",
+    allowFreeform: true,
+    action: {
+      callId: "c",
+      input: {},
+      kind: "tool-call" as const,
+      toolName: "ask_question",
+    },
+    options: [{ id: "yes", label: "Yes" }],
+  };
+
+  await postTelegramQuestion(request, state, tg);
+  await postTelegramQuestion(request, state, tg);
+
+  assert.equal(posts, 1);
+  assert.equal(state.questionPreviews?.["restart-q"].messageId, "9");
+  assert.equal(state.pendingFreeformReplies?.["9"], "restart-q");
+});
+
 async function assertRichSizeRecovery(prompt: string, label: string) {
   const api = await questionApi((call) => {
     const markdown = (call.body.rich_message as { markdown: string }).markdown;

@@ -6,9 +6,8 @@
 //   node specs/input-question-replay.ts
 //
 // Строка REPRODUCED — находка из docs/state-machines/findings/input-question.md на месте.
-// Строка GONE — код изменился: сверить модель (константы AskParks, RespondDelivers,
-// MapFromSession) и находку, затем обновить скилл specs/skills/iva-verify-input-question.
-// Выход 0, когда все находки воспроизводятся; 1 — хоть одна пропала; 2 — сбой прогона.
+// Строка GONE — код больше не воспроизводит её. Выход 0, когда все четыре находки ушли;
+// 1 — хоть одна воспроизводится; 2 — сбой прогона.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -45,38 +44,16 @@ const verdict = (
 };
 
 try {
-  // F1. Модели нужен выбор владельца: ask_question нет в списке инструментов
-  // (tool-broker.ts:301-338), грант хода без onAskQuestion (server.ts:541-549), вызов по
-  // памяти — «Unknown tool» (tool-broker.ts:498, :526).
+  // F1. Модели нужен выбор владельца: ask_question есть в списке инструментов хода.
+  // Конец-в-конец его парковки проверяют сценарии ниже и scripts/iva-core-input-question.test.ts;
+  // прямой broker.executeTool здесь не является контрактом: у клиентского HITL-инструмента нет execute.
   const broker = new ToolBroker({ spillDir: join(scratch, "spill") });
   const names = (await broker.listTools({ compact: false })).map((t) => t.name);
-  const grant = broker.issueGrant({
-    sessionId: "s1",
-    turnId: "t1",
-    auth: null,
-    channelKind: "channel:telegram",
-    abortController: new AbortController(),
-    skills: new Map(),
-    emit: () => {},
-  });
-  const call = await broker.executeTool(
-    grant,
-    "ask_question",
-    {
-      prompt: "A или B?",
-      options: [
-        { id: "a", label: "A" },
-        { id: "b", label: "B" },
-      ],
-    },
-    "c1",
-  );
-  // Список без исполнения F1 не закрывает: ход всё равно не паркуется.
   verdict(
     "F1",
-    !names.includes("ask_question") || call.isError === true,
-    "ask_question не паркует ход: его нет в списке, вызов падает",
-    { names, call: call.output },
+    !names.includes("ask_question"),
+    "ask_question виден модели в списке инструментов хода",
+    { names },
   );
 
   // F2/F3. Сессия чата 42 с открытым вопросом — как её оставил бы input.requested:
@@ -85,8 +62,16 @@ try {
   mkdirSync(join(root, "agent", "channels"), { recursive: true });
   writeFileSync(
     join(root, "agent", "agent.ts"),
-    `import { defineAgent } from ${JSON.stringify(join(core, "index.ts"))};\n` +
-      `export default defineAgent({ model: {} as never });\n`,
+    `const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } };\n` +
+      `const model = { specificationVersion: "v3", provider: "test", modelId: "input-question-replay", supportedUrls: {},\n` +
+      `  async doGenerate() { throw new Error("not used"); },\n` +
+      `  async doStream() { return { stream: new ReadableStream({ start(controller) {\n` +
+      `    controller.enqueue({ type: "text-start", id: "t" });\n` +
+      `    controller.enqueue({ type: "text-delta", id: "t", delta: "continued" });\n` +
+      `    controller.enqueue({ type: "text-end", id: "t" });\n` +
+      `    controller.enqueue({ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage });\n` +
+      `    controller.close(); } }) }; } };\n` +
+      `export default { model };\n`,
   );
   writeFileSync(
     join(root, "agent", "channels", "telegram.ts"),
@@ -110,6 +95,26 @@ try {
         pendingFreeformReplies: { "100": "q1" },
       },
     });
+    // Легитимное открытое ожидание после input.requested: mappings Telegram указывают
+    // на durable-батч в записи сессии. Сами по себе mappings вопросом не являются.
+    rec.pendingInputs = [
+      {
+        requestId: "q1",
+        batchId: "turn_0:0",
+        turnId: "turn_0",
+        stepIndex: 0,
+        callId: "c1",
+        toolName: "ask_question",
+        prompt: "A или B?",
+        options: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ],
+        input: { prompt: "A или B?" },
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    srv.sessions.save(rec);
     const post = (update: object) =>
       fetch(`http://127.0.0.1:${String(srv.port)}/eve/v1/telegram`, {
         method: "POST",
@@ -157,29 +162,34 @@ try {
     const acks = (g.__tgCalls ?? []).filter(
       (c) => c.method === "answerCallbackQuery",
     ).length;
+    const inputResolvedEvents = (after?.events ?? []).filter(
+      (event) => event.type === "input.resolved",
+    ).length;
     const seen = {
       acks,
       messages: after?.messages.length ?? -1,
-      events: after?.events.length ?? -1,
+      inputResolvedEvents,
       status: after?.status,
       inputResolved: g.__inputResolved === true,
     };
+    const delivered =
+      acks === 1 &&
+      seen.messages >= 2 &&
+      seen.inputResolvedEvents === 1 &&
+      seen.inputResolved;
     verdict(
       "F2",
-      acks === 1 &&
-        seen.messages === 0 &&
-        seen.events === 0 &&
-        !seen.inputResolved,
-      "нажатие подтверждено, а до сессии не дошли ни оно, ни reply (server.ts:901-910)",
+      !delivered,
+      "нажатие дошло до сессии как ответ, input.resolved дошёл до канала",
       seen,
     );
     const mapping = after?.channelState?.hitlCallbacks;
+    const freeform = after?.channelState?.pendingFreeformReplies;
     verdict(
       "F3",
-      JSON.stringify(mapping) ===
-        JSON.stringify({ "eve:0": { requestId: "q1", optionId: "a" } }),
-      "eve:0 → q1/a в состоянии сессии никто не прочёл и не съел (telegram.ts:989-997, :1024)",
-      mapping,
+      JSON.stringify(mapping) !== "{}" || JSON.stringify(freeform) !== "{}",
+      "eve:0 → q1/a прочитан из состояния сессии и съеден вместе с reply-сопоставлением",
+      { mapping, freeform },
     );
 
     // F4. Нажатие под вопросом в чате без сессии заводит пустую сессию (server.ts:903-909).
@@ -199,8 +209,8 @@ try {
     const after43 = srv.sessions.resolveByToken(token43);
     verdict(
       "F4",
-      before43 === null && after43 !== null && after43.messages.length === 0,
-      "нажатие в чате без сессии заводит пустую сессию",
+      after43 !== null,
+      "нажатие в чате без сессии не заводит пустую сессию",
       { before: before43?.id ?? null, after: after43?.id ?? null },
     );
   } finally {
@@ -215,4 +225,4 @@ rmSync(scratch, { recursive: true, force: true });
 console.log(
   `input-question-replay: ${String(4 - gone)} reproduced, ${String(gone)} gone`,
 );
-process.exit(gone === 0 ? 0 : 1);
+process.exit(gone === 4 ? 0 : 1);

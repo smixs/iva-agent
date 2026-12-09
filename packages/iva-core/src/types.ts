@@ -211,6 +211,12 @@ export interface SessionHandle extends ChannelContinuationOps {
   readonly auth?: SessionAuthContext;
 }
 
+export interface ChannelRespondResult extends Session {
+  /** Newer cores may say `ignored`/`no_active_session`; absence preserves the legacy fire-and-forget meaning. */
+  readonly status?: "accepted" | "ignored" | "no_active_session";
+  readonly sessionId?: string;
+}
+
 export interface ChannelSource<TState = unknown> {
   send(
     message: string | ModelMessage | Record<string, unknown>,
@@ -219,7 +225,7 @@ export interface ChannelSource<TState = unknown> {
   respond(
     responses: readonly InputResponse[],
     options: SessionRespondOptions & { readonly state?: TState },
-  ): Promise<Session>;
+  ): Promise<ChannelRespondResult>;
   compact(options?: { readonly reason?: string }): Promise<CompactSessionResult>;
   clear(options?: { readonly reason?: string }): Promise<ClearSessionResult>;
   reset(options?: { readonly reason?: string }): Promise<ResetSessionResult>;
