@@ -462,10 +462,16 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         if (grant.abortController.signal.aborted || attempt === 2 || !isRetryableError(err)) {
           throw err;
         }
+        // «Стоп» или steer в паузе между повторами завершают ход сразу, таймер снимается (I-76).
+        const signal = grant.abortController.signal;
         await new Promise<void>((resolve) => {
-          setTimeout(function done() {
+          const timer = setTimeout(done, 5_000 * (attempt + 1));
+          signal.addEventListener("abort", done, { once: true });
+          function done() {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", done);
             resolve();
-          }, 5_000 * (attempt + 1));
+          }
         });
       }
     }

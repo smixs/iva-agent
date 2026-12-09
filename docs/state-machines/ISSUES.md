@@ -722,6 +722,8 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
   без подписки на `grant.abortController.signal`.
 - **Повтор.** `sed -n 460,470p packages/iva-core/src/tool-loop.ts`.
 - **Источник.** сверка T2377 (источник: Neon, NEW-07); ENGINE P2 «Цикл шагов».
+- **Вернули в T2438.** Пауза между повторами снимается по `grant.abortController.signal`
+  (таймер очищается); обратный тест — `node --test scripts/core-abortable-backoff.test.ts`.
 
 ### I-68. Настройки кодового плагина не доходят до его инструментов — 4
 
