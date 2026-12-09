@@ -114,7 +114,11 @@ export default defineChannel({
     writeFileSync(
       join(appDir, "agent", "instructions", "boom.ts"),
       `import { defineDynamic } from "eve/instructions";
-export default defineDynamic({ events: { "turn.started": () => { throw new Error("boom"); } } });
+let calls = 0;
+export default defineDynamic({ events: { "turn.started": () => {
+  if (calls++ === 0) throw new Error("boom");
+  return null;
+} } });
 `,
     );
   }
@@ -273,7 +277,7 @@ test("F10: cancel of a live turn answers cancelling, not accepted", async () => 
   }
 });
 
-test("F11: a synchronous throw on turn.started leaves the turn without an end, status running and the stream open", async () => {
+test("F11: a synchronous throw on turn.started leaves the turn without an end, status running, the stream open until the next turn closes it", async () => {
   const fx = await startFixture({ mode: "stop", throwingInstruction: true });
   try {
     const created = await fx.client.sessions.create({ message: "hi" });
@@ -283,15 +287,30 @@ test("F11: a synchronous throw on turn.started leaves the turn without an end, s
     assert.deepEqual(types(snap.events), ["turn.started"]);
     assert.equal(snap.status, "running");
     // Поток ждёт границу, которой не будет: status running (server.ts:1070-1077, :1094-1106).
-    const reading = drain(created.response).then(
-      () => "closed",
-      () => "failed",
-    );
+    const seen = [];
+    const reading = (async () => {
+      for await (const ev of created.response) seen.push(ev);
+      return "closed";
+    })();
     const raced = await Promise.race([
       reading,
       sleep(1_000).then(() => "still open"),
     ]);
     assert.equal(raced, "still open");
+    // Контрпример 3: второй ход той же сессии закрывает поток первого своей границей.
+    await created.session.send("turn 2");
+    assert.equal(await reading, "closed");
+    const last = seen.at(-1);
+    assert.equal(last?.type, "session.waiting");
+    assert.equal(data(last).turnId, "turn_1");
+    assert.ok(
+      !seen.some(
+        (e) =>
+          e.type.startsWith("turn.") &&
+          e.type !== "turn.started" &&
+          data(e).turnId === "turn_0",
+      ),
+    );
   } finally {
     await fx.close();
   }
