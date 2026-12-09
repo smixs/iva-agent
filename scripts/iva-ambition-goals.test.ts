@@ -303,10 +303,11 @@ test("Goal 3: auto-compaction bounds per-step input, survives >50M cumulative to
     assert.ok(compaction.compactionEpoch >= 1, "pre-step compaction must have incremented compactionEpoch");
     assert.ok(events.some((e) => e.type === "compaction.completed"));
 
-    // Fallback compaction still works even if the summarizer model throws
+    // Explicit opt-in fallback compaction still works if requested
     const fallback = await compactMessages({
       messages,
       model: makeFakeModel(() => ({ text: "", fail: true })),
+      allowFallback: true,
     });
     assert.equal(fallback.usedFallback, true);
     assert.ok(fallback.summary.includes("memory_search"));
