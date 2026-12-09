@@ -1,0 +1,77 @@
+---
+title: "Порядок событий у хуков Ивы"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks PerHookOrder
+    lg1: Path to the PerHookOrder bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  s0: 0 событий, последнее ничего
+  s1: 1 событий, последнее turn.started
+  s2: 3 событий, последнее session.failed
+  s3: 3 событий, последнее message.completed
+  s4: 2 событий, последнее step.completed
+  s5: 3 событий, последнее session.failed, Trace получил событие не по порядку
+  s6: 3 событий, последнее message.completed, Trace получил событие не по порядку
+  s7: 4 событий, последнее session.waiting
+  s8: 4 событий, последнее session.failed
+  s9: 4 событий, последнее message.completed
+  s10: 3 событий, последнее step.completed
+  s11: 4 событий, последнее session.failed, Trace получил событие не по порядку
+  s12: 4 событий, последнее message.completed, Trace получил событие не по порядку
+  s13: 5 событий, последнее session.waiting, Trace получил событие не по порядку
+  s14: 5 событий, последнее session.failed, Trace получил событие не по порядку
+  s15: 5 событий, последнее message.completed, Trace получил событие не по порядку
+  s16: 4 событий, последнее step.completed, Trace получил событие не по порядку
+  s17: 5 событий, последнее session.waiting
+  s18: 5 событий, последнее session.failed
+  s19: 6 событий, последнее session.waiting, Trace получил событие не по порядку
+  s20: 6 событий, последнее session.failed, Trace получил событие не по порядку
+  s21: 7 событий, последнее session.waiting, Trace получил событие не по порядку
+  s22: 7 событий, последнее session.failed, Trace получил событие не по порядку
+  [*] --> s0
+  s0 --> s1: ход начался
+  s1 --> s1: хуки продолжают обход
+  s1 --> s2: ход упал
+  s1 --> s3: шаг модели с текстом
+  s1 --> s4: шаг модели без текста
+  s2 --> s5: хуки продолжают обход
+  s3 --> s6: хуки продолжают обход
+  s4 --> s7: ход кончился
+  s4 --> s8: ход упал
+  s4 --> s9: шаг модели с текстом
+  s4 --> s10: шаг модели без текста
+  s8 --> s11: хуки продолжают обход
+  s9 --> s12: хуки продолжают обход
+  s6 --> s13: ход кончился
+  s6 --> s14: ход упал
+  s6 --> s15: шаг модели с текстом
+  s6 --> s16: шаг модели без текста
+  s10 --> s17: ход кончился
+  s10 --> s18: ход упал
+  s18 --> s14: хуки продолжают обход
+  s16 --> s19: ход кончился
+  s16 --> s20: ход упал
+  s12 --> s19: ход кончился
+  s12 --> s20: ход упал
+  s15 --> s21: ход кончился
+  s15 --> s22: ход упал
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 bugPath
+  class s1 bugPath
+  class s3 bugPath
+  class s5 breaks
+  class s6 breaks
+  class s6 bugPath
+  class s11 breaks
+  class s12 breaks
+  class s13 breaks
+  class s14 breaks
+  class s15 breaks
+  class s16 breaks
+  class s19 breaks
+  class s20 breaks
+  class s21 breaks
+  class s22 breaks

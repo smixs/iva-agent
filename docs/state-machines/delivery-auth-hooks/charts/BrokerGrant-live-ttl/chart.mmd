@@ -1,0 +1,34 @@
+---
+title: "Грант брокера на ход"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks LiveCallServed
+    lg1: Path to the LiveCallServed bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  state "ход 1 не начат, ход 2 не начат" as s0 {
+    s1: нет гранта у хода 1, нет гранта у хода 2, прошло 0 из #8212;
+  }
+  state "ход 1 идёт, ход 2 не начат" as s2 {
+    s3: нет гранта у хода 1, нет гранта у хода 2, прошло 0 из #8212;
+    s4: грант действует у хода 1, нет гранта у хода 2, прошло 0 из 1
+    s5: грант действует у хода 1, нет гранта у хода 2, прошло 1 из 1
+    s6: грант действует у хода 1, нет гранта у хода 2, прошло 2 из 1
+    s7: гранта нет у хода 1, нет гранта у хода 2, прошло 2 из 1
+  }
+  [*] --> s1
+  s1 --> s3: начинается ход 1
+  s3 --> s4: ходу 1 выдан грант на 30 минут
+  s4 --> s5: проходит время
+  s5 --> s6: проходит время
+  s6 --> s7: ACP-агент хода 1 зовёт инструмент, брокер отвечает 401
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s1 bugPath
+  class s3 bugPath
+  class s4 bugPath
+  class s5 bugPath
+  class s6 bugPath
+  class s7 breaks
+  class s7 bugPath

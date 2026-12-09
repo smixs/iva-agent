@@ -1,0 +1,43 @@
+---
+title: "Доставка событий хода в канал Telegram"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: обработчики работают
+    lg1: тихо
+    lg2: Breaks NothingLeftRunning
+    lg3: Path to the NothingLeftRunning bug
+  }
+  class lg0 orange
+  class lg1 teal
+  class lg2 breaks
+  class lg3 bugPath
+  state "ход 1 не начат, ход 2 не начат" as s0 {
+    s1: чат свободен, обработчики молчат
+  }
+  state "ход 1 идёт, ход 2 не начат" as s2 {
+    s3: чат свободен, обработчики работают
+  }
+  state "ход 1 кончился, ход 2 не начат" as s4 {
+    s5: чат свободен, обработчики работают
+    s6: чат занят ходом 1, черновик 1, обработчики работают
+    s7: чат свободен, черновик 1, обработчики молчат
+  }
+  [*] --> s1
+  s1 --> s3: ядро начинает ход 1
+  s3 --> s5: ход 1 кончается, ядро шлёт конец хода и #171;жду следующего#187;
+  s5 --> s5: конец хода 1 закрывает свой черновик
+  s5 --> s6: начало хода 1 занимает чат и открывает черновик
+  s6 --> s7: конец хода 1 освобождает чат
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s1 teal
+  class s1 bugPath
+  class s3 orange
+  class s3 bugPath
+  class s5 orange
+  class s5 bugPath
+  class s6 orange
+  class s6 bugPath
+  class s7 teal
+  class s7 breaks
+  class s7 bugPath
