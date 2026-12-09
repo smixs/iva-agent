@@ -1,0 +1,80 @@
+---
+title: "Ива спрашивает с кнопками, Сергей жмёт, работа продолжается"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: eve #8212; работало
+    lg1: iva-core сейчас
+    lg2: Breaks AnswerNotLost or NoGuessWhenAsking
+    lg3: Path to the AnswerNotLost or NoGuessWhenAsking bug
+  }
+  class lg0 teal
+  class lg1 blue
+  class lg2 breaks
+  class lg3 bugPath
+  state "iva-core сейчас" as s0 {
+    s1: В чате вопрос с кнопками со времён eve
+    s2: Ход идёт, Ива думает
+    s3: Итог в чате
+    s4: Нажатие принято и пропало, ход стоит
+    s5: Иве нужен выбор Сергея
+    s6: Итог без вопроса, Ива решила сама
+    s7: Ход кончился вопросом с кнопками
+    s8: Кнопка отмечена, нажатие едет сообщением
+    s9: Новый ход идёт с выбором Сергея
+  }
+  state "eve #8212; работало" as s10 {
+    s11: Ход идёт, Ива думает
+    s12: Итог в чате
+    s13: Иве нужен выбор Сергея
+    s14: Вопрос с кнопками в чате, ход ждёт ответа
+    s15: Ход кончился вопросом с кнопками
+    s16: Тот же ход продолжается с ответом
+    s17: Кнопка отмечена, нажатие едет сообщением
+    s18: Новый ход идёт с выбором Сергея
+  }
+  [*] --> s1
+  [*] --> s11
+  [*] --> s2
+  s1 --> s4: Сергей жмёт, ядро отвечает #171;принято#187; и выбрасывает (input-question F2)
+  s11 --> s12: Ива справляется сама
+  s11 --> s13: нужен выбор Сергея
+  s2 --> s3: Ива справляется сама
+  s2 --> s5: нужен выбор Сергея
+  s13 --> s14: Ива задаёт вопрос, ход паркуется
+  s13 --> s15: Ива пишет вопрос с кнопками в ответе
+  s5 --> s6: инструмента вопроса нет (input-question F1)
+  s5 --> s7: Ива пишет вопрос с кнопками в ответе
+  s14 --> s16: Сергей жмёт, ответ доходит до хода
+  s15 --> s17: Сергей жмёт, Bridge ставит отметку
+  s7 --> s8: Сергей жмёт, Bridge ставит отметку
+  s16 --> s12: Ива пишет итог с ответом
+  s17 --> s18: нажатие становится сообщением
+  s8 --> s9: нажатие становится сообщением
+  s18 --> s12: Ива пишет итог с выбором
+  s9 --> s3: Ива пишет итог с выбором
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s4 blue
+  class s4 breaks
+  class s4 bugPath
+  class s5 blue
+  class s5 bugPath
+  class s6 blue
+  class s6 breaks
+  class s6 bugPath
+  class s7 blue
+  class s8 blue
+  class s9 blue
+  class s11 teal
+  class s12 teal
+  class s13 teal
+  class s14 teal
+  class s15 teal
+  class s16 teal
+  class s17 teal
+  class s18 teal
