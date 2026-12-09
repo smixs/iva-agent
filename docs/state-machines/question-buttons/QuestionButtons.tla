@@ -1,23 +1,23 @@
 ---- MODULE QuestionButtons ----
 \* Сценарий 3: Ива спрашивает с кнопками -> Сергей жмёт -> работа продолжается.
-\* engine "eve" - eve на 951deb0c; "iva" - iva-core на 1769793c (база T2343).
+\* engine "eve" - eve на 951deb0c; "iva" - iva-core на origin/beta (0a433f65, после R286 и R290).
 \* Два способа спросить:
 \*   вопрос посреди хода (HITL): ask_question паркует ход, Ива рисует вопрос с кнопками,
 \*     нажатие идёт в respond(), тот же ход продолжается с ответом. Модель R280-B -
 \*     specs/InputQuestion.tla (T2339), находки - docs/state-machines/findings/input-question.md;
 \*   кнопки в ответе (rich-replies): ход кончается вопросом с кнопками, Bridge отвечает на
 \*     нажатие «✅» и отдаёт его сообщением, новый ход идёт с выбором Сергея
-\*     (scripts/poller/control.ts:966-1008). Модель - specs/ButtonTap.tla, её правила
+\*     (scripts/poller/control.ts:980-1008). Модель - specs/ButtonTap.tla, её правила
 \*     NoSwallow и OnePerProcess держатся; этот путь от ядра не зависит.
-\* Находки R280-B в дорожке iva-core (модель, конфиг и повтор на коде - там):
-\*   NoGuessWhenAsking  input-question F1 (5/10): specs/InputQuestion.cfg; node specs/input-question-replay.ts F1.
+\* Находки в дорожке iva-core (открыты в ISSUES.md на origin/beta, HITL ждёт решения владельца):
+\*   NoGuessWhenAsking  input-question F1 / I-15 (5/10): specs/InputQuestion.cfg; node specs/input-question-replay.ts F1.
 \*                      ask_question нет в списке инструментов хода
-\*                      (packages/iva-core/src/tool-broker.ts:301-338), грант без onAskQuestion
-\*                      (packages/iva-core/src/server.ts:564-572): ход не может ждать ответа.
-\*   AnswerNotLost      input-question F2 (4/10): specs/InputQuestion-respond.cfg; replay F2.
+\*                      (packages/iva-core/src/tool-broker.ts:325-395), грант без onAskQuestion
+\*                      (packages/iva-core/src/server.ts:620-628): ход не может ждать ответа.
+\*   AnswerNotLost      input-question F2 / I-16 (4/10): specs/InputQuestion-respond.cfg; replay F2.
 \*                      Нажатие кнопки eve:<n> под вопросом, оставшимся в чате со времён eve,
-\*                      Bridge отдаёт в iva-core, спиннер гаснет (packages/iva-core/src/telegram.ts:1006),
-\*                      respond() отвечает accepted и ответ не читает (server.ts:893, :924-933).
+\*                      Bridge отдаёт в iva-core, спиннер гаснет (packages/iva-core/src/telegram.ts:1000-1009),
+\*                      respond() отвечает accepted и ответ выбрасывает (packages/iva-core/src/server.ts:1037, :1068-1077).
 \* Вне модели: reply текстом на вопрос, повторные нажатия, сопоставление кнопки с вопросом
 \* (input-question F3), нажатие в чате без сессии (F4), рестарт моста (ButtonTap.tla).
 EXTENDS Naturals

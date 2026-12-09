@@ -8,21 +8,22 @@
 \* доставленным (agent/channels/telegram.ts:699-702, :879-902; agent/lib/helper-outcome.ts).
 \* Жизнь строки и одного писателя исхода - specs/HelperRun.tla, чтение и отметку исхода -
 \* specs/HelperOutcome.tla; их правила держатся, здесь не повторяются.
-\* engine "eve" - eve на 951deb0c; "iva" - iva-core на 1769793c (база T2343).
-\* Находки R280-B в дорожке iva-core (модель, конфиг и повтор на коде - там):
-\*   HelperMarkedAfterReply  delivery F1 (8/10): specs/ChannelDelivery.tla, ChannelDelivery-helper-mark.cfg;
-\*       node docs/state-machines/delivery-auth-hooks/replay-helper-mark.ts. Обработчик
-\*       turn.completed зовёт finishHelperOutcomes раньше, чем ответ ушёл и noteHelperReply
-\*       отметил его (ядро не ждёт обработчиков, packages/iva-core/src/server.ts:519-525);
-\*       deliveredAt остаётся null, инструкция каждого хода снова просит рассказать итог.
-\*   LimitTurnEndsWithText  limit-compaction 4 и session-turn F4: specs/AcpCompactionRotation-limit-tools-last-step.cfg,
-\*       specs/SessionTurn-mut-no-limit-summary.cfg (вернули в T2385). Ход помощника на пределе шагов кончается
-\*       без итога (packages/iva-core/src/tool-loop.ts:230); step.failed нет (session-turn F1),
-\*       stepLimitNotice молчит (agent/lib/model-response.ts:10-21) - итог «пустой».
-\*   BoundaryEndsEveryTurn  session-turn F11 (4/10): SessionTurn-find-F11-start-throws.cfg;
-\*       node --test docs/state-machines/findings/session-turn.repro.test.ts. Бросок между
-\*       beginTurn и try оставляет ход без конца: снимок помощника отвечает running,
-\*       пока не истечёт срок помощника.
+\* engine "eve" - eve на 951deb0c; "iva" - iva-core на origin/beta (0a433f65, после R286 и R290).
+\* Сверка находок в дорожке iva-core на origin/beta:
+\*   HelperMarkedAfterReply  delivery F1 / D1 (8/10): починено в T2382 (4c0ef347). Очередь
+\*       доставки deliveries (packages/iva-core/src/server.ts:471-492) ждёт обработчик
+\*       message.completed (agent/channels/telegram.ts:879-903, Outbox + noteHelperReply) до
+\*       запуска обработчика turn.completed (telegram.ts:693-702, finishHelperOutcomes).
+\*   LimitTurnEndsWithText  limit-compaction 4 / D5 (7/10) и I-03: починено в T2385 (50227d34).
+\*       Последний шаг идёт без инструментов с stepLimitNote (packages/iva-core/src/tool-loop.ts:571-577,
+\*       :850-859), turn.completed несёт reason: "step-limit" (server.ts:696), итог помощника
+\*       пишется со статусом ceiling (agent/lib/helper-snapshot.ts:79-82, helper-tick.ts:48-75).
+\*   BoundaryEndsEveryTurn  session-turn F11 / I-05 (4/10, открыто в ISSUES.md):
+\*       SessionTurn-find-F11-start-throws.cfg; node --test docs/state-machines/findings/session-turn.repro.test.ts.
+\*       Между beginTurn (packages/iva-core/src/server.ts:551) и try (server.ts:640) без защиты
+\*       стоят sessions.save (:571, :609), синхронный вызов динамического скилла (:595) и
+\*       resolveTurnInstructions (:606, :194): бросок уходит мимо finally (:770-773) в .catch
+\*       очереди (:815-817), ход остаётся running, пока не истечёт срок помощника.
 \* eve: последний шаг на пределе - без инструментов, с итогом; каждый ход кончается границей
 \* session.*; обработчики канала идут по одному (eve/packages/eve/src/execution/workflow-steps.ts:395-407).
 \* Вне модели: остановка помощника, предел работы (ceiling), рестарт процесса, сбой модели,
@@ -49,13 +50,13 @@ Claim == /\ phase = "asked" /\ phase' = "running"
 Work == /\ phase = "running" /\ phase' = "finished" /\ result' = "text"
         /\ UNCHANGED engine
 
-\* Помощник зовёт инструменты до предела шагов. eve: последний шаг пишет итог.
-\* iva-core: ход кончается без итога (limit-compaction 4).
+\* Помощник зовёт инструменты до предела шагов. У eve и у iva-core (T2385, D5): последний
+\* шаг без инструментов пишет итог.
 HitLimit == /\ phase = "running" /\ phase' = "finished"
-            /\ result' = IF engine = "eve" THEN "text" ELSE "empty"
+            /\ result' = "text"
             /\ UNCHANGED engine
 
-\* iva-core: бросок до try, у хода помощника нет конца (session-turn F11).
+\* iva-core: бросок до try, у хода помощника нет конца (session-turn F11, I-05).
 Hang == /\ engine = "iva" /\ phase = "running" /\ phase' = "hung"
         /\ UNCHANGED <<engine, result>>
 
@@ -65,23 +66,14 @@ Deadline == /\ phase = "hung" /\ phase' = "finished" /\ result' = "deadline"
 Wake == /\ phase = "finished" /\ phase' = "woken"
         /\ UNCHANGED <<engine, result>>
 
-\* Ива рассказала итог. eve: ответ ушёл раньше конца хода, отметка есть. iva-core: конец
-\* хода снимает запись чтения раньше, чем ответ ушёл, отметки нет (delivery F1).
+\* Ива рассказала итог. У eve и у iva-core (T2382, D1): ответ ушёл раньше конца хода, отметка есть.
 Tell == /\ phase = "woken"
-        /\ phase' = IF engine = "eve" THEN "told" ELSE "unmarked"
+        /\ phase' = "told"
         /\ UNCHANGED <<engine, result>>
-
-\* Сергей пишет о другом; инструкция хода снова просит рассказать неотмеченный итог.
-Retell == /\ phase = "unmarked" /\ phase' = "retold"
-          /\ UNCHANGED <<engine, result>>
-
-RetoldEnds == /\ phase = "retold" /\ phase' = "unmarked"
-              /\ UNCHANGED <<engine, result>>
 
 Done == phase = "told" /\ UNCHANGED vars
 
-Next == Claim \/ Work \/ HitLimit \/ Hang \/ Deadline \/ Wake \/ Tell \/ Retell \/ RetoldEnds
-        \/ Done
+Next == Claim \/ Work \/ HitLimit \/ Hang \/ Deadline \/ Wake \/ Tell \/ Done
 Spec == Init /\ [][Next]_vars
 
 \* Слова владельца: рассказанный итог помощника отмечен, Ива не пересказывает его снова.

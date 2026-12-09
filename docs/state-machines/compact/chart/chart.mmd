@@ -5,8 +5,8 @@ stateDiagram-v2
   state "Legend" as legend {
     lg0: eve #8212; работало
     lg1: iva-core сейчас
-    lg2: Breaks EveryOlderMessageSummarized or PriorCheckpointWhole or SingleCompactionPerSession
-    lg3: Path to the EveryOlderMessageSummarized or PriorCheckpointWhole or SingleCompactionPerSession bug
+    lg2: Breaks SingleCompactionPerSession
+    lg3: Path to the SingleCompactionPerSession bug
   }
   class lg0 teal
   class lg1 blue
@@ -24,10 +24,8 @@ stateDiagram-v2
     s8: Сергей шлёт /compact, фоновая свёртка ещё идёт
     s9: Пересказчик читает старую историю
     s10: Две свёртки одной сессии идут разом
-    s11: В чате #171;было #8594; стало#187;, а середина прошлого пересказа пропала
-    s12: В чате #171;было #8594; стало#187;, а новейшая часть старой истории пропала
-    s13: История #8212; пересказ и свежий хвост, в чате #171;было #8594; стало#187;
-    s14: В чате #171;было #8594; стало#187;, а ACP может взять фоновый пересказ
+    s11: История #8212; пересказ и свежий хвост, в чате #171;было #8594; стало#187;
+    s12: В чате #171;было #8594; стало#187;, а ACP может взять фоновый пересказ
   }
   [*] --> s1
   [*] --> s7
@@ -36,12 +34,10 @@ stateDiagram-v2
   s1 --> s3: ставит пометку
   s7 --> s9: ядро сворачивает сразу
   s2 --> s3: ставит пометку
-  s8 --> s10: ядро сворачивает сразу, фоновую не видит (limit-compaction 5)
+  s8 --> s10: ядро сворачивает сразу, фоновую не видит (limit-compaction 5, I-20)
   s3 --> s4: Сергей пишет, свёртка перед шагом ждёт фоновую
-  s9 --> s11: прошлый пересказ длиннее 4 000 знаков (limit-compaction 3)
-  s9 --> s12: история длиннее 180 000 знаков (limit-compaction 1)
-  s9 --> s13: история и прошлый пересказ короткие
-  s10 --> s14: обе пишут пересказ, поздний побеждает
+  s9 --> s11: стенограмма ужата со старых, прошлый пересказ целым блоком
+  s10 --> s12: обе пишут пересказ, поздний побеждает
   s4 --> s5: стенограмма ужата со старых, прошлый пересказ целым блоком
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
   class s1 teal
@@ -50,20 +46,12 @@ stateDiagram-v2
   class s4 teal
   class s5 teal
   class s7 blue
-  class s7 bugPath
   class s8 blue
   class s8 bugPath
   class s9 blue
-  class s9 bugPath
   class s10 blue
   class s10 breaks
   class s10 bugPath
   class s11 blue
-  class s11 breaks
-  class s11 bugPath
   class s12 blue
   class s12 breaks
-  class s12 bugPath
-  class s13 blue
-  class s14 blue
-  class s14 breaks

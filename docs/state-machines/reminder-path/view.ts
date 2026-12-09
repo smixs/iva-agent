@@ -60,9 +60,7 @@ export const step = (action: string, _from: Vars, to: Vars): string | null => {
         ? "модель ответила, сервер сразу закрыл поток"
         : "модель ответила";
     case "HitLimit":
-      return to.text
-        ? "упёрлась в предел шагов, последний шаг пишет итог"
-        : "упёрлась в предел шагов (limit 4)";
+      return "упёрлась в предел шагов, последний шаг пишет итог";
     case "Boundary":
       return "сервер пишет «жду следующего»";
     case "ReaderEnds":
@@ -71,7 +69,7 @@ export const step = (action: string, _from: Vars, to: Vars): string | null => {
         ? "граница дошла, а итога нет"
         : "поток кончился без границы хода";
     case "SecondTick":
-      return "процесс стоял дольше 30 минут, следующий тик взял то же срабатывание (schedules S1)";
+      return "процесс стоял дольше 30 минут, следующий тик взял то же срабатывание (schedules S1, I-64)";
     case "SecondText":
       return "ход повтора шлёт второй текст";
     default:

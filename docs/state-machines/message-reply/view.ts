@@ -41,28 +41,20 @@ export const colors: Record<string, string> = {
   [LANES.iva]: "blue",
 };
 
-export const step = (action: string, _from: Vars, to: Vars): string | null => {
+export const step = (action: string): string | null => {
   switch (action) {
     case "TurnStarts":
       return "ход занимает чат и открывает черновик";
     case "PrevEndsClean":
       return "прошлый ход кончился, новый занял чат";
-    case "PrevEndsRace":
-      return "«жду следующего» прошлого хода сняло заявку нового (delivery F2)";
-    case "Restart":
-      return "процесс перезапустился (inbox F1)";
     case "Answer":
       return "модель написала ответ";
     case "HitLimit":
-      return to.turn === "ended"
-        ? "упёрлась в предел шагов (limit 4)"
-        : "упёрлась в предел шагов, пишет итог";
+      return "упёрлась в предел шагов, пишет итог";
     case "Deliver":
       return "ответ дошёл до Telegram";
     case "TurnEnds":
-      return to.reply === "sending"
-        ? "ход кончился раньше ответа (delivery F4)"
-        : "ход кончился, чат свободен";
+      return "ход кончился, чат свободен";
     default:
       return null;
   }

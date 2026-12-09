@@ -37,7 +37,7 @@ const STEPS: Record<string, string> = {
   SolveAlone: "Ива справляется сама",
   NeedChoice: "нужен выбор Сергея",
   AskMidTurn: "Ива задаёт вопрос, ход паркуется",
-  GuessWithoutAsking: "инструмента вопроса нет (input-question F1)",
+  GuessWithoutAsking: "инструмента вопроса нет (input-question F1, I-15)",
   AskWithButtons: "Ива пишет вопрос с кнопками в ответе",
   TapMidTurn: "Сергей жмёт, ответ доходит до хода",
   TapButton: "Сергей жмёт, Bridge ставит отметку",
@@ -45,7 +45,7 @@ const STEPS: Record<string, string> = {
   FinishResumed: "Ива пишет итог с ответом",
   FinishNewTurn: "Ива пишет итог с выбором",
   TapOldQuestion:
-    "Сергей жмёт, ядро отвечает «принято» и выбрасывает (input-question F2)",
+    "Сергей жмёт, ядро отвечает «принято» и выбрасывает (input-question F2, I-16)",
 };
 
 export const step = (action: string): string | null => STEPS[action] ?? null;
