@@ -15,8 +15,8 @@
 \*       turn.completed зовёт finishHelperOutcomes раньше, чем ответ ушёл и noteHelperReply
 \*       отметил его (ядро не ждёт обработчиков, packages/iva-core/src/server.ts:519-525);
 \*       deliveredAt остаётся null, инструкция каждого хода снова просит рассказать итог.
-\*   LimitTurnEndsWithText  limit-compaction 4 и session-turn F4: specs/AcpCompactionRotation-finding-limit-no-text.cfg,
-\*       specs/SessionTurn-find-F4-dangling-tools.cfg. Ход помощника на пределе шагов кончается
+\*   LimitTurnEndsWithText  limit-compaction 4 и session-turn F4: specs/AcpCompactionRotation-limit-tools-last-step.cfg,
+\*       specs/SessionTurn-mut-no-limit-summary.cfg (вернули в T2385). Ход помощника на пределе шагов кончается
 \*       без итога (packages/iva-core/src/tool-loop.ts:230); step.failed нет (session-turn F1),
 \*       stepLimitNotice молчит (agent/lib/model-response.ts:10-21) - итог «пустой».
 \*   BoundaryEndsEveryTurn  session-turn F11 (4/10): SessionTurn-find-F11-start-throws.cfg;

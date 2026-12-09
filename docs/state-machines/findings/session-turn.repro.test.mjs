@@ -23,7 +23,7 @@ import { startIvaServer } from "eve/core/server";
 
 /**
  * Поднимает iva-core с тестовой моделью.
- * @param {{ mode: "stop" | "tools" | "fail" | "slow", maxSteps?: number, throwingInstruction?: boolean }} opts
+ * @param {{ mode: "stop" | "fail" | "slow", maxSteps?: number, throwingInstruction?: boolean }} opts
  */
 async function startFixture(opts) {
   const appDir = mkdtempSync(join(tmpdir(), "iva-session-turn-repro-"));
@@ -77,13 +77,6 @@ const model = {
     const n = calls++;
     if (mode === "fail") { await sleep(20, o?.abortSignal); throw new Error("invalid api key"); }
     if (mode === "slow") await sleep(400, o?.abortSignal);
-    if (mode === "tools") {
-      return { stream: new ReadableStream({ start(c) {
-        c.enqueue({ type: "tool-call", toolCallId: "call-" + n, toolName: "noop", input: "{}" });
-        c.enqueue({ type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage });
-        c.close();
-      } }) };
-    }
     return { stream: textStream("answer " + n) };
   },
 };
@@ -197,25 +190,6 @@ test("F1 F2 F3: model failure gives turn.failed + session.failed without step.fa
       failedAt >= 0 && startedAfter > failedAt,
       JSON.stringify(types(second)),
     );
-  } finally {
-    await fx.close();
-  }
-});
-
-test("F4 F5: a turn that runs out of steps ends turn.completed after a tool-calls step, without reason step-limit", async () => {
-  const fx = await startFixture({ mode: "tools", maxSteps: 2 });
-  try {
-    const created = await fx.client.sessions.create({ message: "work" });
-    const evs = await drain(created.response);
-    const steps = evs.filter((e) => e.type === "step.completed");
-    assert.equal(steps.length, 2);
-    // F4: последний шаг кончился вызовом инструмента, итога нет (tool-loop.ts:230, :481).
-    assert.equal(data(steps.at(-1)).finishReason, "tool-calls");
-    assert.ok(!types(evs).includes("message.completed"));
-    // F5: turn.completed без reason "step-limit" (server.ts:597-607).
-    const done = evs.find((e) => e.type === "turn.completed");
-    assert.equal(data(done).reason, undefined);
-    assert.equal(types(evs).at(-1), "session.waiting");
   } finally {
     await fx.close();
   }

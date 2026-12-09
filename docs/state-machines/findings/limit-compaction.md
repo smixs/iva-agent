@@ -17,7 +17,7 @@ R280-B LIMIT-COMPACTION (T2340). Код iva-core — `75548b70` (origin/beta), e
 | 1 | `EveryOlderMessageSummarized` | 8 | повтор на коде | новейшая часть старой истории не попадает в пересказ |
 | 2 | `CoreKeepsNewestCheckpoint` | 7 | модель + повтор | пересказ старой истории ложится поверх более новой свёртки |
 | 3 | `PriorCheckpointWhole` | 7 | повтор на коде | прошлый пересказ режется до 3 800 знаков |
-| 4 | `LimitTurnEndsWithText` | 6 | модель + повтор | ход на пределе шагов кончается без итога |
+| 4 | `LimitTurnEndsWithText` | 6 | модель + повтор | ход на пределе шагов кончается без итога — вернули в T2385 |
 | 5 | `SingleCompactionPerSession` | 3 | модель | `/compact` идёт одновременно с фоновой свёрткой |
 
 ## 1. Новейшая часть старой истории не попадает в пересказ — 8/10
@@ -113,6 +113,11 @@ R280-B LIMIT-COMPACTION (T2340). Код iva-core — `75548b70` (origin/beta), e
 
 ## 4. Ход на пределе шагов кончается без итога — 6/10
 
+**Исправлено в T2385** (`50227d34`): последний шаг без инструментов (`tool-loop.ts:327-332`).
+`LimitTurnEndsWithText` держит `AcpCompactionRotation.cfg` (`EveLastStepNoTools = TRUE`), старый
+код — мутант `AcpCompactionRotation-limit-tools-last-step.cfg`; повтор печатает
+`HOLDS LimitTurnEndsWithText`. Ниже — находка на коде до правки.
+
 **Правило** `LimitTurnEndsWithText`: ход, упёршийся в предел шагов, кончается итогом.
 
 **Обещание eve.** На последнем шаге инструменты снимаются, модель получает указание написать
@@ -123,7 +128,7 @@ R280-B LIMIT-COMPACTION (T2340). Код iva-core — `75548b70` (origin/beta), e
 идёт с инструментами (`:324-325`, `:355-361`), ход возвращает `finishReason: "tool-calls"` и
 пустой `finalText` (`:540`); фоновая свёртка после такого хода не ставится (`:481`).
 
-**Контрпример словами кода** (14 шагов, `specs/AcpCompactionRotation-finding-limit-no-text.cfg`,
+**Контрпример словами кода** (14 шагов, до T2385 — `specs/AcpCompactionRotation-limit-tools-last-step.cfg`,
 `MaxSteps = 2`): шаг 0 — модель зовёт инструмент; шаг 1 — снова зовёт; `stepIndex` дошёл до
 `maxSteps`, цикл кончился, `turn.completed` уходит без итога.
 
@@ -167,7 +172,7 @@ session» (`tool-loop.ts:256-258`); прежняя модель держала �
 | Потолок сессии `maxInputTokensPerSession: false` (вход 1, «держит») | `TurnLimitCompaction-iva-core.cfg`: `NeverParkedOnSessionLimit` зелёный; мутант `-iva-core-session-cap` красный |
 | `input.requested` `kind: "session-limit"` (класс T2334, «ВЫКИНУТО намеренно») | то же: в iva-core парковки нет; `GrantSurvivesCancel`, `NoRepeatedSameLimit` — обещания eve, проверены в `TurnLimitCompaction.cfg` (режим eve) |
 | Скрытая ACP-история: usage шага пишется, свёртка по нему (вход 1; T2277) | `TurnLimitCompaction-iva-core.cfg`: `HiddenUsageIsRecorded`, `HiddenBulkIsCompacted`; мутант `-iva-core-hide-usage` |
-| Последний шаг без инструментов и итог (вход 1, «ВЫКИНУТО») | находка 4 |
+| Последний шаг без инструментов и итог (вход 1, «ВЫКИНУТО») | находка 4; вернули в T2385, инвариант `LimitTurnEndsWithText` |
 | Предел шагов `iva_max_steps`, 60 по умолчанию (вход 1, «изменено») | `MaxSteps` модели; вред — в находке 4 |
 | Фоновый пересказ сверяется со снимком (вход 19, «изменено») | находка 2 |
 | Прошлый пересказ отдельным блоком (вход 19, «изменено») | находка 3 |

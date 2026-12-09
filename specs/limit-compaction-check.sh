@@ -47,7 +47,6 @@ check AcpCompactionRotation-eve none
 # Находки на коде как есть (красное ожидаемо; при починке кода станет FAIL — см. скилл).
 check AcpCompactionRotation-finding-stale-checkpoint CoreKeepsNewestCheckpoint -deadlock
 check AcpCompactionRotation-finding-compact-overlap SingleCompactionPerSession -deadlock
-check AcpCompactionRotation-finding-limit-no-text LimitTurnEndsWithText -deadlock
 # Мутанты: каждый ломает одну защиту кода и обязан дать контрпример.
 check AcpCompactionRotation-no-atomic-store NoContextLoss -deadlock
 check AcpCompactionRotation-no-bg-guard SingleCompactionPerSession -deadlock
@@ -57,6 +56,7 @@ check AcpCompactionRotation-persist-bg-flag NoZombieBgInFlight -deadlock
 check AcpCompactionRotation-no-epoch-sync RotationAfterCompactionOrThreshold -deadlock
 check AcpCompactionRotation-no-threshold-rotation RotationAfterCompactionOrThreshold -deadlock
 check AcpCompactionRotation-stale-lock PostRestartTurnCompletes -deadlock
+check AcpCompactionRotation-limit-tools-last-step LimitTurnEndsWithText -deadlock
 
 # Обещание eve (лимит сессии с паузой и грантом) и режим iva-core (лимита нет).
 check TurnLimitCompaction none -deadlock
@@ -72,7 +72,7 @@ if ! command -v node >/dev/null 2>&1; then
 else
   out="$META/replay.out"
   if node limit-compaction-replay.mjs >"$out" 2>&1; then
-    for want in "FINDING CoreKeepsNewestCheckpoint" "FINDING LimitTurnEndsWithText" \
+    for want in "FINDING CoreKeepsNewestCheckpoint" "HOLDS LimitTurnEndsWithText" \
                 "FINDING PriorCheckpointWhole" "FINDING EveryOlderMessageSummarized" \
                 "HOLDS ShortConversationControl"; do
       id=${want#* }

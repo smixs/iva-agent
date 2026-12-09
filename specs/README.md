@@ -850,7 +850,7 @@ specs/turn-lifecycle-check.sh
 
 `SessionTurn.tla` models the session and turn lifecycle of iva-core and the event stream that Iva's consumers read: `send`, the per-session chain `sessionQueues`, `beginTurn`/`endTurn`, the step loop, cancel, reset, a background compaction, a process restart and `GET /stream` (`packages/iva-core/src/{sessions,server,tool-loop,client}.ts`). Every action names its code lines in the module header. The constant `Fix` switches on the behaviour of eve that iva-core dropped, `Mutant` breaks one line of the current code. The project-local skill `specs/skills/iva-verify-session-turn/SKILL.md` holds the coverage record and the sync commit.
 
-Invariants that hold on iva-core, each with the mutant that breaks it: `OneTurnAtATime` (`-mut-no-queue`), `BoundaryEndsEveryTurn` (`-mut-cancel-no-boundary`, the code of 03895940), `StreamEndsAtOwnBoundary` (`-mut-close-on-turn-event`), `NoHangAfterBoundary` (`-mut-no-replay-close`), `RunningHasActiveTurn` (`-mut-no-cold-idle`), `StaleCancelSparesCurrent` (`-mut-no-turn-id-check`), `AbortedEndsCancelled` (`-mut-no-abort-check`). `SessionTurn-eve.cfg` turns every `Fix` on and holds all invariants. The fourteen `SessionTurn-find-*` configurations fail on the current code; each is a finding with its counterexample, score and live repro in `docs/state-machines/findings/session-turn.md` and `docs/state-machines/findings/session-turn.repro.test.mjs`. `SessionTurn-statechart.cfg` and `session-turn-view.mjs` feed the `/statechart` skill.
+Invariants that hold on iva-core, each with the mutant that breaks it: `OneTurnAtATime` (`-mut-no-queue`), `BoundaryEndsEveryTurn` (`-mut-cancel-no-boundary`, the code of 03895940), `StreamEndsAtOwnBoundary` (`-mut-close-on-turn-event`), `NoHangAfterBoundary` (`-mut-no-replay-close`), `RunningHasActiveTurn` (`-mut-no-cold-idle`), `StaleCancelSparesCurrent` (`-mut-no-turn-id-check`), `AbortedEndsCancelled` (`-mut-no-abort-check`), and since T2385 (the last step runs without tools and names the step limit) `NoDanglingToolCalls` (`-mut-no-limit-summary`) and `LimitNamed` (`-mut-no-limit-reason`). `SessionTurn-eve.cfg` turns every `Fix` on and holds all invariants. The twelve `SessionTurn-find-*` configurations fail on the current code; each is a finding with its counterexample, score and live repro in `docs/state-machines/findings/session-turn.md` and `docs/state-machines/findings/session-turn.repro.test.mjs`. `SessionTurn-statechart.cfg` and `session-turn-view.mjs` feed the `/statechart` skill.
 
 ```sh
 sh specs/session-turn-check.sh
@@ -907,7 +907,8 @@ cites `file:line` at that commit in the header of `AcpCompactionRotation.tla`.
 background summary at turn start, pre-step compaction, background compaction after a turn, `/compact` through
 `compactSessionNow` (queued with turns, not with background compaction), ACP `session/new`/`session/resume`
 rotation, crash and cold restart. Keys `EvePrefixCheck`, `CompactNowWaitsBg` and `EveLastStepNoTools` switch on
-what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every invariant holds.
+what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every invariant holds. The code keeps
+`EveLastStepNoTools` since T2385, so `AcpCompactionRotation.cfg` sets it and checks `LimitTurnEndsWithText`.
 
 | Config | Expected |
 | --- | --- |
@@ -915,9 +916,9 @@ what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every i
 | `AcpCompactionRotation-eve` | no error (all nine invariants) |
 | `AcpCompactionRotation-finding-stale-checkpoint` | `CoreKeepsNewestCheckpoint` (finding on current code) |
 | `AcpCompactionRotation-finding-compact-overlap` | `SingleCompactionPerSession` (finding on current code) |
-| `AcpCompactionRotation-finding-limit-no-text` | `LimitTurnEndsWithText` (finding on current code) |
 | `-no-atomic-store` / `-no-bg-guard` / `-early-erase-summary` / `-intervening-wipes-summary` | `NoContextLoss` / `SingleCompactionPerSession` / `PendingSummaryDurableUntilDelivered` ×2 |
 | `-persist-bg-flag` / `-no-epoch-sync` / `-no-threshold-rotation` / `-stale-lock` | `NoZombieBgInFlight` / `RotationAfterCompactionOrThreshold` ×2 / `PostRestartTurnCompletes` |
+| `-limit-tools-last-step` | `LimitTurnEndsWithText` (code before T2385: the last step still has tools) |
 | `TurnLimitCompaction`, `TurnLimitCompaction-iva-core` | no error (eve session limit; iva-core without one) |
 | `TurnLimitCompaction-hide-usage`, `-iva-core-hide-usage` / `-lose-grant` / `-iva-core-session-cap` | `HiddenUsageIsRecorded` / `GrantSurvivesCancel` / `NeverParkedOnSessionLimit` |
 

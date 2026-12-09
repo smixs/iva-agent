@@ -56,15 +56,17 @@ iva-core без лимита). Повтор на коде: `specs/limit-compacti
 Каждая строка — `OK`, `FAIL` или `FIXED`. Итог `all expectations met` и код выхода 0 — всё как
 ожидалось. Ожидания:
 
-- `AcpCompactionRotation.cfg` (код как есть) и `AcpCompactionRotation-eve.cfg` (обещания eve
-  включены ключами `EvePrefixCheck`, `CompactNowWaitsBg`, `EveLastStepNoTools`) — без ошибок.
+- `AcpCompactionRotation.cfg` (код как есть; `EveLastStepNoTools` код держит с T2385) и
+  `AcpCompactionRotation-eve.cfg` (обещания eve включены ключами `EvePrefixCheck`,
+  `CompactNowWaitsBg`, `EveLastStepNoTools`) — без ошибок.
 - `AcpCompactionRotation-finding-*.cfg` — **красные на текущем коде**: это находки, не сбой
   проверки. Список и вред — `docs/state-machines/findings/limit-compaction.md`.
 - Мутанты (`-no-atomic-store`, `-no-bg-guard`, `-early-erase-summary`,
   `-intervening-wipes-summary`, `-persist-bg-flag`, `-no-epoch-sync`, `-no-threshold-rotation`,
-  `-stale-lock`, `TurnLimitCompaction-*-hide-usage`, `-lose-grant`, `-iva-core-session-cap`) —
-  каждый ломает одну защиту кода и обязан дать названное правило красным.
-- Повтор: четыре `FINDING` и контроль `HOLDS ShortConversationControl`.
+  `-stale-lock`, `-limit-tools-last-step`, `TurnLimitCompaction-*-hide-usage`, `-lose-grant`,
+  `-iva-core-session-cap`) — каждый ломает одну защиту кода и обязан дать названное правило красным.
+- Повтор: три `FINDING`, `HOLDS LimitTurnEndsWithText` (вернули в T2385) и контроль
+  `HOLDS ShortConversationControl`.
 
 Любое нарушение и любой зелёный конфиг читайте скиллом `/statechart` на модели и её `.cfg`:
 он рассказывает кратчайший путь к нарушению словами, а при зелёном рисует, как система ходит
