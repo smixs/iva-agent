@@ -191,11 +191,52 @@ void test("turn.failed after empty responses delivers the reminder and records f
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
   assert.deepEqual(
     calls.map((c) => c.text),
-    [NOT_DONE],
+    [`позвонить в клинику\n\nNot done: the turn failed: ${cause}.`],
   );
   const [row] = await list();
   assert.equal(row?.delivered, true);
   assert.equal(row?.error, `agent turn failed: ${cause}`);
+});
+
+void test("поток кончился после turn.completed без границы: готовый ответ доходит, причина записана", async () => {
+  await firedRow();
+  const { calls, send } = makeSend();
+  const runTurn = realTurn(
+    [
+      { type: "message.completed", data: { message: "Договорённости: новых нет" } },
+      { type: "turn.completed" },
+    ],
+    { sessionId: "boundary-lost" },
+  );
+
+  assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
+
+  assert.deepEqual(calls.map((c) => c.text), ["Договорённости: новых нет"]);
+  const [row] = await list();
+  assert.equal(row?.delivered, true);
+  assert.equal(row?.error, "agent turn failed: stream ended without a session boundary");
+});
+
+void test("iva:none после turn.completed без границы остаётся молчанием, причина записана", async () => {
+  await firedRow();
+  const { calls, send } = makeSend();
+  const runTurn = realTurn(
+    [
+      {
+        type: "message.completed",
+        data: { message: "<!-- iva:none -->\nДоговорённости: новых нет" },
+      },
+      { type: "turn.completed" },
+    ],
+    { sessionId: "quiet-boundary-lost" },
+  );
+
+  assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
+
+  assert.deepEqual(calls, [], "явное молчание не превращается в сообщение");
+  const [row] = await list();
+  assert.equal(row?.quietNote, "Договорённости: новых нет");
+  assert.equal(row?.error, "agent turn failed: stream ended without a session boundary");
 });
 
 /**
@@ -392,9 +433,7 @@ void test("строка без чата идёт в чат владельца, �
   assert.equal(row?.error, null);
 });
 
-// Провал хода: короткий текст строки уходит целиком со строкой «не выполнено».
-const NOT_DONE = "позвонить в клинику\n\nNot done: the turn gave no answer.";
-
+// Провал хода: короткий текст строки уходит целиком со строкой «не выполнено» и причиной.
 void test("ход упал на длинном задании: уходит начало текста, не весь промпт", async () => {
   const prompt = `Ловушка договорённостей (каждый час). ${"Загрузи скиллы и проверь чаты. ".repeat(60)}`;
   await add({ id: "r1", text: prompt, schedule: { kind: "at", atMs: NOW } });
@@ -412,7 +451,7 @@ void test("ход упал на длинном задании: уходит на
   assert.equal(calls.length, 1);
   const [head, note] = calls[0].text.split("\n\n");
   assert.equal(head, `${prompt.trim().slice(0, 200)}…`);
-  assert.equal(note, "Not done: the turn gave no answer.");
+  assert.equal(note, "Not done: the turn call failed: HTTP 503.");
 });
 
 void test("ход упал: код шлёт текст напоминания со строкой «не выполнено» и называет причину", async () => {
@@ -431,7 +470,7 @@ void test("ход упал: код шлёт текст напоминания с
   );
 
   assert.equal(calls.length, 1, "страховка шлёт один раз");
-  assert.equal(calls[0].text, NOT_DONE);
+  assert.equal(calls[0].text, "позвонить в клинику\n\nNot done: the turn call failed: no activity for 30000ms.");
   const [row] = await list();
   assert.equal(row?.delivered, true, "текст дошёл, хоть ход и упал");
   assert.match(
@@ -448,7 +487,7 @@ void test("ход вернул пустой текст: уходит текст 
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].text, NOT_DONE);
+  assert.equal(calls[0].text, "позвонить в клинику\n\nNot done: the model returned an empty reply.");
   const [row] = await list();
   assert.equal(row?.delivered, true);
   assert.match(String(row?.error), /no text/u);
@@ -521,7 +560,7 @@ void test("голое QUIET молчанием не считается: уход
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].text, NOT_DONE);
+  assert.equal(calls[0].text, "позвонить в клинику\n\nNot done: the model answered with bare QUIET instead of the result.");
   const [row] = await list();
   assert.match(String(row?.error), /QUIET/u);
   assert.equal(row?.quietNote ?? null, null);
@@ -541,7 +580,10 @@ void test("Signal промолчать не вправе: пометка — п�
 
   assert.doesNotMatch(prompts[0], /iva:none/u, "Signal молчание не предлагают");
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].text, text);
+  assert.equal(
+    calls[0].text,
+    `${text}\n\nNot done: the model stayed silent where silence is not allowed.`,
+  );
   const [row] = await list();
   assert.match(String(row?.error), /iva:none/u);
   assert.equal(row?.quietNote ?? null, null);
@@ -554,7 +596,7 @@ void test("status failed: текст напоминания и причина п
 
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
 
-  assert.equal(calls[0].text, NOT_DONE);
+  assert.equal(calls[0].text, "позвонить в клинику\n\nNot done: the turn failed: turn timed out.");
   const [row] = await list();
   assert.match(String(row?.error), /agent turn failed: turn timed out/u);
 });
@@ -714,39 +756,6 @@ void test("отмена, а потом обрыв стрима: текст не 
   assert.match(String(row?.error), /cancelled by owner/u);
 });
 
-void test("ход упёрся в лимит сессии eve: владелец узнаёт, что не выполнено, а не получает текст шага", async () => {
-  await firedRow();
-  const { calls, send } = makeSend();
-  const cancels: boolean[] = [];
-  // Ровно это eve шлёт фоновому ходу на лимите сессии: промежуточный текст шага, вопрос
-  // «Approve/Stop», который в фоне некому показать, и парковку сессии.
-  const runTurn = realTurn(
-    [
-      { type: "message.completed", data: { message: "промежуточный текст" } },
-      {
-        type: "input.requested",
-        data: {
-          requests: [
-            { kind: "session-limit", requestId: "s:limit:input:40064924" },
-          ],
-        },
-      },
-      { type: "turn.completed" },
-      { type: "session.waiting" },
-    ],
-    { sessionId: "sess-limit", onCancel: ({ tasks }) => cancels.push(tasks) },
-  );
-
-  assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
-
-  assert.equal(calls.length, 1, "владелец получает одно короткое сообщение");
-  assert.match(calls[0].text, /позвонить в клинику/u);
-  assert.match(calls[0].text, /Not done: .*session token limit/u);
-  assert.doesNotMatch(calls[0].text, /промежуточный текст/u);
-  assert.deepEqual(cancels, [true], "ход погашен вместе с задачами");
-  const [row] = await list();
-  assert.match(String(row?.error), /agent turn failed: .*session token limit/u);
-});
 
 void test("протухшая запись владельца: напоминание забирает чат и называет осиротевший индикатор", async () => {
   const chat = freshChat();
@@ -833,7 +842,7 @@ void test("оба шва сломаны: в строке причина хода
     0,
   );
 
-  assert.equal(calls[0].text, NOT_DONE);
+  assert.equal(calls[0].text, "позвонить в клинику\n\nNot done: the turn failed: turn timed out.");
   const [row] = await list();
   assert.equal(row?.delivered, false);
   assert.match(String(row?.error), /agent turn failed: turn timed out/u);
@@ -946,7 +955,7 @@ void test("вызов без id и с чужим id — отказ без зап
 
 for (const id of ["r1", "signal-r339"])
   for (const english of [false, true])
-    void test(`r339 ${id} step ceiling reaches the owner, English=${english}`, async () => {
+    void test(`r339 ${id} failure cause reaches the owner, English=${english}`, async () => {
       const { failedModelEvents } =
         await import("../fixtures/reminder-events.test-fixture.ts");
       await add({
@@ -967,8 +976,8 @@ for (const id of ["r1", "signal-r339"])
         calls.map((c) => c.text),
         [
           english
-            ? "исходный текст\nStopped after 40 steps without a final summary."
-            : "исходный текст\nОстановилась на 40 шагах и не успела подвести итог.",
+            ? "исходный текст\n\nNot done: the turn failed: upstream failure."
+            : "исходный текст\n\nНе выполнено: ход упал: upstream failure.",
         ],
       );
       const [row] = await list();

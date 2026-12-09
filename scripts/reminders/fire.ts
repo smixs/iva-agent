@@ -1,4 +1,3 @@
-import { stepLimitNotice } from "#lib/model-response.ts";
 // Срабатывание одного напоминания:
 //   node --env-file-if-exists=.env scripts/reminders/fire.ts <id>
 // Запускает её минутный тик (agent/lib/reminder-tick.ts) на строке, которую уже перевёл в
@@ -343,19 +342,6 @@ const isSignal = (row: { readonly id: string }) => row.id.startsWith("signal-");
 const subject = (row: Reminder) =>
   isSignal(row) ? row.text : excerpt(row.text);
 
-/** Ход не дал ответа: владелец видит, о чём было напоминание и что оно не выполнено. */
-function failedText(
-  row: Reminder,
-  tr: (en: string, ru: string) => string,
-): string {
-  if (isSignal(row)) return row.text;
-  const note = tr(
-    "Not done: the turn gave no answer.",
-    "Не выполнено: ход не дал ответа.",
-  );
-  return `${subject(row)}\n\n${note}`;
-}
-
 /** Сколько итога молчания хранят журнал и строка: одна строка, а не простыня хода. */
 const QUIET_NOTE_MAX = 500;
 
@@ -368,43 +354,66 @@ function quietNoteText(note: string): string {
 }
 
 /**
- * Пустой ответ хода — такой же провал, как упавший ход: владелец получает текст строки. Голое
- * QUIET (модель спутала ход напоминания или Signal с Watch) — тоже: слово QUIET владельцу не
- * уходит. Явное молчание — только пометка `iva:none` и только где оно разрешено (ход
- * Reminder с заданием): в Signal та же пометка — провал, строка уходит владельцу как есть.
+ * Пустой ответ хода — провал с причиной словами. Явное молчание — только пометка `iva:none`
+ * и только где оно разрешено (ход Reminder с заданием): в Signal та же пометка — провал.
+ * Порядок веток до splitMessage: кусок разделителей не выглядит ответом.
  */
 function textOrFallback(
   reply: string | undefined,
-  fallback: string,
+  fallbackFor: (cause: string) => string,
   allowQuiet: boolean,
+  tr: (en: string, ru: string) => string,
 ): Outcome {
   const text = (reply ?? "").trim();
   if (text === "")
-    return { text: fallback, error: "agent turn returned no text" };
+    return {
+      text: fallbackFor(tr("the model returned an empty reply", "модель вернула пустой ответ")),
+      error: "agent turn returned no text",
+    };
   const none = parseNoneReply(text);
   if (none !== null) {
     if (!allowQuiet)
-      return { text: fallback, error: "agent turn returned iva:none" };
+      return {
+        text: fallbackFor(
+          tr(
+            "the model stayed silent where silence is not allowed",
+            "модель промолчала там, где молчание запрещено",
+          ),
+        ),
+        error: "agent turn returned iva:none",
+      };
     return { text: "", error: null, quietNote: quietNoteText(none.note) };
   }
   if (isQuietReply(text))
-    return { text: fallback, error: "agent turn returned QUIET" };
+    return {
+      text: fallbackFor(
+        tr(
+          "the model answered with bare QUIET instead of the result",
+          "модель ответила голым QUIET вместо результата",
+        ),
+      ),
+      error: "agent turn returned QUIET",
+    };
   return { text, error: null };
 }
 
-/**
- * Ход встал на лимит токенов сессии eve: задача не выполнена, и владелец узнаёт об этом
- * прямо, а не получает промежуточный текст хода под видом результата.
- */
-function sessionLimitText(
-  text: string,
+/** Причина провала хода словами для владельца. */
+function turnFailureCause(
+  failure: string | undefined,
   tr: (en: string, ru: string) => string,
 ): string {
-  const note = tr(
-    "Not done: the turn hit the eve session token limit.",
-    "Не выполнено: ход упёрся в лимит токенов сессии eve.",
-  );
-  return `${text}\n\n${note}`;
+  if (failure === undefined || failure.trim() === "")
+    return tr("the turn failed for an unknown reason", "ход упал по неизвестной причине");
+  if (failure.startsWith("no activity for"))
+    return tr("the turn was silent for too long", "ход молчал слишком долго");
+  if (failure === "stream ended without a session boundary")
+    return tr(
+      "the event stream ended before the turn finished",
+      "поток событий кончился до конца хода",
+    );
+  if (failure === "the turn ran past its deadline")
+    return tr("the turn did not fit its deadline", "ход не уложился в срок");
+  return tr(`the turn failed: ${failure}`, `ход упал: ${failure}`);
 }
 
 /** status "waiting" — нормальный конец хода у eve (T40), провалом остаётся только "failed". */
@@ -412,26 +421,30 @@ function replyOf(
   turn: {
     readonly status: string;
     readonly message?: string;
+    readonly failure?: string;
     readonly cancelled?: boolean;
-    readonly sessionLimit?: boolean;
   },
-  fallback: string,
-  limitText: string,
+  fallbackFor: (cause: string) => string,
   allowQuiet: boolean,
+  tr: (en: string, ru: string) => string,
 ): Outcome {
   if (turn.cancelled === true)
-    return { text: fallback, error: CANCELLED_BY_OWNER, cancelled: true };
-  if (turn.sessionLimit === true)
+    return { text: fallbackFor(tr("the owner stopped the turn", "владелец остановил ход")), error: CANCELLED_BY_OWNER, cancelled: true };
+  if (turn.status === "failed") {
+    // Старый вызывающий клал причину в message; у нового message — только финальный ответ,
+    // поэтому ответ сохраняется лишь когда рядом есть failure.
+    const failure = turn.failure ?? turn.message;
+    const cause = turnFailureCause(failure, tr);
+    if (turn.failure !== undefined && (turn.message ?? "").trim() !== "") {
+      const outcome = textOrFallback(turn.message, () => fallbackFor(cause), allowQuiet, tr);
+      return { ...outcome, error: `agent turn failed: ${failure}` };
+    }
     return {
-      text: limitText,
-      error: `agent turn failed: ${turn.message ?? "session limit"}`,
+      text: fallbackFor(cause),
+      error: `agent turn failed: ${failure ?? "unknown"}`,
     };
-  if (turn.status === "failed")
-    return {
-      text: fallback,
-      error: `agent turn failed: ${turn.message ?? "unknown"}`,
-    };
-  return textOrFallback(turn.message, fallback, allowQuiet);
+  }
+  return textOrFallback(turn.message, fallbackFor, allowQuiet, tr);
 }
 
 /** Клиент хода строки: Signal называет себя своим видом, остальное — Reminder; для коллеги несёт botId. */
@@ -440,7 +453,7 @@ const clientFor = (row: Reminder, env: NodeJS.ProcessEnv) =>
     botId: row.chat?.botId ?? null,
   });
 
-/** Один ход агента по тексту напоминания. Любой его провал отдаётся текстом строки. */
+/** Один ход агента по тексту напоминания. Любой его провал отдаётся причиной словами. */
 async function agentOutcome(
   row: Reminder,
   target: Target,
@@ -460,6 +473,11 @@ async function agentOutcome(
     tr,
   );
   let ownerStopped: boolean | undefined;
+  const fallbackFor = (cause: string) => {
+    const note = tr(`Not done: ${cause}.`, `Не выполнено: ${cause}.`);
+    return `${subject(row)}\n\n${note}`;
+  };
+
   try {
     const turn = await deps.runTurn(prompt, clientFor(row, deps.env), {
       log: deps.log,
@@ -468,19 +486,15 @@ async function agentOutcome(
         ownerStopped = stopped;
       }),
     });
-    const notice = stepLimitNotice(turn.failureInfo, tr);
     return {
-      ...replyOf(
-        turn,
-        notice ? `${subject(row)}\n${notice}` : failedText(row, tr),
-        sessionLimitText(subject(row), tr),
-        allowQuiet,
-      ),
+      ...replyOf(turn, fallbackFor, allowQuiet, tr),
       ownerStopped,
     };
   } catch (error) {
     return {
-      text: failedText(row, tr),
+      text: fallbackFor(
+        tr(`the turn call failed: ${message(error)}`, `вызов хода упал: ${message(error)}`),
+      ),
       error: `agent turn failed: ${message(error)}`,
     };
   }
@@ -592,7 +606,7 @@ async function fireRow(row: Reminder, deps: Wiring): Promise<void> {
     await recordFact(
       row,
       { delivered: false, error: null },
-      null,
+      outcome.error,
       deps,
       outcome.quietNote,
     );

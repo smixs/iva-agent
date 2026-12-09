@@ -46,7 +46,6 @@ for (const english of [false, true])
         type: "turn.failed",
         data: {
           message: "The model did not return a response",
-          details: { semanticErrorId: "empty-model-response" },
         },
       },
       { type: "session.waiting" },
@@ -56,8 +55,8 @@ for (const english of [false, true])
       {
         source: "brief",
         part: english
-          ? "The model gave no response. The review was not prepared; I'll try next time."
-          : "Модель не дала ответа — обзор не собран, попробую в следующий раз.",
+          ? "The review was not prepared: The model did not return a response."
+          : "Обзор не собран: The model did not return a response.",
       },
     ]);
     assert.ok(h.logs.some((l) => l.includes("brief turn failed:")));
@@ -290,7 +289,10 @@ test("the Brief turn fails: no Brief for the slot, Watch still runs, the run end
   assert.equal(await runProactiveTick(at(9), h.deps), 1);
   assert.equal(h.prompts.length, 2);
   assert.match(h.prompts[1] ?? "", /^Watch:/u);
-  assert.deepEqual(h.sent, [{ part: "Иван ждёт ответа.", source: "watch" }]);
+  assert.deepEqual(h.sent, [
+    { part: "Обзор не собран: provider unreachable.", source: "brief" },
+    { part: "Иван ждёт ответа.", source: "watch" },
+  ]);
   assert.ok(
     h.logs.some(
       (l) => l === "proactive: brief turn failed: provider unreachable",
@@ -301,9 +303,8 @@ test("the Brief turn fails: no Brief for the slot, Watch still runs, the run end
   assert.equal(await runProactiveTick(at(9, 30), h.deps), 0);
   assert.equal(briefPrompts(h).length, 1);
 
-  // Лимит сессии и отмена — тоже провал хода.
+  // Отмена — тоже провал хода.
   for (const reply of [
-    { ...turn("limit"), status: "failed" as const, sessionLimit: true },
     { ...turn(undefined), cancelled: true },
   ]) {
     const other = harness();
@@ -568,7 +569,7 @@ test(`Brief: one per slot on any sequence of late, skipped and failing ticks (se
 });
 
 for (const english of [false, true])
-  test(`r339 brief step ceiling reaches the owner, English=${english}`, async () => {
+  test(`r339 brief failure cause reaches the owner, English=${english}`, async () => {
     const { failedModelEvents, reminderFromEvents } =
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness();
@@ -579,8 +580,8 @@ for (const english of [false, true])
       h.sent.map((s) => s.part),
       [
         english
-          ? "The review was not prepared. Stopped after 40 steps without a final summary."
-          : "Обзор не собран. Остановилась на 40 шагах и не успела подвести итог.",
+          ? "The review was not prepared: upstream failure."
+          : "Обзор не собран: upstream failure.",
       ],
     );
   });
