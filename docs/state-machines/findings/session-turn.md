@@ -64,7 +64,7 @@ F1–F10 и F12 уже названы в `docs/state-machines/ENGINE.md` (вхо
 `session.failed`, иначе `session.waiting`. В модели это поведение кода, инвариант
 `RecoverableFailureWaits` держит `SessionTurn.cfg` (H8); мутант
 `SessionTurn-mut-recoverable-fails.cfg` возвращает прежний код и его нарушает. На живом
-iva-core держат тесты `scripts/iva-core-stream-boundary.test.ts` P2a, P2c, P3; причину сбоя
+iva-core держат тесты `scripts/iva-core-stream-boundary.test.ts` P2 и P5; причину сбоя
 читатель напоминаний берёт из `turn.failed` (`scripts/lib/reminder-turn.ts:276-283`, `:635-642`).
 Ниже — находка, как она была на `c3835f97`.
 

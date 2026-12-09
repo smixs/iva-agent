@@ -262,7 +262,7 @@ CONTROL summarizer ok: deterministic summary=false, prior fact in summary=true
 `classifyModelCallError` — `session.failed`, иначе `session.waiting`. Модель: инвариант
 `RecoverableFailureWaits` держит `SessionTurn.cfg`, конфиг находки стал мутантом
 `SessionTurn-mut-recoverable-fails` (прежний код); тесты `scripts/iva-core-stream-boundary.test.ts`
-P2a, P2c, P3; F1 и F3 теперь воспроизводит тест «F1 F3» терминальным провалом.
+P2 (терминальный) и P5 (временный); F1 и F3 теперь воспроизводит тест «F1 F3» терминальным провалом.
 
 ### D8. Конец прошлого хода снимает заявку следующего — 6
 
