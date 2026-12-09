@@ -204,8 +204,8 @@ Advance(e) ==
 
 \* out: "done" — возврат без отмены (отмена после последней проверки тоже даёт его);
 \* "cancelled" — возврат с cancelled после abort; "thrown" — исключение.
-FinishTurn(e, o, out) ==
-  /\ o \in run[e] /\ o.k = "turn"
+FinishTurn(e, out) == \E o \in run[e] :
+  /\ o.k = "turn"
   /\ out = "cancelled" => o.ab
   /\ run' = [run EXCEPT ![e] = @ \ {o}]
   /\ hist' = IF ~PushAtBegin /\ out # "thrown" THEN [hist EXCEPT ![e] = @ \o o.ms] ELSE hist
@@ -274,8 +274,7 @@ Done ==
 Next ==
   \/ \E p \in Policies : Accept(p)
   \/ \E e \in Epochs : Advance(e)
-  \/ \E e \in Epochs : \E o \in run[e] : \E out \in {"done", "cancelled", "thrown"} :
-       FinishTurn(e, o, out)
+  \/ \E e \in Epochs, out \in {"done", "cancelled", "thrown"} : FinishTurn(e, out)
   \/ \E e \in Epochs : FinishCompact(e)
   \/ Cancel \/ Reset \/ Compact
   \/ \E kind \in {"planned", "crash"} : Restart(kind)
