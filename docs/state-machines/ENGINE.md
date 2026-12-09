@@ -160,7 +160,10 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 | `turn.completed.reason = "step-limit"` | ВЫКИНУТО: `server.ts:597-607` поля не шлёт. Следствие: `agent/lib/helper-snapshot.ts:83-86` не ставит исход `ceiling` — упёршийся помощник выглядит завершённым или пустым. |
 | `session.started` | ВЫКИНУТО: событие не шлётся. Следствие: потребителей в Иве нет, кроме Trace; выбор модели на `session.started` (`agent/agent.ts:87-90`) и так запрещён. |
 | `message.received` | ВЫКИНУТО. Следствие: `agent/hooks/trace.ts:183-207` (замер реплея durable-сессии) мёртв; без durable-реплея он и не нужен. |
-| `step.failed` и восстановимый провал | изменено: любая ошибка хода даёт `turn.failed` + `session.failed` (`server.ts:633-655`), `step.failed` и путь «`turn.failed` → `session.waiting`» исчезли. Следствие: каждая ошибка модели выглядит смертью сессии — канал зовёт `dropQueuedStatus` и `discardHelperOutcomes` для всей сессии (`agent/channels/telegram.ts:932-967`), а `reminder-turn` и `helper-snapshot` теряют `failureInfo` из `step.failed`. |
+| `step.failed` и восстановимый провал | изменено (сверка T2377): `step.failed` по-прежнему не шлётся, но после T2387 временный сбой модели даёт `turn.failed` → `session.waiting`, а `session.failed` — только терминальный провал (`server.ts:683-708`, классификатор `tool-loop.ts:142-181`). Следствие: канал больше не хоронит сессию на временном сбое, но `reminder-turn` и `helper-snapshot` всё ещё теряют `failureInfo` из `step.failed`. |
+| `session.completed` | ВЫКИНУТО (источник: Neon): успешный ход всегда заканчивается `session.waiting` (`server.ts:646-661`); `session.completed` встречается только в проверке границы потока (`server.ts:1122-1127`) и нигде не испускается. Следствие: task-режим и клиентское различение waiting/completed мертвы; Ива этот режим сейчас не использует. |
+| Семантика сбоя модели (`details.errorId`, `attempts`, `answerStarted`, объект `error.code`) | изменено (источник: Neon): `classifyModelCallError` возвращает только класс retry/recoverable/terminal (`tool-loop.ts:142-181`), а `turn.failed`/`session.failed` несут плоскую строку `error` без `details` (`server.ts:683-708`). Следствие: Trace и Telegram-уведомление теряют `answerStarted`, `errorId` и `empty-model-response` (`agent/hooks/trace.ts:450-455`, `agent/lib/telegram-failure-notice.ts:71-84`). |
+| Маркеры кэширования промпта | ВЫКИНУТО (источник: Neon): `streamText` вызывается без `providerOptions`/`cacheControl` (`tool-loop.ts:355-361`); eve ставил их в `harness/prompt-cache.ts:69-100`. Следствие: сборщик расхода видит кэш только в ответе провайдера, но само ядро точки кэширования не расставляет. |
 | `turnId` ↔ `sequence` | изменено: `turn_0` идёт с `sequence: 1` (`packages/iva-core/src/sessions.ts:203`, `server.ts:473`). Следствие: сейчас никто не сравнивает; `agent/hooks/trace.ts:197` ждёт `sequence === 0` у первого хода. |
 | `step.started.modelId` | изменено: шлётся `providerModelId` (`tool-loop.ts:318-322`). Следствие: `helper-snapshot.ts:59-60` не видит модель на старте, модель берётся из `step.completed`. |
 | Срок жизни сессии `sessionTimeoutMs` | ВЫКИНУТО (сверка T2347; было «изменено»): таймера, сигнала `expired` и новой сессии после срока нет — поле есть только в типе (`types.ts:587`), а Ива его задаёт (`agent/agent.ts:130`); в eve — `execution/workflow-entry.ts:273-279`, `execution/session-timeout-workflow.ts:11-16`. Сессия iva-core живёт, пока её не сбросят (`sessions.ts:243-259`). Следствие: чат Telegram годами ведёт одну сессию, историю держит только свёртка; причина суток в комментарии `agent/agent.ts:123-127` (реплей durable workflow) ушла вместе с workflow, поэтому ход не зависает, но сессия бессрочна. |
@@ -222,6 +225,7 @@ eve их не было). Импорты лежат в 61 нетестовом ф
 | `ask_question` | ВЫКИНУТО: в списке нет (`tool-broker.ts:301-338`), ветка вызова есть только при `grant.onAskQuestion` (`tool-broker.ts:498`), а `server.ts:541-549` его не задаёт. Следствие: модель не может задать вопрос с кнопками; вызов дал бы «Unknown tool». |
 | `todo` сессии | изменено: список живёт в гранте одного хода (`tool-broker.ts:45`, `:251`, `:453-477`). Следствие: план работы пропадает между ходами, хотя описание обещает «surviving compaction» (`tool-broker.ts:69`). |
 | `stepIndex` и `sequence` у `actions.requested`/`action.result` | изменено: `stepIndex` всегда 0, `sequence` нет (`tool-broker.ts:365-418`). Следствие: черновик в Telegram (`agent/channels/telegram.ts:770-820`) привязывает действия к шагу 0. |
+| Сбой инструмента в `action.result` | изменено (источник: Neon): `createActionResultEvent` умеет признавать `isError` и `{ code, message }` (`tool-broker.ts:161-225`), но рантайм его не вызывает; `executeTool` собирает событие вручную и считает ошибкой только `throw` (`tool-broker.ts:387-418`). Следствие: инструмент, вернувший `{ isError: true }` или `{ code, message }` без исключения, выглядит `completed`. |
 
 ### 4. `eve/tools/web_fetch` — `webFetch`
 
@@ -294,10 +298,12 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 | `steer` | изменено: отменяет текущий ход и ставит новый в очередь (`server.ts:686-688`); `cancel` и `steer` неразличимы. Следствие: поведение для Bridge то же. |
 | Политика по умолчанию | изменено: без `turnPolicy` iva-core ставит в очередь (`server.ts:686`), в eve — `steer`. Следствие: прямой webhook `/eve/v1/telegram` (`packages/iva-core/src/telegram.ts:975-981`, Ива `turnPolicy` в `telegramChannel()` не передаёт) больше не перебивает ход новым сообщением; путь Bridge передаёт политику явно (`telegram-acceptance.ts:673`, `:677`). |
 | `reject` | ВЫКИНУТО: значение есть в типе (`types.ts:106`) и нигде не обрабатывается. Следствие: в Иве не используется. |
-| `respond()` | ВЫКИНУТО: возвращает `accepted` и ничего не делает (`server.ts:870`, `:901-910`). Следствие: ответ на вопрос, нажатие кнопки HITL и reply на вопрос бота теряются молча; путь Bridge отправляет их в `active.respond` (`telegram-acceptance.ts:731`), если `run-status` помнит открытый запрос. |
+| `turnPolicy` в `/eve/v1/session/:id/send` | изменено (источник: Neon): маршрут читает только `body.message` (`server.ts:1196-1204`), хотя прямой `POST /eve/v1/session/:id` поле принимает (`server.ts:1082-1083`); клиент `AttachedSession.send` тоже не умеет его передать (`client.ts:272-278`). Следствие: клиентский повторный ход всегда идёт с политикой по умолчанию. |
+| `respond()` | ВЫКИНУТО: возвращает `accepted` и ничего не делает (`server.ts:924`, `:955-963`); при отсутствии сессии `from(token).respond` молча создаёт пустую сессию (`server.ts:958-963`, источник: Neon). Следствие: ответ на вопрос, нажатие кнопки HITL и reply на вопрос бота теряются молча; путь Bridge отправляет их в `active.respond` (`telegram-acceptance.ts:731`), если `run-status` помнит открытый запрос. |
 | `clear()` | ВЫКИНУТО: отвечает `cleared` и ничего не делает (`server.ts:872`, `:911`). Следствие: в Иве не вызывается, только пробрасывается (`agent/channels/telegram.ts:536`). |
 | Отмена хода из `/stop` | изменено: для живого хода ответ `cancelling` (`sessions.ts:232`), а `agent/lib/telegram-cancel-client.ts:48-54` принимает только `accepted`/`no_active_turn`. Следствие: ход останавливается, но каждый «Стоп» пишет в журнал «invalid response» (`agent/lib/telegram-stop.ts:205-212`); при устаревшем `turnId` или удалённой сессии владелец видит «Останавливаю…» вместо «Сейчас ничего не выполняется». |
-| Сброс посреди хода | изменено: `reset()` отменяет ход и сразу удаляет сессию (`sessions.ts:243-259`), не дожидаясь конца хода; ход дописывает файл со `status: "reset"` (`server.ts:583-584`). Следствие: файл-призрак на диске; следующий `send()` откроет новую сессию — держит. |
+| Откат незавершённого хода при отмене | ВЫКИНУТО (источник: Neon): сообщение пользователя пишется до запуска цикла (`server.ts:535-537`), а ветка отмены только испускает `turn.cancelled`/`session.waiting` и не откатывает незавершённый шаг (`server.ts:663-681`; срав. eve `execution/settle-cancelled-turn-step.ts:58-105`). Следствие: пользовательское сообщение остаётся начатым ходом, а уже завершённые шаги отменённого хода не отличаются от шагов успешного. |
+| Сброс посреди хода | изменено: `reset()` отменяет ход и сразу удаляет сессию (`sessions.ts:243-259`), не дожидаясь конца хода; ход дописывает файл со `status: "reset"` (`sessions.save` не проверяет reset — `sessions.ts:148-158`). Сверка T2377 (источник: Neon): `sessionQueues` при reset не чистится (`server.ts:718-747`), уже поставленный ход держит старый `record` по ссылке и тоже может воскресить удалённый файл. Следствие: файл-призрак на диске; следующий `send()` откроет новую сессию — держит. |
 | Durable-ящик и водитель сессии (источник: T2346) | ВЫКИНУТО на уровне движка: eve хранил сессию durable-снимком и читал команды ровно раз (`eve/packages/eve/src/execution/durable-session-store.ts:1-17`, `execution/session-command-inbox.ts:81-88`); iva-core держит очередь и активный ход в памяти процесса (`server.ts:664-694`, `sessions.ts:46`). Следствие: при рестарте пропадают ходы, уже переданные в `sessionQueues` (HTTP-клиенты, reply мимо очереди Bridge). Остальное Иве не ново: при eve оборванный ход и так уводил хранилище workflow в карантин (`scripts/lib/wf-store.ts:275-303`, `specs/RestartRecovery.tla:2-5`), очередь Telegram живёт в Bridge (`scripts/poller/routing.ts:390-395`), файл сессии iva-core остаётся (`server.ts:349`, `sessions.ts:84-88`). |
 | Отмена с `tasks: true` (источник: T2346) | изменено: флаг не читается, передаётся только `turnId` (`server.ts:871`, `:920-923`); eve гасил задачи сессии (`eve/packages/eve/src/execution/turn-control-receiver.ts:107-113`). Следствие: сейчас не задето — задач сессии в iva-core нет, инструменты идут внутри хода и получают его `abortSignal` (`tool-broker.ts:521-529`); запрос каскада в Иве (`agent/lib/eve-cancel.ts:29-33`, `agent/lib/helper-tick.ts:39`) ничего не делает. |
 
@@ -331,6 +337,7 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 | `initiator` и `current` у auth | изменено: каждый `send` перезаписывает оба (`server.ts:459-464`, `:1004`). Следствие: сессия помощника, продолженная другим клиентом, теряет признак «начал помощник» (`agent/lib/eve-auth.ts:58-62` читает оба). |
 | `POST /eve/v1/session/:id` с `turnPolicy` | изменено (сверка T2347; было «держит», источник: T2346): eve на значение, кроме `queue`/`steer`, отвечает 400 (`eve/packages/eve/src/eve-channel/request.ts:387-394`), iva-core берёт любую строку без проверки и отвечает 202 (`server.ts:1028-1035`). Следствие: в Иве не задето — HTTP-клиент `turnPolicy` не шлёт, Telegram шлёт только `queue`/`steer` (`agent/lib/telegram-acceptance-wire.ts:24-28`). |
 | `inputResponses` в `POST /eve/v1/session/:id` | ВЫКИНУТО: тело читается только как `message`/`turnPolicy`, вместо ответа ставится ход с пустым сообщением (`server.ts:1028-1029`). Следствие: HTTP-клиенты Ивы `inputResponses` не шлют (их шлёт только путь Telegram внутри процесса, вход 5) — сейчас не задето. |
+| Поля создания HTTP-сессии (`context`, `mode`, `outputSchema`, `capabilities`, `callback`) | ВЫКИНУТО (источник: Neon): `POST /eve/v1/session` читает только `body.message` (`server.ts:1060-1069`). Следствие: HTTP-клиенты Ивы этих полей не шлют — сейчас не задето; внешний клиент eve получил бы молча проигнорированный контракт. |
 
 ### 7. `eve/channels/auth` — `extractBearerToken`, `UnauthenticatedError`, `localDev`, `placeholderAuth`, `vercelOidc`
 
@@ -403,6 +410,8 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 | Webhook, секрет, разбор апдейта | держит: `telegram.ts:887-904`, `:432-451`, `:347-388`. |
 | Якорь беседы в группах | изменено (сверка T2347; было «держит», источник: T2346): перепривязка идёт на каждый ответ бота (`telegram.ts:771-780`), но прежний токен остаётся в карте (`sessions.ts:143-146`); eve прежний алиас снимал (`eve/packages/eve/src/execution/session-command-inbox.ts:308-328`). Следствие: reply на любое прежнее сообщение бота в группе продолжает ту же сессию, а в eve шёл мимо снятого алиаса; карта токенов растёт (P2). |
 | Отбрасывание сообщений ботов | изменено: iva-core пропускает их в `onMessage` (`telegram.ts:906-985`). Следствие: держит фильтр входного пайплайна Ивы (`agent/lib/telegram-inbound.ts:251`). |
+| Групповой `conversationId` | изменено (источник: Neon): в группе берётся `replyToMessage.messageId` без проверки, что reply адресован боту (`telegram.ts:913-917`); eve делал такую проверку. Следствие: ответ человека человеку может привязать ход к чужому разговору на прямом webhook. |
+| Нарезка длинных ответов | изменено (источник: Neon): `...body` копируется в каждый чанк (`telegram.ts:754-768`), тогда как eve переносил `reply_markup`/reply parameters только в первый. Следствие: кнопки и цитата дублируются на каждом куске длинного ответа. |
 | Reply на бота → `respond()` → обратно в сообщение | ВЫКИНУТО на пути прямого webhook: reply уходит в `respond()` (`telegram.ts:955-973`), а тот пуст (вход 5). Следствие: при webhook без Bridge любой reply на сообщение Ивы теряется молча; путь Bridge перенаправляет его как новое сообщение, если открытых запросов нет (`telegram-acceptance.ts:683-726`). |
 | Кнопки HITL | ВЫКИНУТО: `telegram.ts:1000-1008` зовёт пустой `respond()`; состояние кнопок берётся из свежего `initialTelegramState` (`telegram.ts:989-997`), а не из сессии. Следствие: даже будь вопрос, нажатие ничего бы не дало. |
 | `input.requested`/`input.resolved` в канал | ВЫКИНУТО (класс T2334): событий нет. Следствие: `agent/channels/telegram.ts:616-655`, `telegram-question.ts:312-505` и наблюдатель открытых запросов в Trace (`agent/hooks/trace.ts:221-234`) не срабатывают никогда. |
@@ -427,10 +436,12 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 
 | Обещание | Вердикт |
 |---|---|
-| Рукопожатие MCP | ВЫКИНУТО: `tools/list` и `tools/call` уходят без `initialize` и `Mcp-Session-Id` (`mcp-client.ts:18-52`). Прокси плагинов на такой запрос отвечает 400 «Server not initialized» (`services/mcp-proxy/proxy.ts:300-316`), а `listTools` глотает ошибку и отдаёт пустой список (`mcp-client.ts:95-97`). Следствие: MCP-инструменты плагинов молча пропадают; userbot (`services/telegram-userbot/serve.py:269`, FastMCP) отвечает так же, если сервер не stateless — проверить в B. |
-| Верхнеуровневые `headers` связи | ВЫКИНУТО: тип знает только `auth.headers` (`types.ts:616-619`). Следствие: ключи плагинов из `headers` (`plugin-build.ts:547`) до сервера не доходят. |
-| Кеш списка инструментов | новое: 30 с (`mcp-client.ts:75`). |
-| Откат на SSE-транспорт (источник: T2346) | изменено: eve при 400/404/405 пробовал SSE (`eve/packages/eve/src/runtime/connections/mcp-client.ts:73-89`, `:292-295`), iva-core шлёт только POST (`mcp-client.ts:25-34`). Следствие: не задето — прокси плагинов и userbot работают по streamable HTTP (`services/mcp-proxy/proxy.ts:300-317`, `services/telegram-userbot/serve.py:269`). |
+| Рукопожатие MCP | держит после T2369 (сверка T2377; было «ВЫКИНУТО»): клиент открывает `initialize` → `notifications/initialized`, носит `Mcp-Session-Id` и повторяет рукопожатие после 400/404 потери сессии (`mcp-client.ts:148-215`); ошибка `tools/list` пишется в журнал и отдаёт прошлый кеш (`mcp-client.ts:217-255`). |
+| Верхнеуровневые `headers` связи | держит после T2369 (сверка T2377; было «ВЫКИНУТО»): тип знает `headers` (`types.ts:609-620`), клиент вызывает функции и кладёт их в каждый запрос (`mcp-client.ts:134-145`). |
+| Имя MCP-связи с подчёркиванием | изменено (источник: Neon): инструмент публикуется как `connection__<name>__<tool>` (`mcp-client.ts:240-245`), а разбор принимает в `<name>` только символы без `_` (`tool-broker.ts:512-523`). Следствие: связь с `_` в имени видна в списке, но вызов падает как не configured/Unknown tool. |
+| Фильтр `connection_search` | изменено (источник: Neon): eve принимал необязательный `connection` и ключевые слова (`execution/tools/connection-search.ts:43-58`), iva-core принимает только `{ query, limit }` (`tool-broker.ts:327-337`, `:479-496`). Следствие: модель не может сузить поиск к одной связи; текущие инструкции Ивы этого не требуют. |
+| Кеш списка инструментов | новое: 30 с (`mcp-client.ts:228-255`). |
+| Откат на SSE-транспорт (источник: T2346) | изменено: eve при 400/404/405 пробовал SSE (`eve/packages/eve/src/runtime/connections/mcp-client.ts:73-89`, `:292-295`), iva-core шлёт только POST (`mcp-client.ts:52-71`). Следствие: не задето — прокси плагинов и userbot работают по streamable HTTP (`services/mcp-proxy/proxy.ts:300-317`, `services/telegram-userbot/serve.py:269`). |
 
 ### 10. `eve/extension` — `defineExtension`
 
@@ -439,12 +450,15 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 используется только тестами (`scripts/lib/plugin-build-eve.test.ts:154`).
 **eve.** Монтаж `extensions/<ns>.ts` находит discover (`eve/packages/eve/src/discover/extensions.ts:124-148`).
 **iva-core.** `packages/iva-core/src/extension.ts:1-3` — только `defineExtension`;
-`loadAgentApp` (`server.ts:167-284`) папку `agent/extensions` не читает.
-`packages/iva-core/bin/eve.js:60-101` пишет инструменты extension в `.eve/agent-summary.json`, но сервер их не
-регистрирует.
+после T2388 `loadAgentApp` читает папку `agent/extensions` (`server.ts:234-248`).
+`packages/iva-core/bin/eve.js:60-101` пишет инструменты extension в `.eve/agent-summary.json`,
+а `eve extension build` собирает их в `dist/index.mjs` (`packages/iva-core/bin/eve.js:160-205`).
 
-**Вердикт.** ВЫКИНУТО. Следствие: инструменты кодовых плагинов не попадают к модели,
-хотя сводка сборки их перечисляет.
+**Вердикт.** изменено (сверка T2377; было «ВЫКИНУТО» до T2388): `loadAgentApp`
+читает `agent/extensions/<ns>.ts` и регистрирует каждый инструмент как `<ns>__<tool>`
+(`server.ts:234-248`), а `eve extension build` пишет `dist/index.mjs` с экспортом этих
+инструментов (`packages/iva-core/bin/eve.js:160-205`). Отличие от eve остаётся в урезанной
+сборке без полноценного `tsc`; контракт «инструменты extension доходят до модели» возвращён.
 
 ### 11. `eve/hooks` — `defineHook`, `HookContext`
 
@@ -478,8 +492,14 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 **iva-core.** `server.ts:118-165`, вставка `user`-кусков перед сообщением хода —
 `server.ts:526-531`.
 
-**Вердикт.** держит: та же точка (`turn.started`), те же роли, `user`-куски так же
-остаются в истории. Ошибка резолвера глотается (`server.ts:155`), как в eve.
+**Вердикт.** держит для контракта Ивы: та же точка (`turn.started`), те же роли,
+`user`-куски так же остаются в истории. Уточнение сверки T2377: eve тоже ограничивал
+динамические инструкции границами session/turn (`eve/packages/eve/src/dynamic/definition.ts:28-34`),
+поэтому претензия Neon снята как регрессия относительно eve; сам fallback `step.started`
+в iva-core вызывается один раз на `turn.started` (`server.ts:184-187`), но текущие инструкции
+Ивы слушают `turn.started`. При этом eve писал ошибку резолвера в журнал
+(`eve/packages/eve/src/context/dynamic-instruction-lifecycle.ts:145-169`), а iva-core глотает
+её молча (`server.ts:184-189`, источник: Neon).
 
 ### 13. `eve/instrumentation` — `defineInstrumentation`
 
@@ -558,13 +578,14 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 (`agent/lib/custom-skills.ts:29-34`).
 **eve.** `load_skill` для динамического скилла читает пакет из песочницы, для авторского —
 `markdown` (`eve/packages/eve/src/execution/tools/load-skill.ts:21-46`).
-**iva-core.** Каталог в system-части — `server.ts:513-538`; `load_skill` отдаёт
+**iva-core.** Каталог в system-части — `server.ts:560-588`; `load_skill` отдаёт
 `skill.content` и имена файлов (`tool-broker.ts:435-451`).
 
-**Вердикт.** ВЫКИНУТО: у динамического скилла нет `content`, есть `markdown`. Следствие:
-модель видит скилл владельца или плагина в каталоге, зовёт `load_skill` и получает пустую
-инструкцию; файлы пакета — только имена. Статические скиллы `agent/skills/*/SKILL.md`
-разбираются в `content` (`server.ts:85-98`) и держат.
+**Вердикт.** изменено (сверка T2377; было «ВЫКИНУТО» до T2368): `markdown` динамического
+скилла разбирается в `content` (`server.ts:152-172`, `:560-571`), поэтому текст скилла доходит.
+Остаются отличия, подтверждённые списком Neon: параметр `load_skill` называется `name`, а не
+`skill` (`tool-broker.ts:303-311`, `:435-451`), файлы пакета возвращаются только именами, а
+`normalizeSkillPackage` в рантайме не вызывается (`skills.ts:6-29`).
 
 ### 18. `eve/core/tool-loop` — `getActiveBrokerEnv` (в тестах ещё `runToolLoop`, `createToolLoopHarness`, `classifyModelCallError`, `emitRecoverableFailedTurn`)
 
@@ -659,6 +680,10 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 - Холодная загрузка после рестарта: `running → idle`, `backgroundInFlight → false`
   (`sessions.ts:84-93`).
 - Файл с `status: "reset"` читается как «сессии нет» (`sessions.ts:83`).
+- Сверка T2377: гонка одного `.tmp` имени из списка Neon не подтверждена —
+  `writeFileSync`+`renameSync` в одном процессе не переплетаются (`sessions.ts:36-40`), а у разных
+  процессов различается pid. Подтверждённая часть (источник: Neon): `save()` после `reset()`
+  может создать файл заново (`sessions.ts:148-158`, `:243-259`).
 - Инварианты-кандидаты: один активный ход на сессию; после `reset` ни один ход не
   пишет историю сессии; `status = running` ⇒ ход есть в `activeTurns`.
 
@@ -689,8 +714,12 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 `sessions.ts:161-194`, `server.ts:1044-1114`. В журнале не больше 400 событий
 (`sessions.ts:34`), дельты `message.appended`/`reasoning.appended` не хранятся
 (`sessions.ts:164-169`). Поток закрывается, когда одновременно: сессия не `running`,
-очереди нет, в журнале есть граница (`server.ts:1068-1077`, `:1094-1106`); живой подписчик
-закрывается на первой новой границе (`server.ts:1090-1092`).
+очереди нет, в журнале есть граница (`server.ts:1122-1131`, `:1148-1159`); живой подписчик
+закрывается на первой новой границе (`server.ts:1141-1147`). Сверка T2377: проверка действительно
+смотрит весь сохранённый журнал (`server.ts:1122-1127`), но риск Neon о преждевременном закрытии
+нового хода не подтверждён — `beginTurn` ставит `running` до ответа `/send` (`server.ts:516-520`),
+а очередной ход удерживает `sessionQueues` (`server.ts:718-747`); для уже завершённого хода
+закрытие после переигровки буфера является штатным исходом этого протокола.
 
 ### Гранты брокера — `ToolBroker.grants`
 
@@ -711,7 +740,11 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 после хода (`tool-loop.ts:481-535`), применение готового (`tool-loop.ts:29-64`), `/compact`
 сразу (`server.ts:703-860`), ожидание фонового при `/compact` (`tool-loop.ts:259-268`).
 Модель: `specs/AcpCompactionRotation.tla`. `sessions.requestCompaction`
-(`sessions.ts:235-241`) нигде не зовётся.
+(`sessions.ts:235-241`) нигде не зовётся. Сверка T2377 (источник: Neon): фоновый вызов
+`compactMessages` идёт без `abortSignal` (`tool-loop.ts:502-506`), поэтому переживает reset/close;
+применённый фоновый чекпоинт имеет маркер `<!-- eve:compaction-checkpoint -->` (`tool-loop.ts:43-55`),
+а ручной `/compact` ждёт пару сообщений с `COMPACTION_CHECKPOINT_MARKER` (`server.ts:750-756`),
+поэтому ручной путь не понимает формат фонового чекпоинта.
 
 ### Цикл шагов
 
@@ -722,7 +755,9 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 Повторная попытка шлёт дельты заново: канал получает текст прерванной попытки дважды
 (`tool-loop.ts:342`, `:379-383`). Инструменты AI SDK выполняет внутри потока
 (`tool-loop.ts:197-199`), поэтому сбой потока после вызова инструмента повторит и вызов —
-проверить в B на инструментах с побочным действием (отправка, запись в Vault).
+проверить в B на инструментах с побочным действием (отправка, запись в Vault). Сверка T2377
+(источник: Neon): пауза между попытками — голый `setTimeout` без подписки на abort
+(`tool-loop.ts:421-425`), поэтому `/stop` может ждать до 10 секунд.
 
 ### Список дел — `grant.todos`
 
@@ -730,8 +765,25 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 
 ### Кеш MCP
 
-`mcp-client.ts:58-98`. Кеш списка на 30 с; при ошибке — прошлый кеш или пустой список
-без сообщения.
+`mcp-client.ts:124-262`. После T2369 это сессионная машина Streamable HTTP: общее
+`initialize`-рукопожатие (`mcp-client.ts:148-185`), повтор после потери сессии (`:187-215`),
+кеш списка на 30 с (`:228-255`) и дедупликация записи об ошибке на 10 минут (`:217-223`).
+При ошибке после первого успеха модель продолжает видеть прошлый `cachedTools` (`:251-255`;
+сверка T2377, источник: Neon).
+
+### Сброс крупных ответов инструментов — `capToolOutputWithSpill` (источник: Neon)
+
+`tool-broker.ts:14-16`, `:131-159`, `:396-399`. Ответ больше 24 KiB заменяется объектом
+`{ truncated, originalBytes, fullOutputFile, hint, head, tail }` и пишется в
+`data/tool-outputs/`. Файлы не удаляются самим iva-core, а потребитель, который ждёт исходную
+схему результата и не проверяет `truncated`, получает обёртку вместо неё.
+
+### Процессный ESM-резолвер `.js` → `.ts` (источник: Neon)
+
+`server.ts:8-32`, `:199-200`. Модульный флаг `tsResolveHookInstalled` и `registerHooks`
+подменяют отсутствующие `.js`-спецификаторы соседними `.ts` один раз на процесс перед загрузкой
+`agent/`. Это процессное состояние вне сессии; ошибочная подмена затрагивает все импортированные
+модули агента.
 
 ### Расписания
 
@@ -740,9 +792,15 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 
 ### Состояние канала в сессии
 
-`server.ts:465-467`, `:373-412`. `channelState` сливается с `opts.state` на каждом `send`;
+`server.ts:513-515`, `:421-459`. `channelState` сливается с `opts.state` на каждом `send`;
 обработчик события получает тот же объект и сохраняет сессию после себя
-(`server.ts:408`). Параллельные обработчики пишут один объект без порядка (вход 5).
+(`server.ts:438-456`). Параллельные обработчики пишут один объект без порядка (вход 5).
+Сверка T2377 (источник: Neon): токен продолжения не неймспейсируется именем канала
+(`server.ts:934-981`; eve использовал `${channelName}:${token}`), `ctx.channel.metadata`
+не заполняется, а `opts.attachments` в `runSessionTurn` не читается (`server.ts:502-515`).
+Хуже того, webhook Telegram каждый раз поднимает `initialTelegramState` с пустыми
+`hitlCallbacks`, `pendingAuthMessageIds` и `pendingFreeformReplies` (`telegram.ts:732-742`,
+`:909-919`), а поверхностное слияние в `runSessionTurn` затирает накопленные поля состояния.
 
 ## P3. Подсистемы с состоянием и модели в specs/
 
@@ -921,3 +979,83 @@ E этих обещаний не называл. Каждое проверено
 | 19 | Хвост без следов инструментов | изменено | граница хвоста сдвигается только мимо `tool` (`compaction.ts:217-219`) |
 | 19 | Описание свёртки в `CONTEXT.md` | изменено | `CONTEXT.md:133-137` против `/compact` сразу (`server.ts:703-860`) и фоновой свёртки (`tool-loop.ts:481-535`) |
 | T2334 | `session.failed` после `turn.failed` | изменено | `server.ts:645-654` |
+
+## Сверка со списком Neon
+
+Сверка T2377 (R285-B, W1108). **A** — опись этого файла. **N** — независимый список
+`docs/state-machines/HIDDEN-SM.neon.md` (T2376), 31 машина P1 и 10 новых машин P2. Код:
+eve — `951deb0c`; Ива и iva-core — база этой задачи `ff55910d`. На ней уже лежат исправления
+T2368 (`load_skill`), T2369 (MCP handshake/headers), T2387 (recoverable failure) и T2388
+(extension tools), поэтому часть формулировок N о состоянии `1769793c` сверена как исторически
+верная, но снятая текущим кодом. После `ff55910d` в `origin/beta` уже вошли T2382–T2384
+(доставка событий и стенограмма свёртки); они в пины этой сверки не входят и здесь не
+переоцениваются. Ссылки без пути — от `packages/iva-core/src/`; ссылки eve —
+от `eve/packages/eve/src/` на `951deb0c`.
+
+**Единицы счёта.** Одна строка на одну машину N: SM-01…SM-31 и NEW-01…NEW-10, всего 41.
+Статусы: «совпало» — A уже несёт суть находки; «дополнено» — суть была у A частично, а
+подтверждённая деталь N внесена в этот файл с пометкой «источник: Neon»; «только у N» —
+находки в описи не было и она внесена; «снято» — утверждение N противоречит коду на `ff55910d`
+или самому eve на `951deb0c`; «расходится» — вердикт A исправлен.
+
+**Что изменила сверка.**
+
+- Исправлены устаревшие строки A: `step.failed`/восстановимый сбой после T2387, рукопожатие
+  и верхнеуровневые `headers` MCP после T2369, монтаж extension после T2388, текст динамических
+  скиллов после T2368, ошибка динамических инструкций. У исправленных строк стоит «сверка T2377».
+- Подтверждённые находки N внесены с пометкой «источник: Neon»: отсутствующий `session.completed`,
+  плоская семантика сбоя модели, маркеры кэширования промпта, ручная семантика `action.result`,
+  откат при отмене, гонка reset с очередью, игнорируемые поля создания HTTP-сессии и `turnPolicy`
+  в `/send`, имя MCP-связи с `_`, фильтр `connection_search`, групповой `conversationId`,
+  повтор `reply_markup` при нарезке, раздвоение маркера свёртки и фоновая свёртка без abort,
+  spill крупных ответов инструментов, процессный TS-резолвер, непрерываемый backoff ретрая.
+- Снятые или уточнённые части N: динамические инструкции на `step.started` не были контрактом eve;
+  монтаж extension восстановлен T2388; «любой сбой — `session.failed`» устарело после T2387;
+  преждевременное закрытие stream по границе прошлого хода и гонка одного `.tmp` имени не
+  подтвердились. Ссылки на код — в строках таблицы.
+
+### Машины Neon и решение по коду
+
+| ID | Находка Neon | Строка A | Решение по коду | Статус |
+|---|---|---|---|---|
+| SM-01 | HITL `ask_question`/`input.*`/пустой `respond()` выкинуты | входы 3, 5, 8; класс T2334 | `ask_question` вызывается только при `grant.onAskQuestion` (`tool-broker.ts:498-510`), а грант его не получает (`server.ts:590-598`); `respond()` — заглушка (`server.ts:924`, `:955-963`). | совпало |
+| SM-02 | События жизненного цикла выпали; любой сбой — `session.failed` | вход 1, строки `session.started`, `message.received`, `step.failed`, `step.started.modelId` | `session.started`/`message.received` не испускаются: ход начинается сразу `turn.started` (`server.ts:553-558`); `providerModelId` — `tool-loop.ts:318-322`. После T2387 временный сбой даёт `session.waiting`, terminal — `session.failed` (`server.ts:683-708`), поэтому часть «любой сбой» снята; отсутствие `step.failed` и `session.completed` остаётся. | дополнено; часть снята |
+| SM-03 | FIFO-барьер доставки заменён fire-and-forget | вход 5 «порядок и ожидание», вход 11 «ожидание хуков» | `emit` пишет событие и запускает хуки/канал через `void` (`server.ts:545-550`); обработчики асинхронно сохраняют один record (`server.ts:421-459`). | совпало |
+| SM-04 | Статусы отмены несовместимы, `tasks` игнорируется, отката нет | вход 2 «отмена», вход 5 «/stop» и `tasks: true` | Статусы — `sessions.ts:222-233`; HTTP `/cancel` читает только `turnId` (`server.ts:1179-1182`). Подтверждённый N пробел про откат внесён: сообщение пишется до цикла (`server.ts:535-537`), отменяемая ветка историю не откатывает (`server.ts:663-681`). | дополнено |
+| SM-05 | `turnPolicy` реализован неполно; склейки нет | вход 5 `steer`, умолчание, `reject`; вход 6 `turnPolicy` | `steer`/`cancel` безусловно зовут `cancelTurn` и ставят отдельный ход (`server.ts:735-747`); `reject` есть только в типе (`types.ts:106`). N добавил пробел `/send`: маршрут игнорирует поле (`server.ts:1196-1204`), клиент его не шлёт (`client.ts:272-278`). | дополнено |
+| SM-06 | reset не изолирован от активного и очередного хода | вход 5 «сброс посреди хода» | `reset` удаляет файл и cache, но не `sessionQueues` (`sessions.ts:243-259`, `server.ts:718-747`); `save()` не проверяет reset (`sessions.ts:148-158`). | дополнено |
+| SM-07 | `session.clear` — заглушка | вход 5 `clear()` | `clear` возвращает `cleared` без очистки (`server.ts:926`, `:965`). | совпало |
+| SM-08 | `sessionTimeoutMs` выкинут | вход 1 «срок жизни сессии» | Поле есть только в типе (`types.ts:587`); таймера и rollover в `server.ts`/`sessions.ts` нет, reset — единственный конец (`sessions.ts:243-259`). | совпало |
+| SM-09 | Лимит шагов есть, сигнал `step-limit` потерян | вход 1 `iva_max_steps`, последний шаг, `turn.completed.reason` | Лимит читается (`server.ts:601-605`), цикл просто выходит по `maxSteps` (`tool-loop.ts:230`, `:540`), а `turn.completed` шлёт только `finishReason/steps` (`server.ts:646-655`). | совпало |
+| SM-10 | Накопительные лимиты токенов и парковка `session-limit` выкинуты | вход 1 потолок сессии, `iva_max_input_tokens`, автопродолжение | Поля только в типе (`types.ts:589-590`); `iva_max_input_tokens` в `packages/iva-core/src` не читается, вызов модели не проверяет накопительный расход (`tool-loop.ts:355-361`). | совпало |
+| SM-11 | Структурная семантика ошибок модели заменена строкой | отдельной строки не было | Подтверждено: классификатор возвращает только класс (`tool-loop.ts:142-181`), `turn.failed`/`session.failed` несут строку без `details` (`server.ts:683-708`). Внесено во вход 1. | только у N → вход 1 |
+| SM-12 | Компактация изменена: порог, формат чекпоинта, фон без abort | вход 19 и P2 «свёртка» | Порог и синхронная свёртка уже у A. N подтвердил разные форматы: фон применяет один блок `<!-- eve:compaction-checkpoint -->` (`tool-loop.ts:43-55`), ручная проверка знает только пару с `COMPACTION_CHECKPOINT_MARKER` (`server.ts:750-756`); фоновый вызов без `abortSignal` (`tool-loop.ts:502-506`). | дополнено |
+| SM-13 | `reasoning` и prompt-cache выкинуты | вход 1 `reasoning`; prompt-cache отсутствовал | `streamText` без `reasoning` и `providerOptions` (`tool-loop.ts:355-361`); eve передавал reasoning (`harness/tool-loop.ts:1511`) и cache markers (`harness/prompt-cache.ts:69-100`). Пробел prompt-cache внесён. | дополнено |
+| SM-14 | `action.result` не признаёт `isError`/`{code,message}` без throw | отдельной строки не было | `createActionResultEvent` умеет разбор (`tool-broker.ts:161-225`), но `executeTool` обходит его и ставит failed только после исключения (`tool-broker.ts:387-418`). Внесено во вход 3. | только у N → вход 3 |
+| SM-15 | Динамическая модель на `step.started` держит | вход 1 «модель из резолвера» | Резолвер вызывается перед каждым шагом (`server.ts:462-491`, `:607-620`); окно и порог берутся из ответа (`server.ts:480-490`). | совпало |
+| SM-16 | Инструкции не пересчитываются на `step.started`, ошибки молча проглатываются | вход 12 | Претензия снята как регрессия относительно eve: eve разрешал инструкции только на `session.started`/`turn.started` (`eve/packages/eve/src/dynamic/definition.ts:28-34`); в iva-core есть лишь одноразовый fallback `step.started` на `turn.started` (`server.ts:184-187`). Молчаливое проглатывание ошибок подтверждено (`server.ts:184-189`) и отмечено во входе 12; eve такие ошибки писал в журнал (`eve/packages/eve/src/context/dynamic-instruction-lifecycle.ts:145-169`). | частично снято, часть дополнена |
+| SM-17 | `load_skill`: параметр `name`, файлы только именами, нет `normalizeSkillPackage` | вход 17 | Текст скилла уже возвращается после T2368 (`server.ts:152-172`, `:560-571`), поэтому старый вердикт A «ВЫКИНУТО» исправлен на «изменено»; параметр `name` и файлы-имена подтверждены (`tool-broker.ts:303-311`, `:435-451`), `normalizeSkillPackage` не вызывается (`skills.ts:6-29`). | расходится, решено по коду |
+| SM-18 | `todo` эфемерно и не переживает ход/компактацию | вход 3 `todo`, P2 `grant.todos` | `todos` создаётся в гранте (`tool-broker.ts:246-253`) и живёт до revoke; обработчик меняет только этот массив (`tool-broker.ts:453-477`). | совпало |
+| SM-19 | Песочница выкинута | вход 14–15 | `getSandbox` всегда reject (`server.ts:542`); `loadAgentApp` не читает `agent/sandbox.ts` (загрузка — `server.ts:199-331`). | совпало |
+| SM-20 | Extension build/runtime выкинуты | вход 10 | На базе N было верно, на `ff55910d` снято T2388: extensions загружаются и инструменты регистрируются (`server.ts:234-248`), builder экспортирует их (`packages/iva-core/bin/eve.js:160-205`). Остаток — урезанная сборка без полного `tsc`. | снято текущим кодом; вердикт A исправлен |
+| SM-21 | MCP: SSE/OAuth выкинуты; имя с `_` и фильтр search ломаются | вход 9, вход 8 `authorization.*` | Handshake и headers уже есть (`mcp-client.ts:134-215`), поэтому устаревшие строки A исправлены; SSE по-прежнему нет (`post` делает только POST — `mcp-client.ts:52-71`), OAuth-событий нет. Имя с `_` не проходит regex (`tool-broker.ts:512-523`), фильтра нет (`tool-broker.ts:327-337`). | дополнено; устаревшие строки A исправлены |
+| SM-22 | Субагенты и `subagent.event` выкинуты | вход 11 `subagent.event` | В `hookCtx.session` нет parent (`server.ts:539-543`), генерации `subagent.event` нет; ветки хуков мертвы. | совпало |
+| SM-23 | `web_fetch`: редиректы запрещены, DNS rebinding остаётся | вход 4 | Отдельный `lookup` (`web-fetch.ts:90-96`), затем обычный `fetch` (`web-fetch.ts:169-178`); 3xx — исключение (`web-fetch.ts:179-185`). | совпало |
+| SM-24 | `channelState`, токен, metadata/attachments изменены | P2 «состояние канала», вход 8 вложения | `opts.state` сливается на каждом send (`server.ts:513-515`), а Telegram подаёт туда свежий `initialTelegramState` с пустыми HITL/freeform полями (`telegram.ts:732-742`, `:909-919`); токен без channel namespace (`server.ts:934-981`); `ctx.channel` содержит только kind (`server.ts:442-449`), attachments не читаются (`server.ts:502-515`). | дополнено |
+| SM-25 | Боты, групповой conversationId и нарезка Telegram изменены | вход 8 боты/якорь; деталей не было | Проверки `msg.from.isBot` нет перед `onMessage` (`telegram.ts:906-922`); reply любого сообщения задаёт conversationId (`telegram.ts:913-917`); `...body` копируется в каждый чанк (`telegram.ts:754-768`). Две детали внесены. | дополнено |
+| SM-26 | HTTP API/client: нет cursor/reconnect, старые ходы в stream, поля создания игнорируются | вход 2, вход 6, NEW-08 | Клиент открывает stream без `startIndex` и без reconnect (`client.ts:225-239`); сервер переигрывает весь `rec.events` (`server.ts:1114-1127`); create читает только `message` (`server.ts:1060-1069`). Поля создания внесены. | дополнено |
+| SM-27 | auth: исключения маскируются в 401, нет WWW-Authenticate/OIDC | вход 7 | Любое исключение стратегии — голый 401 (`auth.ts:68-79`); `vercelOidc` и `placeholderAuth` — `null` (`auth.ts:53-59`). | совпало |
+| SM-28 | instrumentation `setup()` до listen держит | вход 13 | `await app.instrumentationSetup()` до `server.listen` (`server.ts:390-395`, `:1221-1228`) и до запуска cron (`server.ts:1230-1247`). | совпало |
+| SM-29 | Расписания: overlap не запрещён, waitUntil не ждётся при close | вход 16, P2 «расписания» | `new Cron` без protect (`server.ts:1230-1247`), `waitUntil` только catch (`server.ts:1237-1239`), `close` останавливает jobs без ожидания (`server.ts:1249-1255`). | совпало |
+| SM-30 | Проверка Telegram secret token держит | вход 8 webhook | `timingSafeEqual` и `webhookVerifier` сохранены (`telegram.ts:432-451`). | совпало |
+| SM-31 | Контракт схем инструментов держит | вход 3 «авторские инструменты» | `defineTool`/schema support в `tools.ts:4-47`, вызов валидирует вход (`tool-broker.ts:525-538`); disabled sentinel и serializers — `definitions.ts:43-67`. | совпало |
+| NEW-01 | `sessionQueues` — очередь промисов в RAM | P2 «очередь сессии» | Цепочка и самоочистка — `server.ts:718-733`; используется ходами и `/compact` (`server.ts:743-747`, `:757-765`). Риск reset учтён в SM-06. | совпало |
+| NEW-02 | Файловый SessionManager, cold recovery, гонка `.tmp` | P2 «сессия», «токены продолжения» | Cold load и `running→idle` — `sessions.ts:76-99`; save после reset не запрещён (`sessions.ts:148-158`). Гонка одного `.tmp` имени снята: синхронные write/rename в одном процессе не переплетаются, а pid различает процессы (`sessions.ts:36-40`). | дополнено; часть снята |
+| NEW-03 | ToolBroker grants с TTL 30 минут | P2 «гранты брокера» | TTL — `tool-broker.ts:246-253`; `verifyGrant` чистит протухшие (`tool-broker.ts:266-281`); прямой AI SDK идёт мимо verify (`tool-loop.ts:324-325`, `tool-broker.ts:355-363`). | совпало |
+| NEW-04 | Spill больших ответов инструментов растёт на диске и меняет схему | не было | Подтверждено: spill вызывается на каждом результате (`tool-broker.ts:396-399`), файлы пишутся в spillDir (`tool-broker.ts:131-159`) и не удаляются iva-core. Внесено в P2. | только у N → P2 |
+| NEW-05 | Эпохальная машина компактации | P2 «свёртка» | Поля и переходы — `tool-loop.ts:86-96`, `:256-316`, `:481-535`; риски abort/маркера подтверждены и внесены. | дополнено |
+| NEW-06 | Сессионный MCP client с handshake/cache | P2 «кеш MCP» (устарело) | Рукопожатие и повтор после 400/404 — `mcp-client.ts:148-215`; cache 30 с и возврат stale list — `mcp-client.ts:228-255`. | расходится, A исправлено |
+| NEW-07 | Внутришаговый retry 3 попытки | P2 «цикл шагов» | Три попытки и backoff — `tool-loop.ts:338-427`; пауза без abort подтверждена (`tool-loop.ts:421-425`) и внесена. | дополнено |
+| NEW-08 | NDJSON stream и гонка закрытия | P2 «журнал и поток», вход 2 | Весь сохранённый журнал переигрывается (`server.ts:1114-1127`), close смотрит любую старую границу (`server.ts:1122-1131`, `:1148-1159`). Но риск преждевременного закрытия нового хода снят: `running` ставится до ответа `/send` (`server.ts:516-520`), а очередь удерживает `sessionQueues` (`server.ts:718-747`). | частично снято |
+| NEW-09 | Процессный TS resolver `.js`→`.ts` | не было | Подтверждено: модульный hook регистрируется один раз (`server.ts:8-32`) перед загрузкой приложения (`server.ts:199-200`). Внесено в P2. | только у N → P2 |
+| NEW-10 | Процессные cron jobs с гейтом health probe | P2 «расписания» | `jobs` создаются при `!IVA_HEALTH_PROBE` (`server.ts:1230-1247`) и останавливаются в `close` (`server.ts:1249-1255`). | совпало |
