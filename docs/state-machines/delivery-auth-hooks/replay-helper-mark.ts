@@ -5,7 +5,7 @@
 // the reply through the Outbox before noteHelperReply (:862, :879-902), turn.completed calls
 // finishHelperOutcomes first (:699-702). Telegram I/O is a short sleep.
 //
-// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-helper-mark.mjs
+// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-helper-mark.ts
 // Prints the handler order and whether the helper outcome was marked delivered.
 // Exit 0: the outcome is marked (eve's behaviour). Exit 1: it is not (finding F1 reproduced).
 import "../../../scripts/lib/ts-esm-hooks.ts";
@@ -28,7 +28,7 @@ mkdirSync(join(appDir, "agent", "channels"), { recursive: true });
 mkdirSync(join(appDir, "agent", "tools"), { recursive: true });
 symlinkSync(join(repo, "node_modules"), join(appDir, "node_modules"));
 
-const s = await import(join(repo, "agent/lib/helper-store.ts"));
+const s = await import("../../../agent/lib/helper-store.ts");
 const chat = { id: "41", threadId: null };
 const added = await s.addHelper(
   { task: "Find the document", may: "", chat },
@@ -124,17 +124,16 @@ export default defineChannel({
 `,
 );
 
-const replayLog = [];
-globalThis.__replayLog = replayLog;
-const { startIvaServer } = await import(
-  join(repo, "packages/iva-core/src/server.ts")
-);
+const replayLog: string[] = [];
+Object.assign(globalThis, { __replayLog: replayLog });
+const { startIvaServer } =
+  await import("../../../packages/iva-core/src/server.ts");
 const srv = await startIvaServer({
   rootDir: appDir,
   host: "127.0.0.1",
   port: 0,
 });
-let code;
+let code: 0 | 1;
 try {
   const res = await fetch(`http://127.0.0.1:${String(srv.port)}/replay/send`, {
     method: "POST",
@@ -155,9 +154,8 @@ try {
   console.log(
     `helper ${row.id} deliveredAt = ${String(after?.deliveredAt ?? null)}`,
   );
-  const { helperOutcomesMarkdown } = await import(
-    join(repo, "agent/lib/helper-outcome.ts")
-  );
+  const { helperOutcomesMarkdown } =
+    await import("../../../agent/lib/helper-outcome.ts");
   console.log(
     `next turn's instruction (agent/instructions/41-helper-outcomes.ts): ${(await helperOutcomesMarkdown(chat)) || "(empty)"}`,
   );

@@ -8,7 +8,7 @@
 // retireProgressMessage deleting a status message left by an earlier turn
 // (telegram-draft.ts:217-231, STATUS_RETIRE_TIMEOUT_MS = 3 s); the turn answers in 50 ms.
 //
-// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-left-running.mjs
+// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-left-running.ts
 // Exit 0: after the turn and all handlers the chat is idle (eve's behaviour). Exit 1: it stays running (F3).
 import "../../../scripts/lib/ts-esm-hooks.ts";
 import {
@@ -29,7 +29,7 @@ process.env.IVA_HEALTH_PROBE = "1";
 mkdirSync(join(appDir, "agent", "channels"), { recursive: true });
 mkdirSync(join(appDir, "data"), { recursive: true });
 symlinkSync(join(repo, "node_modules"), join(appDir, "node_modules"));
-const lib = (p) => JSON.stringify(join(repo, p));
+const lib = (p: string) => JSON.stringify(join(repo, p));
 
 writeFileSync(
   join(appDir, "agent", "agent.ts"),
@@ -94,29 +94,27 @@ export default defineChannel({
 `,
 );
 
-const replayLog = [];
-globalThis.__replayLog = replayLog;
-const { startIvaServer } = await import(
-  join(repo, "packages/iva-core/src/server.ts")
-);
+const replayLog: string[] = [];
+Object.assign(globalThis, { __replayLog: replayLog });
+const { startIvaServer } =
+  await import("../../../packages/iva-core/src/server.ts");
 const srv = await startIvaServer({
   rootDir: appDir,
   host: "127.0.0.1",
   port: 0,
 });
-const send = (message) =>
+const send = (message: string) =>
   fetch(`http://127.0.0.1:${String(srv.port)}/replay/send`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ message }),
   });
-let code;
+let code: 0 | 1;
 try {
   await send("one message");
   await new Promise((r) => setTimeout(r, 800));
-  const { getChatStatus, chatKeyOf } = await import(
-    join(repo, "agent/lib/run-status.ts")
-  );
+  const { getChatStatus, chatKeyOf } =
+    await import("../../../agent/lib/run-status.ts");
   const st = getChatStatus(chatKeyOf("41"));
   replayLog.push(
     "all handlers returned, no turn runs; chat record: " +

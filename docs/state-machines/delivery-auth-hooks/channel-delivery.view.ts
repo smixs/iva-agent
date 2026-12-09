@@ -1,20 +1,41 @@
 // Вид для скилла statechart к specs/ChannelDelivery.tla: подписи словами владельца.
 // Двоеточий в подписях нет: Mermaid обрывает на них подпись состояния.
-const TURN = {
+// Функции модели над Turns == {1, 2} приходят объектом с ключами "1" и "2".
+type Turn = 1 | 2;
+type Core = "none" | "running" | "answered" | "ended";
+type Kind = "started" | "message" | "end" | "boundary";
+type Pc = "off" | "wait" | "close" | "cas" | "visit" | "done";
+type Vars = {
+  core: Record<Turn, Core>;
+  h: Record<Kind, Record<Turn, Pc>>;
+  rec: { st: "idle"; turn: 0 } | { st: "running"; turn: Turn };
+  draft: Record<Turn, "none" | "open" | "closed" | "gone">;
+  bcur: Record<Turn, number>;
+  replied: Record<Turn, boolean>;
+  entry: Record<Turn, "none" | "open" | "noted">;
+  read: Turn[];
+  delivered: Record<Turn, boolean>;
+  early: boolean;
+  foreign: boolean;
+};
+
+const TURNS: Turn[] = [1, 2];
+const KINDS: Kind[] = ["started", "message", "end", "boundary"];
+const TURN: Record<Core, string> = {
   none: "не начат",
   running: "идёт",
   answered: "ответ написан",
   ended: "кончился",
 };
 
-const busy = (v) =>
-  Object.values(v.h).some((byTurn) =>
-    Object.values(byTurn).some((pc) => pc !== "off" && pc !== "done"),
+const busy = (v: Vars): boolean =>
+  KINDS.some((k) =>
+    TURNS.some((t) => v.h[k][t] !== "off" && v.h[k][t] !== "done"),
   );
 
-const turnOf = (from, to) => {
-  for (const t of [1, 2]) {
-    for (const k of ["started", "message", "end", "boundary"]) {
+const turnOf = (from: Vars, to: Vars): Turn => {
+  for (const t of TURNS) {
+    for (const k of KINDS) {
       if (from.h[k][t] !== to.h[k][t]) return t;
     }
     if (from.core[t] !== to.core[t]) return t;
@@ -25,12 +46,14 @@ const turnOf = (from, to) => {
 
 export const title = "Доставка событий хода в канал Telegram";
 
-export const state = (v) => {
+export const state = (v: Vars): string[] => {
   const chat =
-    v.rec.st === "running" ? `чат занят ходом ${v.rec.turn}` : "чат свободен";
-  const drafts = [1, 2]
-    .filter((t) => v.draft[t] === "open")
-    .map((t) => `черновик ${t}`);
+    v.rec.st === "running"
+      ? `чат занят ходом ${String(v.rec.turn)}`
+      : "чат свободен";
+  const drafts = TURNS.filter((t) => v.draft[t] === "open").map(
+    (t) => `черновик ${String(t)}`,
+  );
   return [
     `ход 1 ${TURN[v.core[1]]}, ход 2 ${TURN[v.core[2]]}`,
     [
@@ -41,12 +64,16 @@ export const state = (v) => {
   ];
 };
 
-export const group = (v) => (busy(v) ? "обработчики работают" : "тихо");
+export const group = (v: Vars): string =>
+  busy(v) ? "обработчики работают" : "тихо";
 
-export const colors = { "обработчики работают": "orange", тихо: "teal" };
+export const colors: Record<string, string> = {
+  "обработчики работают": "orange",
+  тихо: "teal",
+};
 
-export const step = (action, from, to) => {
-  const t = turnOf(from, to);
+export const step = (action: string, from: Vars, to: Vars): string => {
+  const t = String(turnOf(from, to));
   switch (action) {
     case "StartTurn":
       return `ядро начинает ход ${t}`;

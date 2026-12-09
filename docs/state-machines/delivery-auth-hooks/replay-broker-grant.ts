@@ -6,21 +6,17 @@
 // Also the rules the code keeps (BrokerGrant NoToolAfterEnd, TokenDiesWithTurn): after revokeGrant
 // (end of turn or cancel) the token no longer verifies and executeTool refuses a call already let in.
 //
-// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-broker-grant.mjs
+// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-broker-grant.ts
 // Exit 3 when a kept rule breaks; otherwise 1 when both findings reproduce, 0 when neither does,
 // 2 when only one does.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { ToolBroker } from "../../../packages/iva-core/src/tool-broker.ts";
 
-const repo = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
-const { ToolBroker } = await import(
-  join(repo, "packages/iva-core/src/tool-broker.ts")
-);
 const spillDir = mkdtempSync(join(tmpdir(), "iva-replay-broker-"));
 const broker = new ToolBroker({ spillDir });
-const grantFor = (turnId) =>
+const grantFor = (turnId: string) =>
   broker.issueGrant({
     sessionId: "s1",
     turnId,
@@ -31,6 +27,7 @@ const grantFor = (turnId) =>
     emit: () => {},
   });
 
+type TodoList = { readonly items: readonly unknown[] };
 const realNow = Date.now;
 let found = 0;
 let kept = true;
@@ -38,6 +35,7 @@ try {
   // NoToolAfterEnd, TokenDiesWithTurn: a call verified before the end runs after it.
   const ending = grantFor("turn_e");
   const letIn = broker.verifyGrant(ending.token);
+  if (!letIn) throw new Error("a fresh grant does not verify");
   broker.revokeGrant(ending.token);
   const late = await broker.executeTool(letIn, "todo", { action: "list" });
   const tokenDead = broker.verifyGrant(ending.token) === null;
@@ -73,11 +71,11 @@ try {
     text: "send the report",
   });
   const listed1 = (await broker.executeTool(first, "todo", { action: "list" }))
-    .output;
+    .output as TodoList;
   broker.revokeGrant(first.token);
   const second = grantFor("turn_2");
   const listed2 = (await broker.executeTool(second, "todo", { action: "list" }))
-    .output;
+    .output as TodoList;
   console.log(
     `F6: todo items in turn_1 = ${String(listed1.items.length)}, in turn_2 = ${String(listed2.items.length)}`,
   );

@@ -8,7 +8,7 @@
 // closeTelegramDraftTurn waiting on the draft's last edit (telegram-draft.ts:628-643, up to 10 s).
 // The owner's second message arrives while turn 1 runs and is queued by iva-core (policy queue).
 //
-// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-next-turn-claim.mjs
+// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-next-turn-claim.ts
 // Exit 0: the chat record claims turn 2 while it runs (eve's behaviour). Exit 1: it does not (F2).
 import "../../../scripts/lib/ts-esm-hooks.ts";
 import {
@@ -29,7 +29,7 @@ process.env.IVA_HEALTH_PROBE = "1";
 mkdirSync(join(appDir, "agent", "channels"), { recursive: true });
 mkdirSync(join(appDir, "data"), { recursive: true });
 symlinkSync(join(repo, "node_modules"), join(appDir, "node_modules"));
-const lib = (p) => JSON.stringify(join(repo, p));
+const lib = (p: string) => JSON.stringify(join(repo, p));
 
 writeFileSync(
   join(appDir, "agent", "agent.ts"),
@@ -95,23 +95,22 @@ export default defineChannel({
 `,
 );
 
-const replayLog = [];
-globalThis.__replayLog = replayLog;
-const { startIvaServer } = await import(
-  join(repo, "packages/iva-core/src/server.ts")
-);
+const replayLog: string[] = [];
+Object.assign(globalThis, { __replayLog: replayLog });
+const { startIvaServer } =
+  await import("../../../packages/iva-core/src/server.ts");
 const srv = await startIvaServer({
   rootDir: appDir,
   host: "127.0.0.1",
   port: 0,
 });
-const send = (message) =>
+const send = (message: string) =>
   fetch(`http://127.0.0.1:${String(srv.port)}/replay/send`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ message }),
   });
-let code;
+let code: 0 | 1;
 try {
   await send("first message");
   await new Promise((r) => setTimeout(r, 40));

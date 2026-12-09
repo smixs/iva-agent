@@ -4,7 +4,7 @@
 // handles "*" (agent/hooks/trace.ts:528-556); both are synchronous, the trace hook records the
 // order in which it receives events. Files are loaded in sorted order like Iva's agent/hooks/.
 //
-// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-hook-order.mjs
+// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-hook-order.ts
 // Exit 0: the trace hook sees the emit order (eve's behaviour). Exit 1: it does not (F7).
 import "../../../scripts/lib/ts-esm-hooks.ts";
 import {
@@ -70,17 +70,16 @@ export default defineChannel({
 });
 `,
 );
-const seen = { trace: [] };
-globalThis.__emitted = seen;
-const { startIvaServer } = await import(
-  join(repo, "packages/iva-core/src/server.ts")
-);
+const seen: { trace: string[] } = { trace: [] };
+Object.assign(globalThis, { __emitted: seen });
+const { startIvaServer } =
+  await import("../../../packages/iva-core/src/server.ts");
 const srv = await startIvaServer({
   rootDir: appDir,
   host: "127.0.0.1",
   port: 0,
 });
-let code;
+let code: 0 | 1;
 try {
   await fetch(`http://127.0.0.1:${String(srv.port)}/replay/send`, {
     method: "POST",

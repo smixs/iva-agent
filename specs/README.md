@@ -951,7 +951,7 @@ of the grant.
 (`EndClearsOwnTurnOnly`), a helper outcome marked without a reply (`MarkOnlyAfterReply`), no
 `revokeGrant` in `finally` (`TokenDiesWithTurn`), `executeTool` without the abort check
 (`NoToolAfterEnd`). Scripts that replay the findings on the real code live in
-`docs/state-machines/delivery-auth-hooks/replay-*.mjs`.
+`docs/state-machines/delivery-auth-hooks/replay-*.ts`.
 
 ```sh
 sh specs/delivery-auth-hooks-check.sh
