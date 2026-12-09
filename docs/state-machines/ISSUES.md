@@ -510,7 +510,7 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 - **Повтор.** `sed -n 338,346p packages/iva-core/src/tool-loop.ts; sed -n 414,427p packages/iva-core/src/tool-loop.ts`.
 - **Источник.** ENGINE P2 «Цикл шагов».
 
-### I-67. Настройки кодового плагина не доходят до его инструментов — 4
+### I-68. Настройки кодового плагина не доходят до его инструментов — 4
 
 Найдено в T2388 (D9 вернули: инструменты extension грузятся); не чинилось.
 
@@ -556,6 +556,8 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 | I-60 | ничего: `setup()` Ивы ловит ошибки сам                               | ошибка `setup()` пишется в журнал, сервер стартует (`server.ts:365-369`)                                                                                                                                                                 | `sed -n 365,369p packages/iva-core/src/server.ts`                                                                     | вход 13                                        |
 | I-61 | ничего сейчас; OTel к ходам модели подключить нечем                  | `experimental_telemetry` нет (`tool-loop.ts:355-361`)                                                                                                                                                                                    | `git grep -n experimental_telemetry 1769793c -- packages/iva-core/src` — пусто                                        | вход 13                                        |
 | I-65 | ничего: все четыре расписания Ивы — `run({ waitUntil })`             | тип знает только `cron` и `run` (`types.ts:604-608`); eve — `channel/schedule.ts:42-48`, `:82-90`                                                                                                                                        | `sed -n 604,608p packages/iva-core/src/types.ts`                                                                      | вход 16                                        |
+| I-69 | ничего: `reasoning.completed` читает только Trace                    | iva-core шлёт только дельты `reasoning.appended` (`packages/iva-core/src/tool-loop.ts:396`), журнал сессии их не хранит (`sessions.ts:166`), итогового `reasoning.completed` нет; на c1 у eve 142 события, у iva-core 0                  | `ssh c1 python3 - < docs/state-machines/reconcile/live-c1.py` → `[T1]` `reasoning.completed: eve=142 core=0`          | сверка T2381, живая Ива                        |
 
-Номера I-01…I-66 сквозные с `FINDINGS.md`, I-67 добавлен в T2388; пропусков нет: I-09 и I-10 — в таблице оценки 1,
-остальные — блоками выше.
+Номера I-01…I-69 сквозные с `FINDINGS.md` и `RECONCILE.md`; пропусков нет: I-09, I-10 и остальные записи
+оценки 1 (включая I-69) — в таблице выше, записи оценки 2–5 (включая I-67 из T2387 и I-68 из T2388) —
+блоками выше. I-69 добавила сверка T2381 (`RECONCILE.md`) по живой Иве.
