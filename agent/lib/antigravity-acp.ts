@@ -229,6 +229,7 @@ export class AntigravityAcpError extends Error {
   readonly code?: number;
   readonly authRequired: boolean;
   readonly isRetryable: boolean;
+  readonly toolExecuted: boolean;
 
   constructor(
     message: string,
@@ -236,6 +237,7 @@ export class AntigravityAcpError extends Error {
       readonly code?: number;
       readonly authRequired?: boolean;
       readonly retryable?: boolean;
+      readonly toolExecuted?: boolean;
       readonly cause?: unknown;
     },
   ) {
@@ -246,6 +248,7 @@ export class AntigravityAcpError extends Error {
     this.code = options?.code;
     this.authRequired = options?.authRequired ?? false;
     this.isRetryable = options?.retryable ?? false;
+    this.toolExecuted = options?.toolExecuted ?? false;
   }
 }
 
@@ -2099,6 +2102,7 @@ async function runAcpTurn(params: {
     let streamedUsage: AcpUsage | undefined;
     let peakUpdateInputTokens = 0;
     let assistantText = "";
+    let toolCalled = false;
 
     proc.setNotificationHandler((method, notificationParams) => {
       if (!streamingActive) return;
@@ -2122,6 +2126,9 @@ async function runAcpTurn(params: {
         kind === "tool_call_update" ||
         kind === "plan"
       ) {
+        if (kind === "tool_call" || kind === "tool_call_update") {
+          toolCalled = true;
+        }
         const progress = formatAcpActivityProgress(kind, update);
         if (progress.length > 0) emitter.pushReasoning(progress);
         const status = asString(update.status);
@@ -2456,6 +2463,21 @@ async function runAcpTurn(params: {
     } catch (error) {
       if (signal.aborted) throw abortReasonOf(signal);
       proc.notify("session/cancel", { sessionId: acpSessionId });
+      if (toolCalled) {
+        if (error instanceof AntigravityAcpError) {
+          throw new AntigravityAcpError(error.message, {
+            code: error.code,
+            authRequired: error.authRequired,
+            retryable: false,
+            toolExecuted: true,
+            cause: error.cause,
+          });
+        }
+        throw new AntigravityAcpError(
+          error instanceof Error ? error.message : String(error),
+          { retryable: false, toolExecuted: true, cause: error },
+        );
+      }
       if (
         assistantText.trim().length > 0 &&
         error instanceof AntigravityAcpError &&

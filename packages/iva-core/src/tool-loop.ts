@@ -201,6 +201,15 @@ function isNoOutputGeneratedError(error: unknown): boolean {
   return walkErrorChain(error).some((link) => readErrorName(link) === "AI_NoOutputGeneratedError");
 }
 
+function hasToolExecutedError(error: unknown): boolean {
+  return walkErrorChain(error).some(
+    (link) =>
+      typeof link === "object" &&
+      link !== null &&
+      (link as { toolExecuted?: unknown }).toolExecuted === true,
+  );
+}
+
 function semanticErrorFor(error: unknown): { readonly id: string; readonly message?: string } | undefined {
   for (const link of walkErrorChain(error)) {
     const name = readErrorName(link);
@@ -562,7 +571,6 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     // Last allowed step: no tools, and a call-only note asks for the summary that names the ceiling.
     const lastStep = stepIndex + 1 >= maxSteps;
     const toolSpecs = lastStep ? [] : await broker.listTools({ compact: false });
-    let toolExecuted = false;
     const aiTools = buildAiSdkToolSet(broker, grant, toolSpecs);
     const callMessages: ModelMessage[] = lastStep
       ? [...messages, { role: "user", content: stepLimitNote(stepIndex + 1) }]
@@ -586,6 +594,8 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       stepText = "";
       attemptError = null;
       let answerStarted = false;
+      let toolExecuted = false;
+      const toolCallsBeforeAttempt = grant.executedToolCalls;
       try {
         await activeBrokerStorage.run(
           {
@@ -680,13 +690,17 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           : err instanceof Error
             ? err
             : new Error(typeof err === "string" ? err : "Model step failed", { cause: err });
+        const executedTool =
+          toolExecuted ||
+          grant.executedToolCalls > toolCallsBeforeAttempt ||
+          hasToolExecutedError(normalized);
         modelCallAttemptMeta.set(normalized, {
           attempts: attempt + 1,
           answerStarted,
-          toolExecuted,
+          toolExecuted: executedTool,
         });
         attemptError = normalized;
-        if (grant.abortController.signal.aborted || attempt === 2 || toolExecuted || !isRetryableError(normalized)) {
+        if (grant.abortController.signal.aborted || attempt === 2 || executedTool || !isRetryableError(normalized)) {
           throw normalized;
         }
         // «Стоп» или steer в паузе между повторами завершают ход сразу, таймер снимается (I-76).
