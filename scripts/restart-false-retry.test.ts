@@ -149,7 +149,7 @@ async function reminderStoppedBySignal(row: string, chatKey: string) {
   assert.equal(await exited, "SIGTERM", stderr);
 }
 
-void test("restart mid reminder turn after an answered owner turn offers no retry (R284)", async () => {
+void test("NoRetryOfClosedTurn: restart mid reminder turn after an answered owner turn offers no retry (R284)", async () => {
   const chatKey = await ownerTurn(
     7001,
     "Отвечу скептику сам в BB",
@@ -159,7 +159,13 @@ void test("restart mid reminder turn after an answered owner turn offers no retr
   // Ответ ушёл, ход закрыт: запись свободна, вопрос остался отметкой.
   assert.equal(
     await finishTelegramStatus(
-      { telegram: { chatId: 7001, botId: null } },
+      {
+        telegram: {
+          chatId: "7001",
+          botId: null,
+          request: () => Promise.resolve({ ok: true, body: null }),
+        },
+      },
       "owner-session",
       "completed",
       "turn_5",
@@ -187,7 +193,7 @@ void test("restart mid reminder turn after an answered owner turn offers no retr
   assert.equal(status.getChatStatus(chatKey)?.status, "idle");
 });
 
-void test("restart in the middle of an owner turn still offers its question", async () => {
+void test("RetryAfterRestart: restart in the middle of an owner turn still offers its question", async () => {
   const chatKey = await ownerTurn(
     7002,
     "Составь письмо Руслану",
