@@ -113,6 +113,8 @@ export type ReminderTurn = {
   readonly message?: string;
   /** Причина провала хода или его чтения. Она не выбрасывает уже написанный финальный текст. */
   readonly failure?: string;
+  /** Черновик текущего шага, уже ушедший в поток до провала; ответом он не считается. */
+  readonly draft?: string;
   /** Единый итог, который ядро записало в терминальное событие хода. */
   readonly outcome: TurnOutcome;
   readonly feedback: (message: string) => Promise<unknown>;
@@ -229,17 +231,33 @@ type TurnState = {
   /** Первый терминальный исход ядра липкий: повторное терминальное событие его не меняет. */
   readonly outcome: TurnOutcome | undefined;
   readonly cancelled: boolean;
+  readonly draft: string;
 };
 
 const EMPTY_TURN: TurnState = {
   status: undefined,
   outcome: undefined,
   cancelled: false,
+  draft: "",
 };
 
 // Метки хода: итог берётся только из терминального события ядра, отмена липкая.
 function applyTurnEvent(state: TurnState, event: TurnStreamEvent): TurnState {
   switch (event.type) {
+    case "step.started":
+      return { ...state, draft: "" };
+    case "message.appended": {
+      const data = event.data as
+        | { readonly delta?: unknown; readonly messageDelta?: unknown }
+        | undefined;
+      const delta =
+        typeof data?.delta === "string"
+          ? data.delta
+          : typeof data?.messageDelta === "string"
+            ? data.messageDelta
+            : "";
+      return delta === "" ? state : { ...state, draft: state.draft + delta };
+    }
     case "session.failed":
       return { ...state, status: "failed" };
     case "session.completed":
@@ -487,6 +505,7 @@ async function settleTurn(
     ...(outcome.kind === "failed" && !cancelled
       ? { failure: outcome.reason || "ход упал" }
       : {}),
+    ...(state.draft.trim() === "" ? {} : { draft: state.draft }),
     outcome,
     feedback,
   };

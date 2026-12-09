@@ -202,6 +202,43 @@ void test("turn.failed after empty responses delivers the reminder and records f
   assert.equal(row?.error, `agent turn failed: ${cause}`);
 });
 
+void test("L6: a failed turn keeps the written draft below the honest failure line", async () => {
+  await firedRow();
+  const { calls, send } = makeSend();
+  const cause = "Antigravity ACP session/prompt timed out after 300s";
+  const runTurn = realTurn(
+    [
+      { type: "message.appended", data: { delta: "Договорённости проверены: " } },
+      { type: "message.appended", data: { messageDelta: "новых нет." } },
+      { type: "turn.failed", data: { message: cause } },
+      { type: "session.waiting" },
+    ],
+    { sessionId: "l6-draft" },
+  );
+  const translator = () =>
+    Promise.resolve((_en: string, ru: string) => ru);
+
+  const logs: string[] = [];
+  const log = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  assert.equal(
+    await runReminderFire("r1", deps({ send, runTurn, translator, log })),
+    0,
+  );
+
+  assert.deepEqual(calls.map((c) => c.text), [
+    `Напоминание r1: итог не получен — ход упал: ${cause}.\n\nЧто успел написать: Договорённости проверены: новых нет.`,
+  ]);
+  const [row] = await list();
+  assert.equal(row?.delivered, true);
+  assert.equal(row?.error, `agent turn failed: ${cause}`);
+  assert.ok(
+    logs.some((line) =>
+      line.includes(`reminders: r1 agent turn failed: ${cause}; draft attached`),
+    ),
+    logs.join("\n"),
+  );
+});
+
 void test("поток кончился после turn.completed без границы: итог ядра доходит без второго разбора", async () => {
   await firedRow();
   const { calls, send } = makeSend();

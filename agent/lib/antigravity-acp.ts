@@ -2456,6 +2456,13 @@ async function runAcpTurn(params: {
     } catch (error) {
       if (signal.aborted) throw abortReasonOf(signal);
       proc.notify("session/cancel", { sessionId: acpSessionId });
+      if (
+        assistantText.trim().length > 0 &&
+        error instanceof AntigravityAcpError &&
+        /Antigravity ACP session\/prompt timed out/iu.test(error.message)
+      ) {
+        throw new AntigravityAcpError(error.message, { retryable: false });
+      }
       throw error;
     } finally {
       streamingActive = false;

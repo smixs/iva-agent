@@ -361,6 +361,25 @@ void test("BackgroundTurnResult OneOutcome: the first terminal outcome is the on
   assert.equal(turn.message, undefined, "промежуточный текст не ответ");
 });
 
+void test("a failed turn keeps the current step's streamed draft without making it the answer", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.appended", data: { delta: "старый шаг" } };
+    yield { type: "step.started" };
+    yield { type: "message.appended", data: { delta: "черновик " } };
+    yield { type: "message.appended", data: { messageDelta: "ответа" } };
+    yield { type: "turn.failed", data: { message: "prompt timeout" } };
+    yield { type: "session.waiting" };
+  });
+
+  const turn = await runReminderTurn("fixture", OPTIONS, {
+    createClient: spy.createClient,
+  });
+
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.message, undefined);
+  assert.equal(turn.draft, "черновик ответа");
+});
+
 for (const kind of [
   "reminder",
   "signal",
