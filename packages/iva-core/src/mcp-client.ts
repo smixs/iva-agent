@@ -130,6 +130,7 @@ export function createMcpConnectionClient(
   let nextId = 1;
   let session: Promise<McpSession> | null = null;
   let lastFailure: { readonly text: string; readonly at: number } | null = null;
+  let warnedUnconfigured: string | null = null;
 
   async function buildHeaders(): Promise<Record<string, string>> {
     const out: Record<string, string> = { ...(definition.auth?.headers ?? {}) };
@@ -228,6 +229,19 @@ export function createMcpConnectionClient(
     async listTools(): Promise<readonly McpToolMetadata[]> {
       const url = definition.url;
       if (!url) return [];
+      const unconfigured = await definition.unconfiguredReason?.();
+      if (unconfigured) {
+        cachedTools = null;
+        cachedAt = 0;
+        session = null;
+        lastFailure = null;
+        if (warnedUnconfigured !== unconfigured) {
+          warnedUnconfigured = unconfigured;
+          console.warn(`[iva-core] MCP connection "${name}": ${unconfigured}`);
+        }
+        return [];
+      }
+      warnedUnconfigured = null;
       if (cachedTools && Date.now() - cachedAt < TOOLS_CACHE_MS) return cachedTools;
       try {
         const res = (await request(url, "tools/list", {})) as {
@@ -256,6 +270,8 @@ export function createMcpConnectionClient(
     },
     async callTool(toolName, args, signal) {
       if (!definition.url) throw new Error(`MCP connection ${name} has no URL`);
+      const unconfigured = await definition.unconfiguredReason?.();
+      if (unconfigured) throw new Error(`MCP connection "${name}": ${unconfigured}`);
       return request(definition.url, "tools/call", { name: toolName, arguments: args }, signal);
     },
   };
