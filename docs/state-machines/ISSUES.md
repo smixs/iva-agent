@@ -117,7 +117,8 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   идёт; конец хода пишет запись снова (`server.ts:430` после обработчика канала, `:606-607`),
   со `status: "reset"`, а `get()` читает её как «сессии нет» (`sessions.ts:83`). eve ждал конца
   хода (`execution/turn-control-receiver.ts:129-136`).
-- **Повтор.** `ONLY=SessionTurn-find-F12-ghost-file sh specs/session-turn-check.sh`; тест «F12».
+- **Повтор.** `ONLY=SessionTurn-mut-save-after-reset sh specs/session-turn-check.sh` (откат правки T2439); тест `scripts/core-reset-queue.test.ts`.
+- **Статус.** вернули в T2439 вместе с I-78: `sessions.save` сброшенную запись не пишет (`packages/iva-core/src/sessions.ts`), инвариант `NoFileAfterReset` в `SessionTurn.cfg`.
 - **Источник.** session-turn F12; ENGINE вход 5 «Сброс посреди хода»; **подтверждено Neon** (SM-06, NEW-02; расширение гонки очередью `sessionQueues` — I-78).
 
 ### I-67. Отказ провайдера 401, 403, 404 паркует сессию, eve её хоронил — 2
@@ -179,6 +180,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   упорядоченный `SessionCommandInbox` (`execution/parked-delivery-wait.ts:113-115`).
 - **Повтор.** `sed -n 148,158p packages/iva-core/src/sessions.ts; sed -n 243,259p packages/iva-core/src/sessions.ts; sed -n 744,774p packages/iva-core/src/server.ts`.
 - **Источник.** сверка T2377 (источник: Neon, SM-06, NEW-02); ENGINE вход 5 «Сброс посреди хода», P2 «Сессия» (дополняет I-08 и I-70).
+- **Статус.** вернули в T2439: `sessions.save` сброшенную запись не пишет (`packages/iva-core/src/sessions.ts`), ход из очереди за сброшенной сессией не запускается и кончается `session.completed` с строкой журнала `queued turn dropped: session … was reset` (`enqueueSessionTurn`, `packages/iva-core/src/server.ts`); модель `specs/SessionTurn.tla`, инварианты `QueuedTurnEndsVisibly` и `NoFileAfterReset`, мутанты `SessionTurn-mut-reset-race` и `-mut-save-after-reset`; тест `scripts/core-reset-queue.test.ts`. Строки на базе `bef5f491`: `sessions.ts` без сдвига, `server.ts:744-774` → `:754-784`, `:453` → `:457`, `:532-540` → `:533-541`, `:657` → `:659`.
 
 I-09 и I-10 (оценка 1) — в таблице в конце файла.
 

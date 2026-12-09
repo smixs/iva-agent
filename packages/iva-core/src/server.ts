@@ -776,11 +776,24 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     if (opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
       sessions.cancelTurn(record.id);
     }
-    void enqueueSessionOp(record.id, () =>
-      runSessionTurn(record, userMessage, opts).catch((err) => {
+    void enqueueSessionOp(record.id, () => {
+      // eve пропускал /new по порядку с ходами (execution/parked-delivery-wait.ts:113-115):
+      // ход, ждавший за сброшенной сессией, не идёт, а кончается session.completed (I-78).
+      if (sessions.get(record.id) !== record) {
+        console.warn(`[iva-core] queued turn dropped: session ${record.id} was reset`);
+        const hookCtx: HookContext = {
+          session: { id: record.id, turn: { id: "" }, auth: record.auth ?? undefined },
+          channel: { kind: record.channelKind },
+          getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
+        };
+        const data = { sessionId: record.id };
+        deliverEvent(record, { type: "session.completed", timestamp: new Date().toISOString(), data }, hookCtx, "");
+        return Promise.resolve();
+      }
+      return runSessionTurn(record, userMessage, opts).catch((err) => {
         console.error(`[iva-core] background turn failed for ${record.id}:`, err);
-      }),
-    );
+      });
+    });
   };
 
   const isSingleCheckpointHistory = (messages: readonly ModelMessage[]): boolean =>

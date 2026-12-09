@@ -45,6 +45,9 @@ check SessionTurn-mut-no-abort-check AbortedEndsCancelled
 check SessionTurn-mut-recoverable-fails RecoverableFailureWaits
 check SessionTurn-mut-no-limit-summary NoDanglingToolCalls
 check SessionTurn-mut-no-limit-reason LimitNamed
+# Вернули в T2439 (I-78, F12/I-08): откат правки — код до неё.
+check SessionTurn-mut-reset-race QueuedTurnEndsVisibly
+check SessionTurn-mut-save-after-reset NoFileAfterReset
 # Находки: обещание eve нарушено на текущем коде (docs/state-machines/findings/session-turn.md).
 check SessionTurn-find-F1-step-failed StepFailedFirst
 check SessionTurn-find-F3-failed-final FailedSessionIsFinal
@@ -56,5 +59,4 @@ check SessionTurn-find-F10-cancel-answer CancelAnswerUnderstood
 check SessionTurn-find-F11-start-throws BoundaryEndsEveryTurn
 check SessionTurn-find-F11-start-throws-hang NoHangAfterBoundary
 check SessionTurn-find-F11-start-throws-stream StreamEndsAtOwnBoundary
-check SessionTurn-find-F12-ghost-file NoFileAfterReset
 exit "$failed"

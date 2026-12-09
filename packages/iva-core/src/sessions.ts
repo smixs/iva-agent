@@ -146,6 +146,8 @@ export class SessionManager {
   }
 
   save(record: StoredSessionRecord): void {
+    // После reset сессии нет (обещание eve): поздняя запись хода файл не воскрешает (I-78).
+    if (record.status === "reset") return;
     record.updatedAt = new Date().toISOString();
     if (record.events.length > MAX_STORED_EVENTS) {
       record.events = record.events.slice(-MAX_STORED_EVENTS);
