@@ -1,7 +1,8 @@
 ---- MODULE AcpCompactionRotation ----
 \* Свёртка, предел шагов и ротация ACP-сессии: iva-core (`packages/iva-core/src/`)
 \* и Antigravity ACP (`agent/lib/antigravity-acp.ts`, `agent/provider.ts`).
-\* Код сверен на коммите 75548b70 (origin/beta); обещания eve — на 951deb0c.
+\* Код сверен на коммите 75548b70 (origin/beta), сброс пересказа свёрткой перед шагом — T2384;
+\* обещания eve — на 951deb0c.
 \* Скилл проверки: specs/skills/iva-verify-limit-compaction/SKILL.md.
 \*
 \* Одно действие модели = один шаг кода, который не прерывается другим шагом той же
@@ -17,10 +18,11 @@
 \*   PreStepStartCompact        tool-loop.ts:270-293 (guard !bgActive :271-275,
 \*                              shouldCompact compaction.ts:164-171)
 \*   PreStepSkipCompact         tool-loop.ts:273-282, ложная ветка
-\*   PreStepCompactDoneAcp      tool-loop.ts:294-300 (эпоха +1; pendingSummary НЕ сбрасывается),
+\*   PreStepCompactDoneAcp      tool-loop.ts:294-304 (эпоха +1; готовый pendingSummary
+\*                              сбрасывается, как в /compact — правка T2384),
 \*                              compaction.ts:429-452 (пересказ моделью),
 \*                              antigravity-acp.ts:2480-2508 (ACP пишет pendingCheckpointSummary)
-\*   PreStepCompactDoneFallback tool-loop.ts:294-300, compaction.ts:454-457
+\*   PreStepCompactDoneFallback tool-loop.ts:294-304, compaction.ts:454-457
 \*                              (deterministicFallbackSummary, без ACP)
 \*   PreStepCompactNothing      tool-loop.ts:313-315 (compactedMessageCount = 0),
 \*                              compaction.ts:415-423
@@ -82,6 +84,9 @@
 \*   MutNoThresholdRotation      lastPeakInputTokens не смотрится -> RotationAfterCompactionOrThreshold
 \*   MutStaleLockAfterRestart    status = running не снимается (sessions.ts:86-88)
 \*                               -> PostRestartTurnCompletes
+\*   MutPreStepKeepsPending      свёртка перед шагом не сбрасывает готовый фоновый пересказ
+\*                               (код до T2384, tool-loop.ts:294-300 на 1769793c)
+\*                               -> CoreKeepsNewestCheckpoint
 
 EXTENDS Naturals
 
@@ -100,7 +105,8 @@ CONSTANTS
   MutPersistBgFlag,
   MutNoEpochSync,
   MutNoThresholdRotation,
-  MutStaleLockAfterRestart
+  MutStaleLockAfterRestart,
+  MutPreStepKeepsPending
 
 ASSUME MaxTurns \in Nat /\ MaxTurns >= 1
 ASSUME MaxRestarts \in Nat
@@ -117,7 +123,8 @@ ASSUME {
   MutPersistBgFlag,
   MutNoEpochSync,
   MutNoThresholdRotation,
-  MutStaleLockAfterRestart
+  MutStaleLockAfterRestart,
+  MutPreStepKeepsPending
 } \subseteq BOOLEAN
 
 MaxAcpSessions == MaxTurns * MaxSteps + MaxRestarts + 3
@@ -273,8 +280,14 @@ PreStepSkipCompact ==
   /\ turnPhase' = "acp_lock"
   /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish, stepVars, bgVars, ghostVars>>
 
-\* tool-loop.ts:294-300 + compaction.ts:429-452 через ACP (antigravity-acp.ts:2480-2508).
-\* pendingSummary кодом не трогается.
+\* Готовый фоновый пересказ снят с истории до этой свёртки — сбрасывается (tool-loop.ts:298-301,
+\* T2384), как в /compact (server.ts:853-855). Под MutPreStepKeepsPending — код до T2384.
+DropPendingOnPreStep ==
+  IF MutPreStepKeepsPending
+  THEN UNCHANGED <<sessPendingSum, sessPendingBase>>
+  ELSE sessPendingSum' = 0 /\ sessPendingBase' = 0
+
+\* tool-loop.ts:294-304 + compaction.ts:429-452 через ACP (antigravity-acp.ts:2480-2508).
 PreStepCompactDoneAcp ==
   /\ proc = "up"
   /\ turnPhase = "pre_compact"
@@ -290,12 +303,13 @@ PreStepCompactDoneAcp ==
              /\ memPendingSum' = g
              /\ acpGeneratedSum' = g
         ELSE UNCHANGED <<acpPendingSum, memPendingSum, acpGeneratedSum>>
-  /\ UNCHANGED <<procVars, sessPendingSum, sessPendingBase, sessDiskBgFlag, sessStatus,
+  /\ DropPendingOnPreStep
+  /\ UNCHANGED <<procVars, sessDiskBgFlag, sessStatus,
                  acpSess, acpEpoch, acpPeakOver, acpPromptHash, acpCorrupt, acpDeliveredSum,
                  stepIdx, stepFinish, stepVars, bgPhase, bgStartedEpoch, bgSumGen, bgInFlight,
                  ghostVars>>
 
-\* tool-loop.ts:294-300 + compaction.ts:454-457 (deterministicFallbackSummary, без ACP).
+\* tool-loop.ts:294-304 + compaction.ts:454-457 (deterministicFallbackSummary, без ACP).
 PreStepCompactDoneFallback ==
   /\ proc = "up"
   /\ turnPhase = "pre_compact"
@@ -306,7 +320,8 @@ PreStepCompactDoneFallback ==
      /\ sessHistorySum' = g
      /\ activeCompactions' = activeCompactions - 1
      /\ turnPhase' = "acp_lock"
-  /\ UNCHANGED <<procVars, sessPendingSum, sessPendingBase, sessDiskBgFlag, sessStatus, acpVars,
+  /\ DropPendingOnPreStep
+  /\ UNCHANGED <<procVars, sessDiskBgFlag, sessStatus, acpVars,
                  stepIdx, stepFinish, stepVars, bgPhase, bgStartedEpoch, bgSumGen, bgInFlight,
                  memPendingSum, ghostVars>>
 

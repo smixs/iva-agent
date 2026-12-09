@@ -295,6 +295,10 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         messages = compacted.messages;
         compaction.compactionEpoch += 1;
         compaction.manualRequested = false;
+        // A ready background summary covers the pre-compaction history: drop it, as /compact does.
+        compaction.pendingSummary = undefined;
+        compaction.pendingCompactedCount = undefined;
+        compaction.pendingAtMessageCount = undefined;
         compaction.lastKnownInputTokens = estimateTokens(messages);
         compaction.lastKnownPromptMessageCount = messages.length;
         onSaveState?.();

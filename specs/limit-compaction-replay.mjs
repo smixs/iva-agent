@@ -69,7 +69,7 @@ function session(id) {
   return s;
 }
 
-// ── CoreKeepsNewestCheckpoint: путь TLC из AcpCompactionRotation-finding-stale-checkpoint.cfg
+// ── CoreKeepsNewestCheckpoint: путь TLC из AcpCompactionRotation-prestep-keeps-pending.cfg (до T2384 — FINDING)
 {
   const s = session("replay_stale_checkpoint");
   for (let i = 0; i < 6; i++) s.messages.push({ role: i % 2 ? "assistant" : "user", content: big(`H${i}`) });

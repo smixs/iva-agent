@@ -59,12 +59,15 @@ iva-core без лимита). Повтор на коде: `specs/limit-compacti
 - `AcpCompactionRotation.cfg` (код как есть) и `AcpCompactionRotation-eve.cfg` (обещания eve
   включены ключами `EvePrefixCheck`, `CompactNowWaitsBg`, `EveLastStepNoTools`) — без ошибок.
 - `AcpCompactionRotation-finding-*.cfg` — **красные на текущем коде**: это находки, не сбой
-  проверки. Список и вред — `docs/state-machines/findings/limit-compaction.md`.
+  проверки. Список и вред — `docs/state-machines/findings/limit-compaction.md`. Исключение —
+  `-finding-stale-checkpoint.cfg`: находку 2 вернули в T2384, конфиг зелёный.
 - Мутанты (`-no-atomic-store`, `-no-bg-guard`, `-early-erase-summary`,
   `-intervening-wipes-summary`, `-persist-bg-flag`, `-no-epoch-sync`, `-no-threshold-rotation`,
-  `-stale-lock`, `TurnLimitCompaction-*-hide-usage`, `-lose-grant`, `-iva-core-session-cap`) —
+  `-stale-lock`, `-prestep-keeps-pending`, `TurnLimitCompaction-*-hide-usage`, `-lose-grant`,
+  `-iva-core-session-cap`) —
   каждый ломает одну защиту кода и обязан дать названное правило красным.
-- Повтор: четыре `FINDING` и контроль `HOLDS ShortConversationControl`.
+- Повтор: три `FINDING`, `HOLDS CoreKeepsNewestCheckpoint` (с T2384) и контроль
+  `HOLDS ShortConversationControl`.
 
 Любое нарушение и любой зелёный конфиг читайте скиллом `/statechart` на модели и её `.cfg`:
 он рассказывает кратчайший путь к нарушению словами, а при зелёном рисует, как система ходит

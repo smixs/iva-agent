@@ -913,11 +913,12 @@ what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every i
 | --- | --- |
 | `AcpCompactionRotation` | no error, no deadlock (code as is; invariants it keeps, liveness) |
 | `AcpCompactionRotation-eve` | no error (all nine invariants) |
-| `AcpCompactionRotation-finding-stale-checkpoint` | `CoreKeepsNewestCheckpoint` (finding on current code) |
+| `AcpCompactionRotation-finding-stale-checkpoint` | no error (former finding D3, fixed in T2384) |
 | `AcpCompactionRotation-finding-compact-overlap` | `SingleCompactionPerSession` (finding on current code) |
 | `AcpCompactionRotation-finding-limit-no-text` | `LimitTurnEndsWithText` (finding on current code) |
 | `-no-atomic-store` / `-no-bg-guard` / `-early-erase-summary` / `-intervening-wipes-summary` | `NoContextLoss` / `SingleCompactionPerSession` / `PendingSummaryDurableUntilDelivered` ×2 |
 | `-persist-bg-flag` / `-no-epoch-sync` / `-no-threshold-rotation` / `-stale-lock` | `NoZombieBgInFlight` / `RotationAfterCompactionOrThreshold` ×2 / `PostRestartTurnCompletes` |
+| `-prestep-keeps-pending` | `CoreKeepsNewestCheckpoint` (T2384 fix rolled back) |
 | `TurnLimitCompaction`, `TurnLimitCompaction-iva-core` | no error (eve session limit; iva-core without one) |
 | `TurnLimitCompaction-hide-usage`, `-iva-core-hide-usage` / `-lose-grant` / `-iva-core-session-cap` | `HiddenUsageIsRecorded` / `GrantSurvivesCancel` / `NeverParkedOnSessionLimit` |
 
