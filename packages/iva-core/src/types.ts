@@ -287,6 +287,7 @@ export interface ActionResultItem {
   readonly name?: string;
   readonly toolName?: string;
   readonly status?: string;
+  readonly isError?: boolean;
   readonly output?: unknown;
   readonly error?: string | { readonly code?: string; readonly message?: string };
 }
@@ -423,10 +424,12 @@ export interface ChannelEventMap {
   };
   readonly "action.result": {
     readonly turnId: string;
+    readonly sequence?: number;
     readonly stepIndex?: number;
     readonly callId?: string;
     readonly toolName?: string;
     readonly status?: string;
+    readonly isError?: boolean;
     readonly result: ActionResultItem;
     readonly output?: unknown;
     readonly error?: string | { readonly code?: string; readonly message?: string };

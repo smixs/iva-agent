@@ -158,37 +158,49 @@ export function capToolOutputWithSpill(
   }
 }
 
-export function createActionResultEvent(input: {
-  readonly result: Record<string, unknown>;
+function parseOutputObject(output: unknown): Record<string, unknown> | null {
+  if (isRecord(output)) return output;
+  if (typeof output !== "string" || !output.trimStart().startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(output) as unknown;
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function readOutputError(
+  outObj: Record<string, unknown> | null,
+): { readonly code: string; readonly message: string } | null {
+  if (
+    outObj !== null &&
+    typeof outObj.code === "string" &&
+    outObj.code.length > 0 &&
+    typeof outObj.message === "string" &&
+    outObj.message.length > 0
+  ) {
+    return { code: outObj.code, message: outObj.message };
+  }
+  return null;
+}
+
+export function createActionResultEvent<TResult extends Record<string, unknown>>(input: {
+  readonly result: TResult;
   readonly sequence: number;
   readonly stepIndex: number;
   readonly turnId: string;
   readonly rejected?: boolean;
 }) {
   const out = input.result.output;
-  const outObj =
-    isRecord(out)
-      ? out
-      : typeof out === "string" && out.trimStart().startsWith("{")
-        ? (() => {
-            try {
-              const p = JSON.parse(out) as unknown;
-              return isRecord(p) ? p : null;
-            } catch {
-              return null;
-            }
-          })()
-        : null;
-  const hasCodeAndMsg =
-    outObj !== null &&
-    typeof outObj.code === "string" &&
-    outObj.code.length > 0 &&
-    typeof outObj.message === "string" &&
-    outObj.message.length > 0;
-  const isErr = input.result.isError === true || hasCodeAndMsg;
+  const outObj = parseOutputObject(out);
+  const outputError = readOutputError(outObj);
+  const isErr =
+    input.result.isError === true ||
+    outObj?.isError === true ||
+    outputError !== null;
   const status = input.rejected ? "rejected" : isErr ? "failed" : "completed";
   return {
-    type: "action.result",
+    type: "action.result" as const,
     timestamp: new Date().toISOString(),
     data: {
       turnId: input.turnId,
@@ -197,26 +209,22 @@ export function createActionResultEvent(input: {
       callId: input.result.callId,
       toolName: input.result.toolName,
       status,
+      ...(status === "failed" ? { isError: true } : {}),
       result: input.result,
       ...(isErr
         ? {
-            error: {
-              code:
-                outObj && typeof outObj.code === "string"
-                  ? outObj.code
-                  : "ACTION_RESULT_FAILED",
+            error: outputError ?? {
+              code: "ACTION_RESULT_FAILED",
               message:
-                outObj && typeof outObj.message === "string"
-                  ? outObj.message
-                  : typeof out === "string"
-                    ? out
-                    : (() => {
-                        try {
-                          return JSON.stringify(out);
-                        } catch {
-                          return "Tool execution failed";
-                        }
-                      })(),
+                typeof out === "string"
+                  ? out
+                  : (() => {
+                      try {
+                        return JSON.stringify(out);
+                      } catch {
+                        return "Tool execution failed";
+                      }
+                    })(),
             },
           }
         : {}),
@@ -385,34 +393,48 @@ export class ToolBroker {
     grant.onProgress?.({ toolName, callId, phase: "started" });
 
     let output: unknown;
-    let isError = false;
+    let threw = false;
     try {
       output = await this.dispatchTool(grant, toolName, rawArgs, callId);
     } catch (error) {
-      isError = true;
+      threw = true;
       output = { error: error instanceof Error ? error.message : String(error) };
     }
+
+    const rawOutObj = parseOutputObject(output);
+    const rawOutputError = readOutputError(rawOutObj);
+    const isError = threw || rawOutObj?.isError === true || rawOutputError !== null;
 
     const boundedOutput = capToolOutputWithSpill(output, {
       spillDir: this.spillDir,
       toolName,
     });
 
+    const resultItem = {
+      callId,
+      name: toolName,
+      toolName,
+      status: isError ? "failed" : "completed",
+      ...(isError ? { isError: true } : {}),
+      output: boundedOutput,
+    };
+    const event = createActionResultEvent({
+      result: resultItem,
+      sequence: 0,
+      stepIndex: 0,
+      turnId: grant.turnId,
+    });
+    const spillError =
+      rawOutputError !== null && boundedOutput !== output
+        ? { code: rawOutputError.code, message: rawOutputError.message.slice(0, 1024) }
+        : undefined;
     grant.emit({
-      type: "action.result",
-      timestamp: new Date().toISOString(),
+      ...event,
       data: {
-        turnId: grant.turnId,
+        ...event.data,
         callId,
         toolName,
-        status: isError ? "failed" : "completed",
-        result: {
-          callId,
-          name: toolName,
-          toolName,
-          status: isError ? "failed" : "completed",
-          output: boundedOutput,
-        },
+        ...(spillError ? { error: spillError } : {}),
         output: boundedOutput,
       },
     });

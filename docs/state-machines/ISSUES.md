@@ -512,6 +512,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `tools/call` как есть. eve — `protocol/message.ts:1268-1291`, `harness/action-result-helpers.ts:48-72`.
 - **Повтор.** `sed -n 388,426p packages/iva-core/src/tool-broker.ts; git grep -n createActionResultEvent 9c3671b5 -- packages/iva-core/src` (только объявление).
 - **Источник.** сверка T2377 (источник: Neon, SM-14); ENGINE вход 3 «Сбой инструмента в `action.result`».
+- **Статус.** вернули в T2435: `ToolBroker.executeTool` вызывает `createActionResultEvent`, распознаёт `{ isError: true }` и `{ code, message }` без `throw` (включая spill), выставляет `status: "failed"` и `isError: true` в `action.result`, `onProgress` и возврате (`scripts/iva-core-tool-error-status.test.ts`).
 
 ### I-74. Сброс крупных ответов инструментов (`capToolOutputWithSpill`) без уборки и со сменой схемы — 3
 
