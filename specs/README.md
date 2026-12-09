@@ -923,3 +923,36 @@ Conformance tests replaying the counterexample traces live in `agent/lib/antigra
 ```sh
 specs/acp-compaction-rotation-check.sh
 ```
+
+## ChannelDelivery, HookOrder, BrokerGrant
+
+Delivery of turn events from iva-core to Iva's Telegram channel handlers and hooks, and the Tool
+Broker grant of a turn (R280-B, skill `specs/skills/iva-verify-delivery-auth-hooks/SKILL.md`,
+findings `docs/state-machines/findings/delivery-auth-hooks.md`).
+
+`ChannelDelivery.tla` models two turns of one chat: iva-core emits `turn.started`, the final
+`message.completed`, the end of the turn and `session.waiting`, and calls each channel handler
+without waiting (`Mode = "core"`, `server.ts:497-503`) or, as eve did, one at a time with await
+(`Mode = "eve"`). The handlers are those of `agent/channels/telegram.ts`, split at their awaits:
+the chat record claim (`publishTelegramTurnStarted`), the draft streams, `finishTelegramStatus`
+with and without `turnId`, the Outbox reply and the helper outcome bookkeeping. `HookOrder.tla`
+models `dispatchHooks` with its per-call await and FIFO microtasks over the hooks of
+`agent/hooks/`. `BrokerGrant.tla` models issue, ACP verification with the 30-minute expiry,
+revoke on cancel and at the end of the turn, the abort check of `executeTool`, and the todo list
+of the grant.
+
+`ChannelDelivery.cfg`, `ChannelDelivery-eve.cfg`, `HookOrder-eve.cfg`, `BrokerGrant.cfg` and
+`BrokerGrant-short.cfg` pass. Findings on the current code fail by design:
+`ChannelDelivery-helper-mark.cfg` (`HelperMarkedAfterReply`), `-live-claim.cfg`
+(`LiveTurnClaimed`), `-live-draft.cfg` (`DraftOfLiveTurn`), `-left-running.cfg`
+(`NothingLeftRunning`), `-reply-before-idle.cfg` (`ReplyBeforeIdle`), `HookOrder.cfg`
+(`PerHookOrder`), `BrokerGrant-live-ttl.cfg` (`LiveCallServed`), `BrokerGrant-todo.cfg`
+(`TodoKept`). Mutants that must fail: the end handler's CAS without `turnId`
+(`EndClearsOwnTurnOnly`), a helper outcome marked without a reply (`MarkOnlyAfterReply`), no
+`revokeGrant` in `finally` (`TokenDiesWithTurn`), `executeTool` without the abort check
+(`NoToolAfterEnd`). Scripts that replay the findings on the real code live in
+`docs/state-machines/delivery-auth-hooks/replay-*.ts`.
+
+```sh
+sh specs/delivery-auth-hooks-check.sh
+```
