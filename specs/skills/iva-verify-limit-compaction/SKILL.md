@@ -61,17 +61,19 @@ iva-core без лимита), `specs/CompactionTranscript.tla` (что види
 - `AcpCompactionRotation.cfg` (код как есть) и `AcpCompactionRotation-eve.cfg` (обещания eve
   включены ключами `EvePrefixCheck`, `CompactNowWaitsBg`, `EveLastStepNoTools`) — без ошибок.
 - `AcpCompactionRotation-finding-*.cfg` — **красные на текущем коде**: это находки, не сбой
-  проверки. Список и вред — `docs/state-machines/findings/limit-compaction.md`.
+  проверки. Список и вред — `docs/state-machines/findings/limit-compaction.md`. Исключение —
+  `-finding-stale-checkpoint.cfg`: находку 2 вернули в T2384, конфиг зелёный.
 - Мутанты (`-no-atomic-store`, `-no-bg-guard`, `-early-erase-summary`,
   `-intervening-wipes-summary`, `-persist-bg-flag`, `-no-epoch-sync`, `-no-threshold-rotation`,
-  `-stale-lock`, `TurnLimitCompaction-*-hide-usage`, `-lose-grant`, `-iva-core-session-cap`) —
+  `-stale-lock`, `-prestep-keeps-pending`, `TurnLimitCompaction-*-hide-usage`, `-lose-grant`,
+  `-iva-core-session-cap`) —
   каждый ломает одну защиту кода и обязан дать названное правило красным.
 - `CompactionTranscript.cfg` (правка T2383) — без ошибок; мутанты `-cut-at-budget` (откат D2) и
   `-prior-in-transcript` (откат D4) — красные по `EveryOlderMessageSummarized` и
   `PriorCheckpointWhole`.
-- Повтор: два `FINDING` (`CoreKeepsNewestCheckpoint`, `LimitTurnEndsWithText`) и три `HOLDS`
-  (`PriorCheckpointWhole`, `EveryOlderMessageSummarized` — вернули в T2383, контроль
-  `ShortConversationControl`); `FINDING` вместо `HOLDS` — находка вернулась, `FAIL`.
+- Повтор: один `FINDING` (`LimitTurnEndsWithText`) и четыре `HOLDS` (`CoreKeepsNewestCheckpoint` —
+  вернули в T2384; `PriorCheckpointWhole`, `EveryOlderMessageSummarized` — вернули в T2383;
+  контроль `ShortConversationControl`); `FINDING` вместо `HOLDS` — находка вернулась, `FAIL`.
 
 Любое нарушение и любой зелёный конфиг читайте скиллом `/statechart` на модели и её `.cfg`:
 он рассказывает кратчайший путь к нарушению словами, а при зелёном рисует, как система ходит
