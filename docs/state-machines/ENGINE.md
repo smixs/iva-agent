@@ -752,6 +752,7 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 | Подсистема с состоянием | Код | Модель в specs/ | Что сверить или смоделировать |
 |---|---|---|---|
 | Машина событий хода и граница | `server.ts:454-662`, `tool-loop.ts:207-541` | `SessionTurn.tla` (T2337, сторона iva-core), `TurnLifecycle.tla` (сторона клиента), `ReminderSilence.tla` | Смоделировано: находки F1–F12 — `docs/state-machines/findings/session-turn.md` |
+| Восстановимый провал хода (источник: R286 D7) | `server.ts:656-683` (`catch` хода), классификатор `tool-loop.ts:142-181`; читатель `scripts/lib/reminder-turn.ts:276-283` | `SessionTurn.tla`: `SessionTurn.cfg`, мутант `SessionTurn-mut-recoverable-fails` | вернули в T2387, инвариант `RecoverableFailureWaits`: временный сбой модели — `turn.failed` → `session.waiting`, `session.failed` только на терминальном провале |
 | Сессия, активный ход, отмена, сброс | `sessions.ts` | `SessionTurn.tla` (T2337); Ива-сторона сброса — `ResetEpoch.tla` | Смоделировано: `status`, `activeTurns`, `reset` посреди хода, холодная загрузка |
 | Очередь сессии и политика хода | `server.ts:664-694` | `QueueDrain.tla` (Bridge) | Новая модель: цепочка, `steer`/`queue`, отсутствие склейки |
 | Доставка событий каналу и хукам | `server.ts:359-412`, `:497-503` | нет; `TelegramProgress.tla`, `ProgressMessage.tla`, `ChatRecord.tla`, `DraftStop.tla` моделируют сторону Ивы | Новая модель: параллельные обработчики против записи чата и сообщения о ходе |

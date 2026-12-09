@@ -26,7 +26,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   `agent/lib/helper-snapshot.ts:44`, а `failureInfo.code` смотрят `agent/lib/helper-tick.ts:48-49`,
   `scripts/proactive/tick.ts:917-922`, `scripts/reminders/fire.ts:446`.
 - **Повтор.** `ONLY=SessionTurn-find-F1-step-failed sh specs/session-turn-check.sh`;
-  `node --test docs/state-machines/findings/session-turn.repro.test.mjs` (тест «F1 F2 F3»).
+  `node --test docs/state-machines/findings/session-turn.repro.test.mjs` (тест «F1 F3»).
 - **Источник.** session-turn F1; ENGINE вход 1 «`step.failed` и восстановимый провал» (вместе с D7).
 
 ### I-02. Сессия живёт после `session.failed` — 5
@@ -37,7 +37,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   токен продолжения на месте (`sessions.ts:131-141`); ход 2, вставший в `sessionQueues`
   (`server.ts:687-702`), стартует после провала хода 1 и шлёт `turn.started` той же сессии.
   eve: `session.failed` терминален (`harness/emission.ts:162-170`).
-- **Повтор.** `ONLY=SessionTurn-find-F3-failed-final sh specs/session-turn-check.sh`; тест «F1 F2 F3».
+- **Повтор.** `ONLY=SessionTurn-find-F3-failed-final sh specs/session-turn-check.sh`; тест «F1 F3».
 - **Источник.** session-turn F3; ENGINE вход 1 «`step.failed` и восстановимый провал».
 
 ### I-03. Предел не назван: нет `reason: "step-limit"` — 5
@@ -109,6 +109,19 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   хода (`execution/turn-control-receiver.ts:129-136`).
 - **Повтор.** `ONLY=SessionTurn-find-F12-ghost-file sh specs/session-turn-check.sh`; тест «F12».
 - **Источник.** session-turn F12; ENGINE вход 5 «Сброс посреди хода».
+
+### I-67. Отказ провайдера 401, 403, 404 паркует сессию, eve её хоронил — 2
+
+- **Для Сергея.** После T2387 неверный или протухший ключ модели кончает ход ошибкой, но
+  сессия ждёт следующего сообщения, а не умирает; после `iva login` беседа продолжается.
+- **Код.** `catch` хода хоронит сессию только на `terminal` (`packages/iva-core/src/server.ts:670`);
+  классификатор iva-core даёт 401/402/403/404 `recoverable` (`tool-loop.ts:170`), так же
+  намеренно помечены протухшие ключи провайдеров Ивы (`agent/provider.test.ts:171`). eve
+  делал любой не повторяемый 4xx, кроме 402, терминальным
+  (`harness/model-call-error.ts:366-375`).
+- **Повтор.** `sed -n 165,172p packages/iva-core/src/tool-loop.ts`;
+  `git show 951deb0c:eve/packages/eve/src/harness/model-call-error.ts | sed -n 366,375p`.
+- **Источник.** T2387 (D7): разница классификаторов, не чинилось.
 
 I-09 и I-10 (оценка 1) — в таблице в конце файла.
 

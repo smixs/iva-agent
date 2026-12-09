@@ -43,7 +43,7 @@ import {
 import { createMcpConnectionClient } from "./mcp-client.ts";
 import { SessionManager, type StoredSessionRecord } from "./sessions.ts";
 import { ToolBroker } from "./tool-broker.ts";
-import { runToolLoop, type ToolLoopStepModel } from "./tool-loop.ts";
+import { classifyModelCallError, runToolLoop, type ToolLoopStepModel } from "./tool-loop.ts";
 import type {
   AgentConfig,
   AuthFn,
@@ -665,16 +665,21 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             error: errMsg,
           },
         });
-        emit({
-          type: "session.failed",
-          timestamp: new Date().toISOString(),
-          data: {
-            sessionId: record.id,
-            turnId,
-            message: errMsg,
-            error: errMsg,
-          },
-        });
+        // Обещание eve (harness/emission.ts:162-198): сессию хоронит только терминальный
+        // провал; временный сбой модели (429, перегрузка после повторов) паркует её.
+        if (classifyModelCallError(error) === "terminal") {
+          emit({
+            type: "session.failed",
+            timestamp: new Date().toISOString(),
+            data: { sessionId: record.id, turnId, message: errMsg, error: errMsg },
+          });
+        } else {
+          emit({
+            type: "session.waiting",
+            timestamp: new Date().toISOString(),
+            data: { sessionId: record.id, turnId },
+          });
+        }
       }
     } finally {
       broker.revokeGrant(grant.token);

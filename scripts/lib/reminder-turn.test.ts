@@ -150,6 +150,22 @@ for (const data of [undefined, null, { message: 42 }] as const) {
   });
 }
 
+// D7 (T2387): восстановимый провал кончается session.waiting, а не session.failed; причина
+// сбоя — из turn.failed, не промежуточный текст и не «ход не дал ответа».
+void test("TurnLifecycle FailurePreserved: recoverable turn.failed then session.waiting is failed with its cause", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.completed", data: { message: "intermediate" } };
+    yield { type: "turn.failed", data: { message: "provider overloaded" } };
+    yield { type: "session.waiting" };
+  });
+  const turn = await runReminderTurn("fixture", OPTIONS, {
+    createClient: spy.createClient,
+  });
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.message, "provider overloaded");
+  assert.equal(turn.cancelled, false);
+});
+
 for (const mode of [
   "accepted",
   "rejected",

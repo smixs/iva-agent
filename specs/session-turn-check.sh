@@ -42,9 +42,9 @@ check SessionTurn-mut-no-replay-close NoHangAfterBoundary
 check SessionTurn-mut-no-cold-idle RunningHasActiveTurn
 check SessionTurn-mut-no-turn-id-check StaleCancelSparesCurrent
 check SessionTurn-mut-no-abort-check AbortedEndsCancelled
+check SessionTurn-mut-recoverable-fails RecoverableFailureWaits
 # Находки: обещание eve нарушено на текущем коде (docs/state-machines/findings/session-turn.md).
 check SessionTurn-find-F1-step-failed StepFailedFirst
-check SessionTurn-find-F2-recoverable RecoverableFailureWaits
 check SessionTurn-find-F3-failed-final FailedSessionIsFinal
 check SessionTurn-find-F4-dangling-tools NoDanglingToolCalls
 check SessionTurn-find-F5-limit-named LimitNamed

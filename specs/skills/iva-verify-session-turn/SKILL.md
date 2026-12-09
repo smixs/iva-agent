@@ -24,8 +24,9 @@ description: "Проверка TLA+ жизни сессии и хода iva-core
 | `RunningHasActiveTurn`     | `status = running` только при живом ходе в `activeTurns`                       | после рестарта сессия навсегда «running»                                                     |
 | `StaleCancelSparesCurrent` | отмена с `turnId` прошлого хода не снимает текущий                             | «Стоп» старого хода убивает новый                                                            |
 | `AbortedEndsCancelled`     | снятый до конца ход кончается `turn.cancelled`                                 | остановленный владельцем ход отдаёт текст                                                    |
+| `RecoverableFailureWaits`  | восстановимый провал кончается `session.waiting` (была F2, вернули в T2387)    | временный сбой модели стирает итоги помощников сессии и статус очереди чата                  |
 
-Нарушено на текущем коде — находки F1–F12 с контрпримерами, оценками и шагом
+Нарушено на текущем коде — находки F1, F3–F12 с контрпримерами, оценками и шагом
 воспроизведения: `docs/state-machines/findings/session-turn.md`. Там же таблица охвата: каждое
 обещание eve этой подсистемы из `docs/state-machines/ENGINE.md` проверено моделью, сослано на
 другую модель или задачу или оставлено вне охвата с причиной.
@@ -36,8 +37,8 @@ description: "Проверка TLA+ жизни сессии и хода iva-core
 sh specs/session-turn-check.sh
 ```
 
-Ждём 23 строки `OK` и код выхода 0: `SessionTurn` и `SessionTurn-eve` — без ошибок, семь
-`SessionTurn-mut-*` — нарушен свой инвариант, четырнадцать `SessionTurn-find-*` — нарушен
+Ждём 23 строки `OK` и код выхода 0: `SessionTurn` и `SessionTurn-eve` — без ошибок, восемь
+`SessionTurn-mut-*` — нарушен свой инвариант, тринадцать `SessionTurn-find-*` — нарушен
 инвариант находки. На zenbook прогон идёт около 70 с; на машинах фабрики `tlc` из `PATH` —
 обёртка очереди тяжёлых проверок, к времени добавится ожидание слота. Тяжёлые прогоны — на
 mini или zenbook, не на ovh1.
@@ -54,8 +55,8 @@ mini или zenbook, не на ovh1.
 node --test docs/state-machines/findings/session-turn.repro.test.mjs
 ```
 
-Каждый тест проходит, пока находка в коде. Инварианты H2 и H3 на живом сервере держат тесты
-`scripts/iva-core-stream-boundary.test.ts` (P1–P4).
+Каждый тест проходит, пока находка в коде. Инварианты H2, H3 и H8 на живом сервере держат тесты
+`scripts/iva-core-stream-boundary.test.ts` (P1–P5).
 
 Результат TLC читай скиллом `/statechart`: модель — `specs/SessionTurn.tla`, вид с
 подписями словами кода — `specs/session-turn-view.mjs`, конфиг со всеми инвариантами —

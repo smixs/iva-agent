@@ -18,7 +18,7 @@
 | #   | Обещание eve                                          | Инвариант                                                                 | Оценка | Конфиг                                                              |
 | --- | ----------------------------------------------------- | ------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------- |
 | F1  | провал хода начинается с `step.failed`                | `StepFailedFirst`                                                         | 5      | `SessionTurn-find-F1-step-failed.cfg`                               |
-| F2  | восстановимый провал кончается `session.waiting`      | `RecoverableFailureWaits`                                                 | 6      | `SessionTurn-find-F2-recoverable.cfg`                               |
+| F2  | восстановимый провал кончается `session.waiting`      | `RecoverableFailureWaits`                                                 | 6      | исправлена в T2387: H8, `SessionTurn-mut-recoverable-fails.cfg`     |
 | F3  | после `session.failed` в сессии ходов нет             | `FailedSessionIsFinal`                                                    | 5      | `SessionTurn-find-F3-failed-final.cfg`                              |
 | F4  | ход на пределе кончается итогом без инструментов      | `NoDanglingToolCalls`                                                     | 7      | `SessionTurn-find-F4-dangling-tools.cfg`                            |
 | F5  | предел назван: `turn.completed.reason = "step-limit"` | `LimitNamed`                                                              | 5      | `SessionTurn-find-F5-limit-named.cfg`                               |
@@ -55,9 +55,18 @@ F1–F10 и F12 уже названы в `docs/state-machines/ENGINE.md` (вхо
 **Оценка 5.** Каждый провал модели; вред — неточное объяснение, не потеря.
 
 **Воспроизвести.** `ONLY=SessionTurn-find-F1-step-failed sh specs/session-turn-check.sh`;
-тест «F1 F2 F3».
+тест «F1 F3».
 
-## F2. Восстановимый провал объявлен смертью сессии
+## F2. Восстановимый провал объявлен смертью сессии — исправлена в T2387
+
+**Исправлено (T2387, R286 D7).** `catch` хода (`server.ts:656-683`) после `turn.failed`
+спрашивает классификатор `classifyModelCallError` (`tool-loop.ts:142-181`): `terminal` —
+`session.failed`, иначе `session.waiting`. В модели это поведение кода, инвариант
+`RecoverableFailureWaits` держит `SessionTurn.cfg` (H8); мутант
+`SessionTurn-mut-recoverable-fails.cfg` возвращает прежний код и его нарушает. На живом
+iva-core держат тесты `scripts/iva-core-stream-boundary.test.ts` P2 и P5; причину сбоя
+читатель напоминаний берёт из `turn.failed` (`scripts/lib/reminder-turn.ts:276-283`, `:635-642`).
+Ниже — находка, как она была на `c3835f97`.
 
 **Обещание eve.** Восстановимый провал — `turn.failed` → `session.waiting`
 (`harness/emission.ts:180-198`); терминальный — `session.failed` (`:162-178`).
@@ -76,8 +85,8 @@ F1–F10 и F12 уже названы в `docs/state-machines/ENGINE.md` (вхо
 **Оценка 6.** Временные сбои провайдеров бывают каждый день; потеря исходов помощников —
 потеря работы.
 
-**Воспроизвести.** `ONLY=SessionTurn-find-F2-recoverable sh specs/session-turn-check.sh`;
-тест «F1 F2 F3».
+**Воспроизвести (до T2387).** `ONLY=SessionTurn-mut-recoverable-fails sh specs/session-turn-check.sh`
+(прежний код как мутант).
 
 ## F3. Сессия живёт после `session.failed`
 
@@ -99,7 +108,7 @@ eve бы закрыл (неверный ключ), продолжает прин
 **Оценка 5.** Связана с F2; отдельно её закроет только явное решение, мертва ли сессия.
 
 **Воспроизвести.** `ONLY=SessionTurn-find-F3-failed-final sh specs/session-turn-check.sh`;
-тест «F1 F2 F3» (второй `send()` после `session.failed` даёт `turn.started`).
+тест «F1 F3» (терминальный провал; второй `send()` после `session.failed` даёт `turn.started`).
 
 ## F4. Ход на пределе шагов кончается без итога
 
@@ -338,7 +347,7 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 | Машина событий: преамбула → шаги → эпилог → `session.*`                                    | H2, F6, F7                                                                                                                |
 | Граница хода — только `session.*` (`isCurrentTurnBoundaryEvent`)                           | H3; мутант `closeOnTurnEvent`                                                                                             |
 | Отмена → `session.waiting`                                                                 | H2 (мутант `cancelNoBoundary`), H7                                                                                        |
-| `step.failed` и восстановимый провал                                                       | F1, F2, F3                                                                                                                |
+| `step.failed` и восстановимый провал                                                       | F1, F3; восстановимый провал — H8 (F2 исправлена в T2387)                                                                 |
 | Последний шаг без инструментов и итог                                                      | F4                                                                                                                        |
 | `turn.completed.reason = "step-limit"`                                                     | F5                                                                                                                        |
 | `session.started`                                                                          | F6                                                                                                                        |
@@ -347,7 +356,7 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 | Поток хода с границей `session.*` (вход 2, класс T2334)                                    | H3, H4                                                                                                                    |
 | Индекс потока между ходами                                                                 | F9                                                                                                                        |
 | Отмена `accepted`/`no_active_turn`; «Стоп» из Telegram                                     | F10; устаревший `turnId` — H6 и `TurnLifecycle.tla` (`OldTurnStopped`, сторона Ивы)                                       |
-| `session.waiting`/`session.failed` после `turn.*` (класс T2334)                            | H2; вид границы — F2, F3                                                                                                  |
+| `session.waiting`/`session.failed` после `turn.*` (класс T2334)                            | H2; вид границы — H8, F3                                                                                                  |
 | Сброс посреди хода                                                                         | F12; ход после сброса кончается отменой — H7                                                                              |
 | `SessionManager.status`, холодная загрузка, `waiting` не ставится                          | H5 (мутант `noColdIdle`); `waiting` в модели не ставится, как в коде                                                      |
 | Один активный ход; `status = running ⇒ activeTurns`                                        | H1, H5                                                                                                                    |
