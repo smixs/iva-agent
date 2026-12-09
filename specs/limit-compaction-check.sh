@@ -1,7 +1,7 @@
 #!/bin/sh
 # Лимит сессии, свёртка и ротация в iva-core (скилл specs/skills/iva-verify-limit-compaction).
-# Одна команда: AcpCompactionRotation.tla, TurnLimitCompaction.tla и CompactionTranscript.tla под TLC с ожиданием
-# по каждому конфигу и повтор находок на настоящем коде iva-core (limit-compaction-replay.mjs).
+# Одна команда: AcpCompactionRotation.tla, TurnLimitCompaction.tla, CompactionTranscript.tla и
+# CompactionFailure.tla под TLC с ожиданием по каждому конфигу и повтор находок на настоящем коде iva-core.
 # OK — итог совпал с ожиданием (зелёное или ожидаемое красное). FAIL — не совпал.
 # FIXED — находка больше не воспроизводится: перенесите инвариант в рабочий конфиг и обновите скилл.
 set -u
@@ -74,6 +74,12 @@ check CompactionTranscript none
 check CompactionTranscript-cut-at-budget EveryOlderMessageSummarized
 check CompactionTranscript-prior-in-transcript PriorCheckpointWhole
 
+# Сбой или «Стоп» пересказчика (вернули в T2386, D6): правка держит, мутанты — откат правки.
+check CompactionFailure none
+check CompactionFailure-allow-fallback SummarizerFailureKeepsHistory
+check CompactionFailure-apply-on-cancel CancelDuringCompactionKeepsHistory
+check CompactionFailure-retry-without-growth NoRetryWithoutGrowth
+
 # Повтор на настоящем коде iva-core.
 if ! command -v node >/dev/null 2>&1; then
   echo "FAIL replay: node not found (нужен Node 23.6+)"; failed=1
@@ -93,6 +99,19 @@ else
     done
   else
     echo "FAIL replay: node exited with error"; cat "$out"; failed=1
+  fi
+  fb_out="$META/fallback.out"
+  if node ../docs/state-machines/findings/repro/compaction-fallback.mjs >"$fb_out" 2>&1; then
+    for want in "HOLDS SummarizerFailureKeepsHistory" "HOLDS CancelDuringCompactionKeepsHistory"; do
+      id=${want#* }
+      line=$(grep -E "^(FINDING|HOLDS) $id:" "$fb_out" | head -1)
+      case "$line" in
+        "$want:"*) echo "OK replay $line" ;;
+        *) echo "FAIL replay $id: ${line:-no result}"; failed=1 ;;
+      esac
+    done
+  else
+    echo "FAIL compaction-fallback.mjs: node exited with error"; cat "$fb_out"; failed=1
   fi
 fi
 

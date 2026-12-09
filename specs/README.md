@@ -938,11 +938,15 @@ what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every i
 | `TurnLimitCompaction-hide-usage`, `-iva-core-hide-usage` / `-lose-grant` / `-iva-core-session-cap` | `HiddenUsageIsRecorded` / `GrantSurvivesCancel` / `NeverParkedOnSessionLimit` |
 | `CompactionTranscript` | no error (T2383: the summarizer sees every older message, oldest compressed first, and the prior checkpoint whole) |
 | `CompactionTranscript-cut-at-budget` / `-prior-in-transcript` | `EveryOlderMessageSummarized` / `PriorCheckpointWhole` (code before T2383) |
+| `CompactionFailure` | no error, no deadlock (T2386: summarizer failure or Stop keeps history intact; auto-compaction waits for history growth) |
+| `CompactionFailure-allow-fallback` / `-apply-on-cancel` / `-retry-without-growth` | `SummarizerFailureKeepsHistory` / `CancelDuringCompactionKeepsHistory` / `NoRetryWithoutGrowth` (T2386 fix rolled back) |
 
 `limit-compaction-replay.mjs` replays the findings on the real `runToolLoop` and `compactMessages`, with only the
 `ai` package stubbed (`limit-compaction-ai-stub.mjs`), and checks the two summary properties of `CompactionTranscript.tla`
-(`PriorCheckpointWhole`, `EveryOlderMessageSummarized`; both hold since T2383). Conformance tests for the ACP side live in
-`agent/lib/antigravity-acp.test.ts` (`AcpCompactionRotation …`).
+(`PriorCheckpointWhole`, `EveryOlderMessageSummarized`; both hold since T2383); `docs/state-machines/findings/repro/compaction-fallback.mjs`
+checks the two D6 properties of `CompactionFailure.tla` (`SummarizerFailureKeepsHistory`, `CancelDuringCompactionKeepsHistory`;
+both hold since T2386). Conformance tests for the ACP side live in
+`agent/lib/antigravity-acp.test.ts` (`AcpCompactionRotation …`), and for D6 in `scripts/core-compaction-failure.test.ts`.
 
 ```sh
 specs/limit-compaction-check.sh

@@ -29,8 +29,10 @@ Java 11+ и Node 23.6+ (снимает типы `.ts` сам, `node_modules` н�
 Модели: `specs/AcpCompactionRotation.tla` (свёртка, предел шагов, `/compact`, ротация ACP,
 падение и холодная загрузка) и `specs/TurnLimitCompaction.tla` (лимит сессии eve и режим
 iva-core без лимита), `specs/CompactionTranscript.tla` (что видит пересказчик: стенограмма старой
-части и прошлый пересказ; вернули в T2383). Повтор на коде: `specs/limit-compaction-replay.mjs` гоняет настоящие
-`runToolLoop` и `compactMessages`, подменяя только пакет `ai` заглушкой
+части и прошлый пересказ; вернули в T2383), `specs/CompactionFailure.tla` (сбой или «Стоп»
+пересказчика оставляет историю и ждёт роста; вернули в T2386). Повтор на коде:
+`specs/limit-compaction-replay.mjs` и `docs/state-machines/findings/repro/compaction-fallback.mjs`
+гоняют настоящие `runToolLoop` и `compactMessages`, подменяя только пакет `ai` заглушкой
 `specs/limit-compaction-ai-stub.mjs`.
 
 | Правило | Простыми словами | Вред, если нарушено |
@@ -49,6 +51,7 @@ iva-core без лимита), `specs/CompactionTranscript.tla` (что види
 | `PriorCheckpointWhole` (модель + повтор, T2383) | прошлый пересказ доходит до пересказчика целым, блоком `<previous-checkpoint>` | факты старше двух свёрток тают |
 | `EveryOlderMessageSummarized` (модель + повтор, T2383) | каждое убираемое сообщение попадает в стенограмму пересказчика | середина беседы пропадает при свёртке |
 | `OldestFirst`, `FitsWhenDegradable` (модель, T2383) | сверх бюджета сжимаются самые старые сообщения; бюджет держится, если стенограмма влезает сжатой | пересказчик теряет свежие факты или получает раздутую стенограмму |
+| `SummarizerFailureKeepsHistory`, `CancelDuringCompactionKeepsHistory`, `NoRetryWithoutGrowth` (модель + повтор, T2386) | сбой или «Стоп» пересказчика не подменяет историю выжимкой и не применяет свёртку; повтор ждёт роста истории | старая часть беседы молча заменена выжимкой по 260 знаков на сообщение |
 
 Пределы: одна сессия, `MaxTurns = 2` (3 в конфиге находки 2), `MaxSteps = 2`, `MaxRestarts = 1`,
 `MaxEpochs = 2`. Зелёное значит «держится в этих пределах», не больше.
@@ -71,9 +74,14 @@ iva-core без лимита), `specs/CompactionTranscript.tla` (что види
 - `CompactionTranscript.cfg` (правка T2383) — без ошибок; мутанты `-cut-at-budget` (откат D2) и
   `-prior-in-transcript` (откат D4) — красные по `EveryOlderMessageSummarized` и
   `PriorCheckpointWhole`.
-- Повтор: один `FINDING` (`LimitTurnEndsWithText`) и четыре `HOLDS` (`CoreKeepsNewestCheckpoint` —
+- `CompactionFailure.cfg` (правка T2386) — без ошибок и тупиков; мутанты `-allow-fallback`,
+  `-apply-on-cancel`, `-retry-without-growth` — красные по `SummarizerFailureKeepsHistory`,
+  `CancelDuringCompactionKeepsHistory`, `NoRetryWithoutGrowth`.
+- Повтор: один `FINDING` (`LimitTurnEndsWithText`) и шесть `HOLDS` (`CoreKeepsNewestCheckpoint` —
   вернули в T2384; `PriorCheckpointWhole`, `EveryOlderMessageSummarized` — вернули в T2383;
-  контроль `ShortConversationControl`); `FINDING` вместо `HOLDS` — находка вернулась, `FAIL`.
+  контроль `ShortConversationControl`; `SummarizerFailureKeepsHistory`,
+  `CancelDuringCompactionKeepsHistory` в `compaction-fallback.mjs` — вернули в T2386); `FINDING`
+  вместо `HOLDS` — находка вернулась, `FAIL`.
 
 Любое нарушение и любой зелёный конфиг читайте скиллом `/statechart` на модели и её `.cfg`:
 он рассказывает кратчайший путь к нарушению словами, а при зелёном рисует, как система ходит

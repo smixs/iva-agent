@@ -3,8 +3,10 @@ import { jsonSchema, streamText, type LanguageModel, type ModelMessage, type Too
 import {
   compactMessages,
   estimateTokens,
+  getInputTokenCount,
   shouldCompact,
   type CompactionConfig,
+  type CompactionResult,
 } from "./compaction.ts";
 import type { ToolBroker, TurnBrokerGrant } from "./tool-broker.ts";
 import type { MessageStreamEvent } from "./types.ts";
@@ -57,6 +59,7 @@ function applyPendingBackgroundCheckpoint(
   compaction.pendingSummary = undefined;
   compaction.pendingCompactedCount = undefined;
   compaction.manualRequested = false;
+  compaction.failedAttemptInputTokens = undefined;
   compaction.lastKnownInputTokens = estimateTokens(nextMessages);
   compaction.lastKnownPromptMessageCount = nextMessages.length;
   onSaveState?.();
@@ -88,6 +91,7 @@ export interface SessionCompactionState {
   lastKnownInputTokens?: number;
   lastKnownPromptMessageCount?: number;
   lastKnownSystemTokens?: number;
+  failedAttemptInputTokens?: number;
   manualRequested?: boolean;
   backgroundInFlight?: boolean;
   pendingSummary?: string;
@@ -223,6 +227,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   let finalText = "";
   let finishReason = "stop";
   let steps = 0;
+  let preStepCompactionFailed = false;
 
   // Apply any precomputed background compaction checkpoint before step 0
   messages = applyPendingBackgroundCheckpoint(messages, compaction, onSaveState);
@@ -233,6 +238,9 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     }
 
     const stepModel = await resolveStepModel(stepIndex);
+    if (grant.abortController.signal.aborted) {
+      return { messages, finalText, steps, finishReason: "cancelled", cancelled: true };
+    }
 
     // Universal pre-step auto-compaction guard (Goal 3):
     // NEVER send an unbounded prompt on ANY provider, and NEVER halt at 40M cumulative tokens.
@@ -245,6 +253,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       threshold: effectiveThreshold,
       lastKnownInputTokens: compaction.lastKnownInputTokens,
       lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
+      failedAttemptInputTokens: compaction.failedAttemptInputTokens,
       manualRequested: compaction.manualRequested,
     };
 
@@ -277,6 +286,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         ...compactCfg,
         lastKnownInputTokens: compaction.lastKnownInputTokens,
         lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
+        failedAttemptInputTokens: compaction.failedAttemptInputTokens,
         manualRequested: compaction.manualRequested,
       })
     ) {
@@ -285,16 +295,34 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         timestamp: new Date().toISOString(),
         data: { sessionId, turnId, mode: "pre-step" },
       });
-      const compacted = await compactMessages({
-        messages,
-        model: stepModel.compactionModel ?? stepModel.model,
-        abortSignal: grant.abortController.signal,
-        tailBudgetTokens: scaledTailBudget,
-      });
-      if (compacted.compactedMessageCount > 0) {
+      const beforeCompactionTokens = getInputTokenCount(messages, compactCfg);
+      let compacted: CompactionResult | null = null;
+      try {
+        compacted = await compactMessages({
+          messages,
+          model: stepModel.compactionModel ?? stepModel.model,
+          abortSignal: grant.abortController.signal,
+          tailBudgetTokens: scaledTailBudget,
+          allowFallback: false,
+        });
+      } catch (err) {
+        if (grant.abortController.signal.aborted) {
+          return { messages, finalText, steps, finishReason: "cancelled", cancelled: true };
+        }
+        console.error(
+          `[iva-core] pre-step compaction failed for ${sessionId}; keeping history:`,
+          err,
+        );
+      }
+      if (grant.abortController.signal.aborted) {
+        return { messages, finalText, steps, finishReason: "cancelled", cancelled: true };
+      }
+      if (compacted && compacted.compactedMessageCount > 0) {
         messages = compacted.messages;
         compaction.compactionEpoch += 1;
         compaction.manualRequested = false;
+        compaction.failedAttemptInputTokens = undefined;
+        preStepCompactionFailed = false;
         // A ready background summary covers the pre-compaction history: drop it, as /compact does.
         compaction.pendingSummary = undefined;
         compaction.pendingCompactedCount = undefined;
@@ -316,6 +344,9 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         });
       } else {
         compaction.manualRequested = false;
+        compaction.failedAttemptInputTokens = beforeCompactionTokens;
+        preStepCompactionFailed = true;
+        onSaveState?.();
       }
     }
 
@@ -485,17 +516,21 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     if (stepFinishReason !== "tool-calls") {
       // Schedule non-blocking background compaction when approaching 80% of threshold
       const bgThreshold = Math.floor(effectiveThreshold * 0.85);
+      const bgCfg: CompactionConfig = {
+        threshold: bgThreshold,
+        lastKnownInputTokens: compaction.lastKnownInputTokens,
+        lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
+        failedAttemptInputTokens: compaction.failedAttemptInputTokens,
+      };
       if (
+        !preStepCompactionFailed &&
         !compaction.pendingSummary &&
         !compaction.backgroundInFlight &&
         !activeBackgroundCompactions.has(sessionId) &&
-        shouldCompact(messages, {
-          threshold: bgThreshold,
-          lastKnownInputTokens: compaction.lastKnownInputTokens,
-          lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
-        })
+        shouldCompact(messages, bgCfg)
       ) {
         const snapshotMsgs = [...messages];
+        const bgInputTokens = getInputTokenCount(snapshotMsgs, bgCfg);
         const bgEpoch = compaction.compactionEpoch;
         compaction.backgroundInFlight = true;
         emit({
@@ -507,6 +542,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           messages: snapshotMsgs,
           model: stepModel.compactionModel ?? stepModel.model,
           tailBudgetTokens: scaledTailBudget,
+          allowFallback: false,
         })
           .then((bg) => {
             if (compaction.compactionEpoch !== bgEpoch) return;
@@ -514,6 +550,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               compaction.pendingSummary = bg.summary;
               compaction.pendingCompactedCount = bg.compactedMessageCount;
               compaction.pendingAtMessageCount = snapshotMsgs.length;
+              compaction.failedAttemptInputTokens = undefined;
               onSaveState?.();
               emit({
                 type: "compaction.completed",
@@ -526,9 +563,21 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
                   retainedMessageCount: bg.retainedMessageCount,
                 },
               });
+            } else {
+              compaction.failedAttemptInputTokens = bgInputTokens;
+              onSaveState?.();
             }
           })
-          .catch(() => undefined)
+          .catch((err) => {
+            if (compaction.compactionEpoch === bgEpoch) {
+              compaction.failedAttemptInputTokens = bgInputTokens;
+              onSaveState?.();
+            }
+            console.error(
+              `[iva-core] background compaction failed for ${sessionId}; keeping history:`,
+              err,
+            );
+          })
           .finally(() => {
             compaction.backgroundInFlight = false;
             if (activeBackgroundCompactions.get(sessionId) === bgPromise) {

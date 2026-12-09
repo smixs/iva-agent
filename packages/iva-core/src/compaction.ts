@@ -25,6 +25,7 @@ export interface CompactionConfig {
   readonly summaryMaxOutputTokens?: number;
   readonly lastKnownInputTokens?: number;
   readonly lastKnownPromptMessageCount?: number;
+  readonly failedAttemptInputTokens?: number;
   readonly manualRequested?: boolean;
 }
 
@@ -168,7 +169,14 @@ export function shouldCompact(
 ): boolean {
   if (messages.length === 0) return false;
   if (config.manualRequested === true) return true;
-  return getInputTokenCount(messages, config) >= config.threshold;
+  const inputTokens = getInputTokenCount(messages, config);
+  if (
+    config.failedAttemptInputTokens !== undefined &&
+    inputTokens <= config.failedAttemptInputTokens
+  ) {
+    return false;
+  }
+  return inputTokens >= config.threshold;
 }
 
 function pruneToolResults(
@@ -395,7 +403,7 @@ export async function compactMessages(
     readonly lastKnownInputTokens?: number;
     readonly lastKnownPromptMessageCount?: number;
   };
-  const allowFallback = input.allowFallback ?? true;
+  const allowFallback = input.allowFallback ?? false;
   const appendResumptionGuard = input.appendResumptionGuard ?? true;
 
   // Stage 1: cheap tool-result pruning without LLM call if it brings prompt under threshold
@@ -451,6 +459,12 @@ export async function compactMessages(
   let summary = "";
   let usedFallback = false;
 
+  if (input.abortSignal?.aborted) {
+    throw input.abortSignal.reason instanceof Error
+      ? input.abortSignal.reason
+      : new Error("Compaction aborted");
+  }
+
   if (input.model) {
     try {
       const result = await generateText({
@@ -466,17 +480,25 @@ export async function compactMessages(
           "</conversation>",
         ].join("\n"),
       });
+      if (input.abortSignal?.aborted) {
+        throw input.abortSignal.reason instanceof Error
+          ? input.abortSignal.reason
+          : new Error("Compaction aborted");
+      }
       summary = result.text.trim().length > 0 ? result.text : "";
       if (!summary && !allowFallback) {
         throw new Error("Compaction model returned an empty checkpoint summary");
       }
     } catch (error) {
-      if (!allowFallback) throw error;
+      if (!allowFallback || input.abortSignal?.aborted) throw error;
       summary = "";
     }
   }
 
   if (!summary) {
+    if (!allowFallback) {
+      throw new Error("Compaction model is required when fallback is disabled");
+    }
     summary = deterministicFallbackSummary(older);
     usedFallback = true;
   }

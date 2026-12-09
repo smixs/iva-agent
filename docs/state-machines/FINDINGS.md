@@ -241,6 +241,13 @@ CONTROL summarizer ok: deterministic summary=false, prior fact in summary=true
 **Направление починки.** В автоматической свёртке `allowFallback: false` и оставлять историю
 при отказе пересказчика; отмена хода не должна применять свёртку.
 
+**Вернули в T2386.** По умолчанию в `compactMessages` и в обеих ветках автоматической свёртки
+(`tool-loop.ts` перед шагом и в фоне) включён строгий режим (`allowFallback: false`); сбой
+пересказчика или «Стоп» оставляют историю и не шлют `compaction.completed`, а следующий
+автоматический проход ждёт роста истории (`failedAttemptInputTokens`). Инварианты
+`SummarizerFailureKeepsHistory`, `CancelDuringCompactionKeepsHistory`, `NoRetryWithoutGrowth` в
+`specs/CompactionFailure.tla`, повтор `compaction-fallback.mjs` — оба `HOLDS` (выход 0).
+
 ### D7. Восстановимый провал объявлен смертью сессии — 6
 
 Строки ENGINE: вход 1 «`step.failed` и восстановимый провал» (изменено), класс T2334

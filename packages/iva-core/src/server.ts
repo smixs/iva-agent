@@ -899,6 +899,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       record.compaction.pendingSummary = undefined;
       record.compaction.pendingCompactedCount = undefined;
       record.compaction.pendingAtMessageCount = undefined;
+      record.compaction.failedAttemptInputTokens = undefined;
       record.compaction.lastKnownInputTokens = afterTokens;
       record.compaction.lastKnownPromptMessageCount = record.messages.length;
       sessions.save(record);
