@@ -751,8 +751,8 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 
 | Подсистема с состоянием | Код | Модель в specs/ | Что сверить или смоделировать |
 |---|---|---|---|
-| Машина событий хода и граница | `server.ts:454-662`, `tool-loop.ts:207-541` | `TurnLifecycle.tla` (сторона клиента), `ReminderSilence.tla` | Модели нет у стороны iva-core: порядок `turn.*` → `session.*` на всех исходах |
-| Сессия, активный ход, отмена, сброс | `sessions.ts` | нет; Ива-сторона сброса — `ResetEpoch.tla` | Новая модель: `status`, `activeTurns`, `reset` посреди хода, холодная загрузка |
+| Машина событий хода и граница | `server.ts:454-662`, `tool-loop.ts:207-541` | `SessionTurn.tla` (T2337, сторона iva-core), `TurnLifecycle.tla` (сторона клиента), `ReminderSilence.tla` | Смоделировано: находки F1–F12 — `docs/state-machines/findings/session-turn.md` |
+| Сессия, активный ход, отмена, сброс | `sessions.ts` | `SessionTurn.tla` (T2337); Ива-сторона сброса — `ResetEpoch.tla` | Смоделировано: `status`, `activeTurns`, `reset` посреди хода, холодная загрузка |
 | Очередь сессии и политика хода | `server.ts:664-694` | `QueueDrain.tla` (Bridge) | Новая модель: цепочка, `steer`/`queue`, отсутствие склейки |
 | Доставка событий каналу и хукам | `server.ts:359-412`, `:497-503` | нет; `TelegramProgress.tla`, `ProgressMessage.tla`, `ChatRecord.tla`, `DraftStop.tla` моделируют сторону Ивы | Новая модель: параллельные обработчики против записи чата и сообщения о ходе |
 | Вопрос владельцу (HITL) | нет в iva-core; Ива — `agent/lib/telegram-question.ts`, `agent/channels/telegram.ts:616-655` | `ButtonTap.tla` (кнопки Bridge), `TelegramProgress.tla` (`input.requested`) — расходятся | Решить: вернуть HITL или снять мёртвый код; модель после решения |
