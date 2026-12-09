@@ -12,28 +12,25 @@
 \* (scripts/poller/control.ts:967-1008); это specs/ButtonTap.tla, здесь не повторяется.
 \*
 \* Где iva-core и eve расходятся — константа. TRUE — как в eve, FALSE — как в iva-core:
-\*   AskParks        ask_question виден модели и паркует ход: батч ожидания, input.requested,
-\*                   turn.completed + session.waiting
-\*                   (eve harness/tools.ts:61-70, harness/tool-loop.ts:2840-2892).
-\*                   iva-core: в списке инструментов его нет (tool-broker.ts:301-338, список
-\*                   уходит модели в tool-loop.ts:324), грант без onAskQuestion
-\*                   (server.ts:541-549), вызов падает в «Unknown tool» (tool-broker.ts:498,
-\*                   :526); событий input.* сервер не шлёт (server.ts:497-662).
-\*   RespondDelivers respond() передаёт ответы сессии (eve channel/channel-address.ts:169-174).
-\*                   iva-core: server.ts:870 и :901-910 отвечают accepted, ответы не читают.
+\*   AskParks        ask_question виден модели и паркует ход: durable-батч ожидания,
+\*                   input.requested, turn.completed + session.waiting
+\*                   (eve harness/tools.ts:61-70, harness/tool-loop.ts:2840-2892;
+\*                   iva-core tool-broker.ts:listTools, tool-loop.ts:extractAskQuestionCalls,
+\*                   server.ts:registerPendingInputCalls).
+\*   RespondDelivers respond() передаёт ответы сессии (eve channel/channel-address.ts:169-174;
+\*                   iva-core server.ts:acceptInputResponses, Session.respond).
 \*   MapFromSession  синтетический ответ (`eve:<n>` кнопки, reply на вопрос) превращается в
 \*                   requestId+optionId по состоянию канала СЕССИИ, запись съедается
 \*                   (eve public/channels/telegram/telegramChannel.ts:746-762,
-\*                   public/channels/telegram/hitl.ts:132-158).
-\*                   iva-core: колбэк берёт свежий initialTelegramState (telegram.ts:989-997),
-\*                   deliver — тождество (telegram.ts:1024), resolveTelegramInputResponses
-\*                   (telegram.ts:660-687) никто не зовёт.
+\*                   public/channels/telegram/hitl.ts:132-158; iva-core
+\*                   telegram.ts:resolveTelegramInputResponses, server.ts:acceptInputResponses).
 \* Код Ивы, который ждёт событий input.*, есть и в iva-core (TRUE везде; FALSE — мутант):
 \*   SettleOnResolved  обработчик input.resolved снимает кнопки и сопоставления
 \*                     (agent/channels/telegram.ts:635-655, agent/lib/telegram-question.ts:349-388).
-\*   MirrorStatus      хук trace пишет открытые запросы в run-status, по ним Bridge решает,
-\*                     reply — ответ или новое сообщение (agent/hooks/trace.ts:221-237, :533;
+\*   MirrorStatus      хук trace пишет открытые запросы в run-status, по ним Bridge выбирает
+\*                     reply-маршрут respond() (agent/hooks/trace.ts:221-237, :533;
 \*                     agent/lib/run-status.ts:591-630; agent/lib/telegram-acceptance.ts:689-725).
+\*                     Без него iva-core всё равно принимает текст как freeform-ответ.
 \*   RemovePending     ответ снимает батч ожидания (eve harness/hitl/question-input-requests.ts:86).
 \*
 \* Обработчики событий канала — отдельные шаги (PostQuestion, Settle): в iva-core их зовут
@@ -128,9 +125,9 @@ Decide ==
                  statusPending, taps, tapBtn, inflight, replied, resolvedBy, answers,
                  newTurns, lost>>
 
-\* Модель зовёт ask_question. eve: инструмент без execute, шаг кладёт батч ожидания в сессию,
-\* шлёт input.requested и эпилог хода (harness/tool-loop.ts:2840-2892). iva-core: шага нет —
-\* инструмента нет в списке (tool-broker.ts:301-338), onAskQuestion не задан (server.ts:541-549).
+\* Модель зовёт ask_question. Инструмент без execute: шаг кладёт durable-батч ожидания в
+\* сессию, шлёт input.requested и эпилог хода (eve harness/tool-loop.ts:2840-2892;
+\* iva-core tool-loop.ts:extractAskQuestionCalls, server.ts:registerPendingInputCalls).
 \* Допущение: модель, которой нужен выбор и которая видит ask_question, его зовёт.
 Ask ==
   /\ phase = "running"
@@ -144,8 +141,8 @@ Ask ==
                  inflight, replied, resolvedBy, answers, newTurns, lost>>
 
 \* Ход кончается итогом модели: turn.completed и session.waiting (server.ts:597-612).
-\* В первом ходе с intent = "ask" и без AskParks модель пишет итог без выбора владельца:
-\* ask_question ей не виден, а вызов по памяти даёт «Unknown tool» (tool-broker.ts:526).
+\* В первом ходе с intent = "ask" и без AskParks модель пишет итог без выбора владельца
+\* (мутант: ask_question не виден или не паркует ход).
 \* Продолжение после ответа ("continuing") кончается так же.
 Finish ==
   /\ \/ /\ phase = "running"
@@ -174,8 +171,8 @@ PostQuestion ==
                  resolvedBy, answers, newTurns, lost>>
 
 \* Ответ закрыл открытый вопрос: батч снят (eve harness/hitl/question-input-requests.ts:71-87),
-\* input.resolved (harness/tool-loop.ts:915-935), ход продолжается с ответом в истории
-\* (harness/tool-loop.ts:962). В iva-core этого шага нет: respond() пуст (server.ts:901-910).
+\* input.resolved (harness/tool-loop.ts:915-935), ход продолжается с ответом как результатом
+\* того же вызова (harness/tool-loop.ts:962; iva-core server.ts:appendInputContinuationMessages).
 Resolve(by) ==
   /\ pending' = IF RemovePending THEN FALSE ELSE pending
   /\ answers' = answers + 1
@@ -205,7 +202,8 @@ Tap(b) ==
                  statusPending, replied, resolvedBy, answers, newTurns, lost>>
 
 \* respond([eve-callback:<n>]) доходит до движка (telegram.ts:1007).
-\* iva-core: server.ts:901-910 возвращает сессию, ответ выброшен; при открытом вопросе — потеря.
+\* Мутант RespondDelivers=FALSE: respond() возвращает accepted, ответ выброшен; при открытом
+\* вопросе — потеря.
 \* eve: deliver сопоставляет по состоянию сессии и съедает запись (telegramChannel.ts:746-762,
 \* hitl.ts:141-144); без записи — undefined, ответ выброшен (telegramChannel.ts:756-759).
 DeliverTap(t) ==
@@ -225,23 +223,21 @@ DeliverTap(t) ==
 \* Reply владельца на вопрос. Bridge шлёт сообщение на маршрут приёма
 \* (scripts/poller/deliver.ts:73-75); iva-core делает из reply ответ (telegram.ts:955-973), Ива
 \* оборачивает respond (agent/lib/telegram-acceptance.ts:683-769): нет открытого запроса в
-\* run-status — reply уходит новым сообщением (:689-725, iva-core ставит ход, server.ts:681-694;
-\* eve при одном открытом вопросе закрывает его как пропущенный и продолжает ход этим сообщением,
-\* harness/hitl/question-input-requests.ts:40-68); есть — active.respond (:731).
+\* run-status — reply уходит обычным send, но iva-core принимает его как freeform-ответ на
+\* открытый durable-вопрос; есть — active.respond (:731).
 Reply ==
   /\ shown
   /\ ~replied
   /\ replied' = TRUE
   /\ IF ~statusPending
-     THEN /\ IF pending
-             THEN /\ pending' = FALSE
-                  /\ resolvedBy' = "dismiss"
-                  /\ resEvt' = "emitted"
-                  /\ phase' = "continuing"
-                  /\ UNCHANGED newTurns
+     THEN \* Обойденный или незаполненный run-status не теряет ответ: iva-core принимает
+          \* обычный текст в тот же чат как freeform-ответ на открытый durable-вопрос.
+          /\ freeform' = FALSE
+          /\ IF pending
+             THEN Resolve("reply")
              ELSE /\ newTurns' = newTurns + 1
-                  /\ UNCHANGED <<pending, resolvedBy, resEvt, phase>>
-          /\ UNCHANGED <<answers, freeform, lost>>
+                  /\ UNCHANGED <<pending, answers, resolvedBy, resEvt, phase>>
+          /\ UNCHANGED lost
      ELSE LET mapped == RespondDelivers /\ MapFromSession /\ freeform
           IN IF mapped
              THEN /\ freeform' = FALSE

@@ -4,6 +4,16 @@ R280-B, задача T2339, сценарий P1. Подсистема: моде�
 ход паркуется (`input.requested`) → Ива рисует вопрос с кнопками → нажатие или reply →
 `respond()` → `input.resolved` → ход продолжается с ответом.
 
+> **Статус после T2572: находки F1–F4 закрыты.** `ask_question` возвращён, ответ кнопкой,
+> reply или обычным текстом разрешает durable `session.pendingInputs`, а продолжение видит его
+> как `tool-result` того же вызова; уже принятый ответ переживает обрыв продолжения без
+> дублирования tool-result, а чат без сессии пустую сессию не заводит. Текущая зелёная
+> проверка: `InputQuestion` и `InputQuestion-eve` без нарушений, мутанты ломают назначенные
+> инварианты, проигрыш печатает `GONE F1`…`GONE F4`, сценарии кнопки/reply/текста/перезапуска —
+> `node --test scripts/iva-core-input-question.test.ts`. Остальной документ ниже — исторический
+> разбор before-состояния на `75548b70`; строки `FINDING` и `REPRODUCED` в нём не описывают
+> текущий код.
+
 - Модель: `specs/InputQuestion.tla`, конфигурации `specs/InputQuestion*.cfg`, проверка одной
   командой `sh specs/input-question-check.sh`.
 - Проигрыш на коде: `node specs/input-question-replay.ts` (нужны `node_modules` в корне checkout).
@@ -274,7 +284,7 @@ iva-core; путь тот же, что у F2): на шаге `Reply`/`DeliverTap
 | `input.requested`/`input.resolved` в канал (вход 8; класс T2334) | `Ask`, `PostQuestion`, `Resolve`, `Settle` | модель, F1 (корень); обработчики Ивы — `SettleOnResolved`, мутант `no-settle` |
 | `respond()` закрывает запрос и будит ход (вход 5) | `RespondDelivers`, `DeliverTap`, `Reply` | модель, F2 |
 | Кнопки HITL: `eve:` → ack → `respond()` с сопоставлением по сессии (вход 8) | `Tap`, `DeliverTap`, `MapFromSession` | модель, F3; текст ack («Answer received.» в eve, пусто в iva-core, `telegram.ts:1006`) — вне модели: на исход не влияет |
-| Reply на бота → `respond()`; без открытого запроса — сообщение (вход 8) | `Reply` (ветка run-status, `telegram-acceptance.ts:689-756`) | модель на пути Bridge, мутант `no-mirror`; прямой webhook — F2 (там reply теряется всегда) |
+| Reply на бота → `respond()`; без открытого запроса — сообщение (вход 8) | `Reply` (ветка run-status, `telegram-acceptance.ts:689-756`) | модель на пути Bridge, мутант `no-mirror`; после T2572 и прямой webhook возвращает `ignored`/`no_active_session` в обычный `send()` (`telegram.ts:966-981`), покрыто `scripts/iva-core-input-question.test.ts` |
 | Открытые запросы в run-status и Trace (`run-status.ts:580`, `trace.ts:221-234`) | `MirrorStatus`, `statusPending` | модель, мутант `no-mirror` |
 | Ответ снимает батч, второй ответ — обычное сообщение (eve `question-input-requests.ts:86`, `stale-input-responses.ts:71-115`) | `RemovePending`, `StaleToMessage` | модель, мутант `no-remove` |
 | Новое сообщение при открытом вопросе закрывает его пропуском (eve `question-input-requests.ts:40-68`) | ветка `Reply` без run-status | модель (`ReplyIsAnswer`) |
@@ -289,8 +299,8 @@ iva-core; путь тот же, что у F2): на шаге `Reply`/`DeliverTap
 
 - Одна сессия личного чата, один вопрос с двумя кнопками и ответом текстом (`allowFreeform`),
   до двух нажатий и один reply. Вопрос только с кнопками и reply на него, группы и треды — вне модели.
-- Рестарты процесса: батч ожидания в eve durable, в iva-core его нет; при возврате HITL надо
-  добавить `Restart`.
+- Рестарты процесса вне TLA-модели; durable `pendingInputs` и повторная публикация вопроса после
+  рестарта покрыты `scripts/iva-core-input-question.test.ts`.
 - Гонка обработчика канала с хуком trace: в iva-core их зовут параллельно (`server.ts:497-503`);
   `PostQuestion` здесь — один шаг. Это модель доставки событий каналу.
 - Liveness (ход когда-нибудь продолжится) не проверяется — только безопасность.

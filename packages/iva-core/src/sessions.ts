@@ -7,6 +7,8 @@ import type {
   AuthPrincipal,
   CancelTurnResult,
   CompactSessionResult,
+  InputOption,
+  InputResponse,
   MessageStreamEvent,
   ResetSessionResult,
   SessionAuthContext,
@@ -19,6 +21,25 @@ export interface PendingTurn {
   readonly auth?: SessionAuthContext | AuthPrincipal | null;
   readonly state?: Record<string, unknown>;
   readonly enqueuedAt: string;
+}
+
+/**
+ * Durable HITL request parked at its tool call. `response` appears first: the answer
+ * is data, so it is persisted before the continuation turn is allowed to start.
+ */
+export interface PendingInputRequest {
+  readonly requestId: string;
+  readonly batchId: string;
+  readonly turnId: string;
+  readonly stepIndex: number;
+  readonly callId: string;
+  readonly toolName: "ask_question";
+  readonly prompt: string;
+  readonly options?: readonly InputOption[];
+  readonly input: Record<string, unknown>;
+  readonly createdAt: string;
+  response?: InputResponse;
+  resolvedAt?: string;
 }
 
 export interface StoredSessionRecord {
@@ -34,6 +55,7 @@ export interface StoredSessionRecord {
   events: MessageStreamEvent[];
   compaction: SessionCompactionState;
   pendingTurns?: PendingTurn[];
+  pendingInputs?: PendingInputRequest[];
 }
 
 interface ActiveTurnRuntime {
@@ -104,6 +126,9 @@ export class SessionManager {
       }
       if (!Array.isArray(parsed.pendingTurns) || parsed.pendingTurns.length === 0) {
         delete parsed.pendingTurns;
+      }
+      if (!Array.isArray(parsed.pendingInputs) || parsed.pendingInputs.length === 0) {
+        delete parsed.pendingInputs;
       }
       this.cache.set(sessionId, parsed);
       return parsed;
@@ -283,7 +308,7 @@ export class SessionManager {
     return true;
   }
 
-  listPendingSessions(): StoredSessionRecord[] {
+  private listSessionsWith(key: "pendingTurns" | "pendingInputs"): StoredSessionRecord[] {
     const out: StoredSessionRecord[] = [];
     for (const file of readdirSync(this.dir).sort()) {
       if (!file.endsWith(".json") || file === "continuations.json") continue;
@@ -293,24 +318,38 @@ export class SessionManager {
       } catch {
         continue;
       }
-      if (!raw.includes('"pendingTurns"')) continue;
+      if (!raw.includes(`"${key}"`)) continue;
       try {
-        const parsed = JSON.parse(raw) as { id?: unknown; status?: unknown; pendingTurns?: unknown };
+        const parsed = JSON.parse(raw) as {
+          id?: unknown;
+          status?: unknown;
+          pendingTurns?: unknown;
+          pendingInputs?: unknown;
+        };
+        const list = key === "pendingTurns" ? parsed.pendingTurns : parsed.pendingInputs;
         if (
           typeof parsed.id !== "string" ||
           parsed.status === "reset" ||
-          !Array.isArray(parsed.pendingTurns) ||
-          parsed.pendingTurns.length === 0
+          !Array.isArray(list) ||
+          list.length === 0
         ) {
           continue;
         }
         const rec = this.get(parsed.id);
-        if (rec && (rec.pendingTurns?.length ?? 0) > 0) out.push(rec);
+        if (rec && ((rec[key] as unknown[] | undefined)?.length ?? 0) > 0) out.push(rec);
       } catch {
         // skip unreadable session files
       }
     }
     return out;
+  }
+
+  listPendingSessions(): StoredSessionRecord[] {
+    return this.listSessionsWith("pendingTurns");
+  }
+
+  listPendingInputSessions(): StoredSessionRecord[] {
+    return this.listSessionsWith("pendingInputs");
   }
 
   reset(sessionId: string): ResetSessionResult {

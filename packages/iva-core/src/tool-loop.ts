@@ -12,7 +12,7 @@ import {
 } from "./compaction.ts";
 import type { ToolBroker, TurnBrokerGrant } from "./tool-broker.ts";
 import { failedTurnOutcome } from "./turn-outcome.ts";
-import type { MessageStreamEvent } from "./types.ts";
+import type { InputOption, MessageStreamEvent } from "./types.ts";
 
 export interface ActiveBrokerEnv {
   readonly brokerUrl: string;
@@ -119,12 +119,24 @@ export interface RunToolLoopInput {
   readonly onProgress?: (label: string, phase: "started" | "completed" | "failed") => void;
 }
 
+export interface PendingToolInputCall {
+  readonly requestId: string;
+  readonly callId: string;
+  readonly toolName: "ask_question";
+  readonly prompt: string;
+  readonly options?: readonly InputOption[];
+  readonly input: Record<string, unknown>;
+  readonly stepIndex: number;
+}
+
 export interface RunToolLoopResult {
   readonly messages: ModelMessage[];
   readonly finalText: string;
   readonly steps: number;
   readonly finishReason: string;
   readonly cancelled: boolean;
+  /** Tool calls waiting for the owner; the server parks the turn on them. */
+  readonly inputCalls?: readonly PendingToolInputCall[];
   /** The turn spent its last allowed step (CONTEXT.md Ceiling): turn.completed names it. */
   readonly stepLimit?: boolean;
 }
@@ -406,17 +418,93 @@ function buildAiSdkToolSet(
 ): ToolSet {
   const toolSet: ToolSet = {};
   for (const spec of specs) {
-    const tool = {
+    const base = {
       description: spec.description,
       inputSchema: jsonSchema(spec.inputSchema),
-      execute: async (input: unknown, opts: { toolCallId?: string }) => {
-        const res = await broker.executeTool(grant, spec.name, input, opts?.toolCallId);
-        return res.output;
-      },
     };
+    // HITL is deliberate owner input, not a tool that can produce its own result.
+    // AI SDK treats a tool without execute as a client-side call: the step ends with
+    // the assistant tool-call in responseMessages, and the server parks the turn there.
+    const tool =
+      spec.name === "ask_question"
+        ? base
+        : {
+            ...base,
+            execute: async (input: unknown, opts: { toolCallId?: string }) => {
+              const res = await broker.executeTool(grant, spec.name, input, opts?.toolCallId);
+              return res.output;
+            },
+          };
     toolSet[spec.name] = tool;
   }
   return toolSet;
+}
+
+function parseAskInput(raw: unknown): Record<string, unknown> {
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+}
+
+function askOptions(raw: unknown): readonly InputOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const options: InputOption[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== "string" || typeof rec.label !== "string") continue;
+    options.push({
+      id: rec.id,
+      label: rec.label,
+      ...(typeof rec.description === "string" ? { description: rec.description } : {}),
+    });
+  }
+  return options.length > 0 ? options : undefined;
+}
+
+export function extractAskQuestionCalls(
+  responseMessages: readonly ModelMessage[],
+  stepIndex: number,
+): readonly PendingToolInputCall[] {
+  const calls: PendingToolInputCall[] = [];
+  for (const message of responseMessages) {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (typeof part !== "object" || part === null) continue;
+      const rec = part as Record<string, unknown>;
+      if (rec.type !== "tool-call" || rec.toolName !== "ask_question") continue;
+      const callId = typeof rec.toolCallId === "string" ? rec.toolCallId : randomUUID();
+      const input = parseAskInput(rec.input ?? rec.args);
+      const prompt =
+        typeof input.prompt === "string"
+          ? input.prompt
+          : typeof input.question === "string"
+            ? input.question
+            : "";
+      if (prompt.trim().length === 0) continue;
+      const options = askOptions(input.options);
+      calls.push({
+        requestId: `q_${callId}`,
+        callId,
+        toolName: "ask_question",
+        prompt,
+        ...(options !== undefined ? { options } : {}),
+        input,
+        stepIndex,
+      });
+    }
+  }
+  return calls;
 }
 
 export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopResult> {
@@ -769,6 +857,11 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     }
 
     finishReason = stepFinishReason;
+    const inputCalls =
+      stepFinishReason === "tool-calls" ? extractAskQuestionCalls(responseMessages, stepIndex) : [];
+    if (inputCalls.length > 0) {
+      return { messages, finalText, steps, finishReason, cancelled: false, inputCalls };
+    }
     if (stepFinishReason !== "tool-calls") {
       // Schedule non-blocking background compaction when approaching 80% of threshold
       const bgThreshold = Math.floor(effectiveThreshold * 0.85);

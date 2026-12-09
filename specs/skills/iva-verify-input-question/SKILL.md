@@ -10,9 +10,11 @@ description: Проверка вопроса владельцу посреди �
 `respond()` закрывает вопрос (`input.resolved`), и ход продолжается с ответом. Ни один ответ не
 теряется молча, вопрос отвечен один раз, кнопки гаснут после ответа.
 
-Сейчас iva-core этого не держит: `ask_question` выкинут, `respond()` пуст, кнопки не
-сопоставляются. Это находки F1–F4 в `docs/state-machines/findings/input-question.md`; проверка
-считает их ожидаемыми и печатает строкой `FINDING`.
+iva-core держит этот цикл: `ask_question` виден модели как клиентский инструмент, открытый
+вопрос хранится в `session.pendingInputs`, `respond()` разрешает его по состоянию сессии, а
+ответ становится `tool-result` того же вызова в продолжении хода. Исторические находки F1–F4 —
+в `docs/state-machines/findings/input-question.md`; проверка держит мутанты, чтобы они не
+вернулись.
 
 ## Коммит сверки
 
@@ -26,6 +28,7 @@ description: Проверка вопроса владельцу посреди �
 sh specs/input-question-check.sh                    # модель, все конфигурации, ~10 с работы TLC
 LOG_DIR=/tmp/iq-logs sh specs/input-question-check.sh   # то же + журналы TLC с контрпримерами
 node specs/input-question-replay.ts                 # те же находки на настоящем коде iva-core
+node --test scripts/iva-core-input-question.test.ts # кнопка, reply, обычный текст, перезапуск
 ```
 
 `input-question-check.sh` берёт `tlc` из `PATH` (иначе `~/.local/bin/tlc`; `TLC=` — другой путь;
@@ -35,18 +38,18 @@ node specs/input-question-replay.ts                 # те же находки �
 
 ```
 OK InputQuestion-eve: no error (248 distinct states)
-FINDING F1 InputQuestion: NoGuessWhenAsking violated on current iva-core (expected)
-FINDING F2 InputQuestion-respond: AnswerNotLost violated on current iva-core (expected)
-FINDING F3 InputQuestion-state: AnswerNotLost violated on current iva-core (expected)
+OK InputQuestion: no error (248 distinct states)
+OK InputQuestion-respond: AnswerNotLost violated (expected)
+OK InputQuestion-state: AnswerNotLost violated (expected)
 OK InputQuestion-no-remove: AnswerOnce violated (expected)
 OK InputQuestion-no-settle: NoLiveButtonsAfterAnswer violated (expected)
-OK InputQuestion-no-mirror: ReplyIsAnswer violated (expected)
+OK InputQuestion-no-mirror: no error (248 distinct states)
 input-question-check: 7 ok, 0 failed
 ```
 
 `input-question-replay.ts` нужны зависимости проекта: `node_modules` в корне checkout (в worktree
 без них — символическая ссылка `node_modules` на `node_modules` основного checkout, git её не
-видит). Ожидаемо: `REPRODUCED F1` … `REPRODUCED F4`, `4 reproduced, 0 gone`, выход 0.
+видит). Ожидаемо: `GONE F1` … `GONE F4`, `0 reproduced, 4 gone`, выход 0.
 
 Каждый результат TLC читай скиллом `/statechart`: он показывает нарушение как кратчайший путь
 словами, а зелёную модель — картинкой переходов. Для картинки есть обёртка
@@ -68,19 +71,21 @@ input-question-check: 7 ok, 0 failed
 ## Охват: код → модель
 
 Каждая строка — место кода, шаг или константа модели, и что делать, если место изменилось.
-Константы: TRUE — как в eve, FALSE — как в iva-core сейчас. `InputQuestion.cfg` — код iva-core
-как есть; `InputQuestion-eve.cfg` — обещание eve; `-respond`/`-state` — iva-core с частично
-возвращённым HITL; `-no-*` — мутанты кода Ивы и eve.
+Константы: TRUE — звено HITL на месте, FALSE — мутант. `InputQuestion.cfg` — текущий
+iva-core и совпадает по константам с `InputQuestion-eve.cfg`; `-respond`/`-state` — мутанты
+обрыва `respond()` и сопоставления; `-no-remove`/`-no-settle` — мутанты снятия ответа и кнопок,
+`-no-mirror` — проверка устойчивости: без зеркала run-status обычный текст всё равно становится
+freeform-ответом в iva-core.
 
 | Код (коммит сверки) | В модели | Если изменилось |
 |---|---|---|
-| `packages/iva-core/src/tool-broker.ts` `listTools` (`:283-353`, встроенные `:301-338`), `dispatchTool` ветка `ask_question` (`:498-510`), `Unknown tool` (`:526`) | `AskParks`, шаги `Ask`, `Finish` | `ask_question` появился в списке и паркует ход → `AskParks = TRUE` в `InputQuestion.cfg` |
-| `packages/iva-core/src/server.ts` `runSessionTurn` (`:454-662`): `issueGrant` без `onAskQuestion` (`:541-549`), `emit` (`:497-503`), исходы хода (`:585-655`) | `AskParks`; `Finish` (`:597-612`) | появились `input.requested`/`input.resolved` → `AskParks = TRUE` |
-| `packages/iva-core/src/server.ts` `makeSessionApi.respond` (`:870`), `makeRouteArgs.from().respond` (`:901-910`) | `RespondDelivers`; `DeliverTap`, `Reply`; F2, F4 | ответы доходят до сессии → `RespondDelivers = TRUE` в `InputQuestion.cfg` и `-state.cfg` |
-| `packages/iva-core/src/telegram.ts` колбэк `eve:` (`:987-1013`, свежий state `:989-997`), reply (`:955-973`), `adapter.deliver` (`:1022-1025`), `renderTelegramInputRequest` (`:592-624`), `registerTelegramFreeformPrompt` (`:626-634`), `resolveTelegramInputResponses` (`:660-687`) | `MapFromSession`; `Tap`, `DeliverTap`, `PostQuestion`; F3 | сопоставление идёт по состоянию сессии и съедается → `MapFromSession = TRUE` в `InputQuestion.cfg` и `-respond.cfg` |
+| `packages/iva-core/src/tool-broker.ts` `listTools` (встроенный `ask_question`), `dispatchTool` ветка для ACP; `packages/iva-core/src/tool-loop.ts` `extractAskQuestionCalls` | `AskParks`, шаги `Ask`, `Finish` | инструмент исчез или ход не паркуется → `AskParks = FALSE` в мутанте/новой находке |
+| `packages/iva-core/src/server.ts` `registerPendingInputCalls`, эпилог `input-required`, `resumePendingInputs` | `AskParks`; `Finish` | открытый вопрос не durable или не переживает перезапуск → править модель/добавить шаг рестарта |
+| `packages/iva-core/src/server.ts` `acceptInputResponses`, `makeSessionApi.respond`, `makeRouteArgs.from().respond` | `RespondDelivers`; `DeliverTap`, `Reply`; исторические F2, F4 | ответы не доходят до сессии → `RespondDelivers = FALSE` в мутанте/новой находке |
+| `packages/iva-core/src/telegram.ts` колбэк `eve:`, reply, `renderTelegramInputRequest`, `registerTelegramFreeformPrompt`, `resolveTelegramInputResponses`; очистка mappings в `server.ts` | `MapFromSession`; `Tap`, `DeliverTap`, `PostQuestion`; историческая F3 | сопоставление не идёт по состоянию сессии/не съедается → `MapFromSession = FALSE` в мутанте/новой находке |
 | `agent/channels/telegram.ts` обработчики `input.requested` (`:616-634`) и `input.resolved` (`:635-655`) | `PostQuestion`, `Settle`; `SettleOnResolved` | `input.resolved` больше не снимает кнопки → `SettleOnResolved = FALSE` во всех конфигурациях, кроме мутантов |
 | `agent/lib/telegram-question.ts` `postTelegramQuestion` (`:312-337`), `dropCallbacks`/`settleTelegramQuestions` (`:349-388`) | `PostQuestion`, `Settle` | то же |
-| `agent/hooks/trace.ts` `createTelegramPendingInputObserver` (`:221-237`, вызов `:533`); `agent/lib/run-status.ts` `hasTelegramPendingInputRequests` (`:580-589`), `updateTelegramPendingInputRequests` (`:591-630`) | `MirrorStatus`, `statusPending` | run-status перестал помнить открытый запрос → `MirrorStatus = FALSE` |
+| `agent/hooks/trace.ts` `createTelegramPendingInputObserver` (`:221-237`, вызов `:533`); `agent/lib/run-status.ts` `hasTelegramPendingInputRequests` (`:580-589`), `updateTelegramPendingInputRequests` (`:591-630`) | `MirrorStatus`, `statusPending` | run-status перестал помнить открытый запрос → `MirrorStatus = FALSE`; это не должно терять ответ, потому что `server.ts` принимает обычный текст как freeform |
 | `agent/lib/telegram-acceptance.ts` обёртка `respond` (`:683-769`) | `Reply` | порядок «нет открытого запроса → новое сообщение, есть → `active.respond`» изменился → переписать `Reply` |
 | `scripts/poller/control.ts` колбэки eve мимо моста (`:284-290`, `:764`, `:796`, `:805-807`); `scripts/poller/deliver.ts` маршрут (`:73-75`) | `Tap` | колбэк `eve:` больше не доходит до `/eve/v1/telegram` → переписать `Tap` |
 | eve `951deb0c`: `harness/tools.ts:61-70`, `harness/tool-loop.ts:2840-2892`, `:643-660`, `:915-935`, `harness/hitl/question-input-requests.ts:40-87`, `public/channels/telegram/telegramChannel.ts:703-723`, `:746-762`, `public/channels/telegram/hitl.ts:132-158`, `channel/channel-address.ts:124-127`, `:169-174` | обещание: `InputQuestion-eve.cfg`, `RemovePending`, `StaleToMessage` | eve вендорный и не меняется; при новом выпуске eve — сверить заново |
@@ -101,34 +106,32 @@ diff и сверь с таблицей.
 
 1. Найди изменённое место в таблице охвата. Нет его там, а правка про вопрос, кнопки `eve:`, reply
    или `respond()` — допиши строку охвата и, если надо, шаг модели.
-2. Запусти `sh specs/input-question-check.sh` и `node specs/input-question-replay.ts`.
+2. Запусти `sh specs/input-question-check.sh`, `node specs/input-question-replay.ts` и
+   `node --test scripts/iva-core-input-question.test.ts`.
 3. Читай итог так:
-   - Всё как в ожидаемом выводе выше, а правка не про эту подсистему — сдвинь коммит сверки.
-   - `FAIL InputQuestion-eve` или `FAIL InputQuestion-no-*` с другим инвариантом — правка
-     сломала обещание или модель неверна. Прочитай путь скиллом `/statechart`, пройди его по коду
-     шаг за шагом (строки — в комментариях к шагам `specs/InputQuestion.tla`). Путь проходится в
-     коде — это настоящая ошибка: правь код, не модель. Не проходится — ошибка модели: правь шаг
-     так, чтобы он делал то же, что код, со ссылкой на строку.
-   - `GONE Fx` в проигрыше — код больше не ведёт себя как в находке. Переставь константу из
-     таблицы охвата в `InputQuestion.cfg` (и в `-respond`/`-state`, где она FALSE), поправь
-     ожидание в `specs/input-question-check.sh` и находку в
-     `docs/state-machines/findings/input-question.md` (отметь, каким коммитом закрыта), затем
-     убери её проверку из `specs/input-question-replay.ts`.
-4. Не ослабляй правило и не убирай шаг, чтобы стало зелёно. Находка остаётся находкой, пока её
-   не закрыл код.
+   - `FAIL InputQuestion` или `FAIL InputQuestion-eve` — правка сломала текущее обещание или
+     модель неверна. Прочитай путь скиллом `/statechart`, пройди его по коду шаг за шагом.
+     Путь проходится в коде — правь код, не модель. Не проходится — правь шаг модели по коду.
+   - `FAIL InputQuestion-respond`, `FAIL InputQuestion-state` или `FAIL InputQuestion-no-*` —
+     мутант перестал ловить назначенный обрыв: либо модель/мутант устарел, либо инвариант
+     неверен; ослаблять инвариант нельзя.
+   - `REPRODUCED Fx` в проигрыше — историческая находка вернулась в код: правь код. `GONE` —
+     ожидаемое зелёное состояние.
+4. Не ослабляй правило и не убирай шаг, чтобы стало зелёно.
 
-Когда HITL вернут целиком, все три константы в `InputQuestion.cfg` станут TRUE и конфигурация
-совпадёт с `InputQuestion-eve.cfg`: её ожидание в проверке — `none`, а `-respond`/`-state`
-останутся мутантами (обрыв `respond()` и сопоставления). Если HITL решат снять, мёртвый код Ивы
-из таблицы уходит, а с ним и эта проверка; обещание `NoGuessWhenAsking` тогда записать в
-`docs/state-machines/ENGINE.md` как снятое решением.
+
 
 ## Чего проверка не покрывает
 
 - Одна сессия личного чата, один вопрос с двумя кнопками и ответом текстом, до двух нажатий и
-  один reply. Вопрос только с кнопками, группы, треды, рестарты процесса — вне модели.
-- Гонку обработчика канала с хуком trace (в iva-core их зовут параллельно, `server.ts:497-503`):
-  `PostQuestion` здесь один шаг.
+  один reply. Вопрос только с кнопками, группы и треды — вне модели; перезапуск процесса покрыт
+  `scripts/iva-core-input-question.test.ts`.
+- Обрыв продолжения после уже принятого ответа: покрыт не TLA, а сценарием
+  `P3: an answered question restarts an interrupted continuation` в
+  `scripts/iva-core-input-question.test.ts` (answered batch остаётся durable до конца
+  продолжения, повторный запуск идемпотентен).
+- Порядок внутри одной доставки события: в iva-core обработчик канала и hooks идут одной
+  очередью (`server.ts:472-495`); `PostQuestion` здесь один шаг, а гонки между событиями — вне модели.
 - Liveness: что ход когда-нибудь продолжится, не проверяется — только безопасность.
 - Кнопки, написанные моделью (не `eve:`), — `specs/ButtonTap.tla`, `sh specs/button-tap-check.sh`.
 - Закрытие черновика хода на `input.requested` — `specs/TelegramProgress.tla`.

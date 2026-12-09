@@ -964,12 +964,12 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
                       ]
                     : undefined;
               if (replyInputResponses && replyInputResponses.length > 0) {
-                await from(token).respond(replyInputResponses, {
+                const result = await from(token).respond(replyInputResponses, {
                   auth: inbound.auth,
                   context: fullContext,
                   state: mergedState,
                 });
-                return;
+                if (result.status !== "ignored" && result.status !== "no_active_session") return;
               }
               const outboundMessage = inbound.message ?? replyText;
               await from(token).send(outboundMessage, {
