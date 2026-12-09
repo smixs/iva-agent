@@ -13,4 +13,9 @@ check() {
   tlc_expect "$META/$cfg.log" "$code" "$cfg.cfg" "$expected" "" || { cat "$META/$cfg.log"; return 1; }
   echo "$cfg: TLC exit $code, expected $expected"
 }
-check ReminderSilence none && check ReminderSilence-ignore-tool ToolWait && check ReminderSilence-drop-answer AnswerKept
+check ReminderSilence none \
+  && check ReminderSilence-before LiveWorkProtected \
+  && check ReminderSilence-mut-ignore-live-work LiveWorkProtected \
+  && check ReminderSilence-mut-raw-text-on-abort NoRawTextOnAbort \
+  && check ReminderSilence-ignore-tool ToolWait \
+  && check ReminderSilence-drop-answer AnswerKept

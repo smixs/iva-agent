@@ -1077,8 +1077,8 @@ export function makeAntigravityModel(
     env,
     compactionEpoch: () => getActiveBrokerEnv()?.compactionEpoch,
     compactionThresholdTokens: compactionThreshold(providerConfig.contextWindow),
-    onProgress: (label, phase) => {
-      getActiveBrokerEnv()?.onProgress?.(label, phase);
+    onProgress: (label, phase, meta) => {
+      getActiveBrokerEnv()?.onProgress?.(label, phase, meta);
     },
     mcpServers:
       options.withTools === false

@@ -61,8 +61,8 @@ for (const english of [false, true])
       {
         source: "brief",
         part: english
-          ? "The review was not prepared: The model did not return a response."
-          : "Обзор не собран: The model did not return a response.",
+          ? "The review was not prepared — outcome not received: the turn failed: The model did not return a response."
+          : "Обзор не собран — итог не получен: ход упал: The model did not return a response.",
       },
     ]);
     assert.ok(h.logs.some((l) => l.includes("brief turn failed:")));
@@ -297,7 +297,10 @@ test("the Brief turn fails: no Brief for the slot, Watch still runs, the run end
   assert.equal(h.prompts.length, 2);
   assert.match(h.prompts[1] ?? "", /^Watch:/u);
   assert.deepEqual(h.sent, [
-    { part: "Обзор не собран: provider unreachable.", source: "brief" },
+    {
+      part: "Обзор не собран — итог не получен: ход упал: provider unreachable.",
+      source: "brief",
+    },
     { part: "Иван ждёт ответа.", source: "watch" },
   ]);
   assert.ok(
@@ -587,8 +590,8 @@ for (const english of [false, true])
       h.sent.map((s) => s.part),
       [
         english
-          ? "The review was not prepared: upstream failure."
-          : "Обзор не собран: upstream failure.",
+          ? "The review was not prepared — outcome not received: the turn failed: upstream failure."
+          : "Обзор не собран — итог не получен: ход упал: upstream failure.",
       ],
     );
   });

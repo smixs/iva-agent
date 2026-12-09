@@ -62,6 +62,7 @@ function noTextCause(turn: ReminderTurn | undefined): string {
 async function runAgent(
   text: string,
   client: ReminderClientOptions,
+  env: NodeJS.ProcessEnv,
   dependencies: RemindDependencies,
 ): Promise<{ readonly turn?: ReminderTurn; readonly message?: string }> {
   try {
@@ -72,6 +73,7 @@ async function runAgent(
       ((prompt: string) =>
         runReminderTurn(prompt, client, {
           createClient: dependencies.createClient,
+          env,
         }));
     // Срока у хода нет (решение владельца 21.09.2026): он идёт, сколько нужно работе,
     // а кончают его тишина внутри хода или стоп из чата.
@@ -132,6 +134,7 @@ export function createRemindCommand(
     const { turn, message: agentMessage } = await runAgent(
       text,
       reminderClientOptions(env, "reminder"),
+      env,
       dependencies,
     );
     const message = agentMessage ?? `⏰ ${text}`;

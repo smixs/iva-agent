@@ -424,6 +424,7 @@ export interface ChannelEventMap {
     readonly callId?: string;
     readonly label?: string;
     readonly phase?: string;
+    readonly waitMs?: number;
     readonly partial?: unknown;
   };
   readonly "action.result": {

@@ -49,13 +49,13 @@ const texts = (h: Harness, text: string) =>
   h.telegram.requests.filter(
     (r) => r.method === "sendMessage" && r.body.text === text,
   );
-// A failed task turn delivers the row's text followed by the not-done line (fire.ts).
+// A failed task turn delivers the direct outcome-not-received line with cause (fire.ts).
 const failedTexts = (h: Harness) =>
   h.telegram.requests.filter(
     (r) =>
       r.method === "sendMessage" &&
       typeof r.body.text === "string" &&
-      /^SMOKE_REMINDER_TEXT\n\n(?:Not done: the turn gave no answer\.|Не выполнено: ход не дал ответа\.)$/u.test(
+      /^(?:Reminder [^\s:]+: outcome not received|Напоминание [^\s:]+: итог не получен) — .+\.$/u.test(
         r.body.text,
       ),
   );

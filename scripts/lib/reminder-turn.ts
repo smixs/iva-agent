@@ -138,10 +138,45 @@ export type TurnWatch = {
   release(sessionId: string): void;
 };
 
-// Three minutes without stream events or a pending tool means the turn is stuck. A turn that keeps
-// sending events is working: it runs as long as the work takes, and only the owner's stop
-// or that silence ends it (решение владельца 21.09.2026 — потолков длительности нет).
+// Three minutes without stream events or live work means the turn is stuck. A turn that keeps
+// sending events or holds an active tool/timer runs as long as the work takes, and only the
+// owner's stop or that silence ends it (решение владельца 21.09.2026 — потолков длительности нет).
+export const REMINDER_TURN_INACTIVITY_ENV = "IVA_REMINDER_TURN_INACTIVITY_MS";
 export const REMINDER_TURN_INACTIVITY_MS = 180_000;
+
+/** Порог тишины фонового хода из окружения (образец agent/lib/run-status.ts); по умолчанию 180 с. */
+export function resolveReminderInactivityMs(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const value = Number(env[REMINDER_TURN_INACTIVITY_ENV]);
+  return Number.isFinite(value) && value > 0
+    ? value
+    : REMINDER_TURN_INACTIVITY_MS;
+}
+
+/** Причина обрыва или провала хода словами на языке владельца. */
+export function describeTurnFailure(
+  failure: string | undefined,
+  tr: (en: string, ru: string) => string,
+): string {
+  if (failure === undefined || failure.trim() === "")
+    return tr(
+      "the turn failed for an unknown reason",
+      "ход упал по неизвестной причине",
+    );
+  if (failure.startsWith("no activity for"))
+    return tr("the turn was silent for too long", "ход молчал слишком долго");
+  if (failure === "stream ended without a session boundary")
+    return tr(
+      "the event stream ended before the turn finished",
+      "поток событий кончился до конца хода",
+    );
+  if (failure === "the turn ran past its deadline")
+    return tr("the turn did not fit its deadline", "ход не уложился в срок");
+  if (failure === "the model returned an empty reply")
+    return tr("the model returned an empty reply", "модель вернула пустой ответ");
+  return tr(`the turn failed: ${failure}`, `ход упал: ${failure}`);
+}
 
 /** Заголовок промпта: номер строки и срок есть у срабатывания и нет у разового `iva remind`. */
 function firedLine(fire: ReminderFire): string {
@@ -288,16 +323,41 @@ async function defaultCreateClient(
   return new Client(options);
 }
 
+const MAX_WAIT_MS = 2_147_483_647;
+
+function validWaitMs(raw: unknown, multiplier = 1): number | undefined {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const ms = Math.round(num * multiplier);
+  return ms > 0 && ms <= MAX_WAIT_MS ? ms : undefined;
+}
+
 function toolTimeout(input?: Record<string, unknown>) {
-  const ms = Number(input?.timeoutMs);
-  const valid = Number.isSafeInteger(ms) && ms > 0 && ms <= 2_147_483_647;
-  return valid ? ms : 120_000;
+  return (
+    validWaitMs(input?.timeoutMs) ??
+    validWaitMs(input?.waitMs) ??
+    validWaitMs(input?.DurationSeconds, 1_000) ??
+    validWaitMs(input?.durationSeconds, 1_000) ??
+    120_000
+  );
 }
 
 function trackTool(event: TurnStreamEvent, pending: Map<string, number>) {
   const value = event as MessageStreamEvent;
   if (value.type === "action.result" && value.data?.result)
     pending.delete(value.data.result.callId);
+  if (value.type === "action.partial") {
+    const waitMs = validWaitMs(value.data?.waitMs);
+    if (waitMs !== undefined) {
+      const id =
+        typeof value.data?.callId === "string" && value.data.callId.length > 0
+          ? `wait:${value.data.callId}`
+          : "wait:partial";
+      const end = Date.now() + waitMs;
+      pending.set(id, Math.max(pending.get(id) ?? 0, end));
+    }
+    return;
+  }
   if (value.type !== "actions.requested") return;
   const actions = value.data?.actions;
   if (!Array.isArray(actions)) return;
@@ -329,9 +389,13 @@ async function readTurnStream(
   let state = EMPTY_TURN;
   const pending = new Map<string, number>();
   for (;;) {
+    const now = Date.now();
+    for (const [key, end] of pending) {
+      if (end <= now) pending.delete(key);
+    }
     const waitMs = Math.max(
       inactivityMs,
-      ...[...pending.values()].map((end) => end - Date.now() + inactivityMs),
+      ...[...pending.values()].map((end) => end - now + inactivityMs),
     );
     const idle = stallAfter(waitMs, `no activity for ${inactivityMs}ms`);
     let step: IteratorResult<TurnStreamEvent>;
@@ -557,6 +621,7 @@ async function settleTurn(
 
 type TurnDeps = {
   readonly createClient?: CreateClient;
+  readonly env?: NodeJS.ProcessEnv;
   readonly inactivityMs?: number;
   /** Присмотр чата за ходом: без него ход идёт без записи (так его зовёт CLI). */
   readonly watch?: TurnWatch;
@@ -570,7 +635,7 @@ type TurnDeps = {
 
 const withDefaults = (deps: TurnDeps) => ({
   createClient: deps.createClient ?? defaultCreateClient,
-  inactivityMs: deps.inactivityMs ?? REMINDER_TURN_INACTIVITY_MS,
+  inactivityMs: deps.inactivityMs ?? resolveReminderInactivityMs(deps.env),
   log: deps.log ?? console.error,
 });
 
