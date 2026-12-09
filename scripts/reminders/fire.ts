@@ -60,6 +60,7 @@ import { resolveTimeZone } from "../../packages/timezone/index.ts";
 import { formatZoned } from "#lib/zoned-time.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
 import {
+  describeTurnFailure,
   isQuietReply,
   reminderClientOptions,
   reminderPrompt,
@@ -353,27 +354,6 @@ function quietNoteText(note: string): string {
     : flat;
 }
 
-/** Причина провала хода словами для владельца. */
-function turnFailureCause(
-  failure: string | undefined,
-  tr: (en: string, ru: string) => string,
-): string {
-  if (failure === undefined || failure.trim() === "")
-    return tr("the turn failed for an unknown reason", "ход упал по неизвестной причине");
-  if (failure.startsWith("no activity for"))
-    return tr("the turn was silent for too long", "ход молчал слишком долго");
-  if (failure === "stream ended without a session boundary")
-    return tr(
-      "the event stream ended before the turn finished",
-      "поток событий кончился до конца хода",
-    );
-  if (failure === "the turn ran past its deadline")
-    return tr("the turn did not fit its deadline", "ход не уложился в срок");
-  if (failure === "the model returned an empty reply")
-    return tr("the model returned an empty reply", "модель вернула пустой ответ");
-  return tr(`the turn failed: ${failure}`, `ход упал: ${failure}`);
-}
-
 /** Итог ядра в ответ владельцу; `waiting` — нормальный конец хода у eve (T40). */
 function replyOf(
   turn: {
@@ -413,7 +393,7 @@ function replyOf(
       error: "agent turn returned iva:none",
     };
   }
-  const cause = turnFailureCause(outcome.reason, tr);
+  const cause = describeTurnFailure(outcome.reason, tr);
   return {
     text: fallbackFor(cause),
     error: `agent turn failed: ${outcome.reason}`,
@@ -447,8 +427,14 @@ async function agentOutcome(
   );
   let ownerStopped: boolean | undefined;
   const fallbackFor = (cause: string) => {
-    const note = tr(`Not done: ${cause}.`, `Не выполнено: ${cause}.`);
-    return `${subject(row)}\n\n${note}`;
+    if (isSignal(row)) {
+      const note = tr(`Not done: ${cause}.`, `Не выполнено: ${cause}.`);
+      return `${subject(row)}\n\n${note}`;
+    }
+    return tr(
+      `Reminder ${row.id}: outcome not received — ${cause}.`,
+      `Напоминание ${row.id}: итог не получен — ${cause}.`,
+    );
   };
 
   try {
@@ -464,11 +450,10 @@ async function agentOutcome(
       ownerStopped,
     };
   } catch (error) {
+    const rawError = message(error);
     return {
-      text: fallbackFor(
-        tr(`the turn call failed: ${message(error)}`, `вызов хода упал: ${message(error)}`),
-      ),
-      error: `agent turn failed: ${message(error)}`,
+      text: fallbackFor(describeTurnFailure(rawError, tr)),
+      error: `agent turn failed: ${rawError}`,
     };
   }
 }

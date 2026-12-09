@@ -261,7 +261,9 @@ test("the turn about a failure fails → no throttle; the next run tells it", as
   h.reply = new Error("provider down");
   assert.equal(await runProactiveTick(NOON, h.deps), 1);
   assert.equal(h.prompts.length, 1);
-  assert.deepEqual(h.sent, ["Обзор не собран: provider down."]);
+  assert.deepEqual(h.sent, [
+    "Обзор не собран — итог не получен: ход упал: provider down.",
+  ]);
   h.reply = turn("ещё раз");
   assert.equal(await runProactiveTick(NOON + HOUR, h.deps), 0);
   assert.equal(h.prompts.length, 2, "a failure: a double, not silence");

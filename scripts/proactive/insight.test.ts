@@ -64,8 +64,8 @@ for (const english of [false, true])
       {
         source: "insight",
         part: english
-          ? "The review was not prepared: localized upstream failure."
-          : "Обзор не собран: localized upstream failure.",
+          ? "The review was not prepared — outcome not received: the turn failed: localized upstream failure."
+          : "Обзор не собран — итог не получен: ход упал: localized upstream failure.",
       },
     ]);
     assert.equal(readState(h).insight?.draft, "");
@@ -280,7 +280,14 @@ test("6. the claim not written: no turn, exit 1; a failed turn exits 0, logs and
     const cause = reply instanceof Error ? "502" : "x";
     assert.deepEqual(
       f.sent,
-      failed ? [{ part: `Обзор не собран: ${cause}.`, source: "insight" }] : [],
+      failed
+        ? [
+            {
+              part: `Обзор не собран — итог не получен: ход упал: ${cause}.`,
+              source: "insight",
+            },
+          ]
+        : [],
     );
   }
 });
@@ -834,8 +841,8 @@ for (const english of [false, true])
       h.sent.map((s) => s.part),
       [
         english
-          ? "The review was not prepared: upstream failure."
-          : "Обзор не собран: upstream failure.",
+          ? "The review was not prepared — outcome not received: the turn failed: upstream failure."
+          : "Обзор не собран — итог не получен: ход упал: upstream failure.",
       ],
     );
   });

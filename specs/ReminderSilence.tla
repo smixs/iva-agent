@@ -1,37 +1,69 @@
 ---- MODULE ReminderSilence ----
 EXTENDS Naturals
-CONSTANTS IgnoreTool, DropAnswer
-VARIABLES now, lastEvent, pending, until, stopped, cause, answer, kept
-vars == <<now, lastEvent, pending, until, stopped, cause, answer, kept>>
-\* readTurnStream: two parallel callIds; silence=2, tool timeout=4, grace=2.
-\* Tool effects and session reset are in TurnLifecycle; this refines its Expire guard.
-Init == /\ now = 0 /\ lastEvent = 0 /\ pending = {}
-        /\ until = [id \in {1,2} |-> 0] /\ stopped = FALSE /\ cause = ""
-        /\ answer = FALSE /\ kept = FALSE
-Request(id) == /\ ~stopped /\ id \notin pending /\ now = 0
-               /\ pending' = pending \cup {id} /\ until' = [until EXCEPT ![id] = now+6]
-               /\ lastEvent' = now /\ UNCHANGED <<now, stopped, cause, answer, kept>>
-Result(id) == /\ ~stopped /\ id \in pending
-              /\ pending' = pending \ {id} /\ lastEvent' = now
-              /\ UNCHANGED <<now, until, stopped, cause, answer, kept>>
-Tick == /\ ~stopped /\ now < 8 /\ now' = now+1
-        /\ UNCHANGED <<lastEvent, pending, until, stopped, cause, answer, kept>>
-Expire == /\ ~stopped /\ now >= lastEvent+2
-          /\ (IgnoreTool \/ \A id \in pending: now >= until[id])
-          /\ stopped' = TRUE /\ cause' = "silence"
-          /\ kept' = (answer /\ ~DropAnswer)
-          /\ UNCHANGED <<now, lastEvent, pending, until, answer>>
-Deadline == /\ ~stopped /\ now >= 3 /\ stopped' = TRUE /\ cause' = "deadline"
+CONSTANTS SilenceCut, DropAnswer, SendRawOnAbort
+VARIABLES now, workUntil, stopped, cause, answer, kept, delivered
+vars == <<now, workUntil, stopped, cause, answer, kept, delivered>>
+\* readTurnStream + fire.ts (REMINDER-SILENCE-L5, T2455, D4849, путь A):
+\* Сторож тишины удалён (SilenceCut = FALSE): ход кончается только ответом, ошибкой/закрытием
+\* потока, сроком proactive (Deadline) или стопом владельца (OwnerStop).
+\* Шаг времени = 60 с; прежний порог тишины = 180 с; живая работа 09:13 (r-e53a1d) = 240 с.
+SilenceThreshold == 180
+WorkDuration == 240
+MaxNow == 300
+
+Init == /\ now = 0 /\ workUntil = WorkDuration
+        /\ stopped = FALSE /\ cause = ""
+        /\ answer = FALSE /\ kept = FALSE /\ delivered = "none"
+
+Tick == /\ ~stopped /\ now < MaxNow /\ now' = now + 60
+        /\ UNCHANGED <<workUntil, stopped, cause, answer, kept, delivered>>
+
+WriteAnswer == /\ ~stopped /\ ~answer /\ answer' = TRUE
+               /\ delivered' = "answer"
+               /\ UNCHANGED <<now, workUntil, stopped, cause, kept>>
+
+DeliveryOnStop ==
+  IF answer /\ ~DropAnswer THEN "answer"
+  ELSE IF SendRawOnAbort THEN "raw_text"
+  ELSE "outcome_not_received"
+
+\* Только для модели «до» и мутанта «обрыв по тишине» (SilenceCut = TRUE).
+SilenceExpire == /\ SilenceCut /\ ~stopped /\ now >= SilenceThreshold
+                 /\ stopped' = TRUE /\ cause' = "silence"
+                 /\ kept' = (answer /\ ~DropAnswer)
+                 /\ delivered' = DeliveryOnStop
+                 /\ UNCHANGED <<now, workUntil, answer>>
+
+\* P2 (D4849): зависание/сбой завершается закрытием потока или ошибкой agy.
+StreamCloseOrError == /\ ~stopped /\ stopped' = TRUE /\ cause' = "error_or_close"
+                      /\ kept' = (answer /\ ~DropAnswer)
+                      /\ delivered' = DeliveryOnStop
+                      /\ UNCHANGED <<now, workUntil, answer>>
+
+\* Стоп владельца (/stop) всегда может завершить ход, включая немой живой процесс.
+OwnerStop == /\ ~stopped /\ stopped' = TRUE /\ cause' = "owner_stop"
+             /\ kept' = (answer /\ ~DropAnswer)
+             /\ delivered' = (IF answer /\ ~DropAnswer THEN "answer" ELSE "cancelled")
+             /\ UNCHANGED <<now, workUntil, answer>>
+
+Deadline == /\ ~stopped /\ now >= 180 /\ stopped' = TRUE /\ cause' = "deadline"
             /\ kept' = (answer /\ ~DropAnswer)
-            /\ UNCHANGED <<now, lastEvent, pending, until, answer>>
-WriteAnswer == /\ ~stopped /\ ~answer /\ answer' = TRUE /\ lastEvent' = now
-               /\ UNCHANGED <<now, pending, until, stopped, cause, kept>>
-Next == (\E id \in {1,2}: Request(id) \/ Result(id)) \/ Tick \/ Expire \/ Deadline \/ WriteAnswer
+            /\ delivered' = DeliveryOnStop
+            /\ UNCHANGED <<now, workUntil, answer>>
+
+Next == Tick \/ WriteAnswer \/ SilenceExpire \/ StreamCloseOrError \/ OwnerStop \/ Deadline
 Spec == Init /\ [][Next]_vars
-ToolWait == stopped /\ cause = "silence" => \A id \in pending: now >= until[id]
-IdleBound == now >= lastEvent+2 /\ pending = {} /\ ~stopped => ENABLED Expire
-ToolBound == now >= 6 /\ now >= lastEvent+2 /\ ~stopped => ENABLED Expire
-DeadlineWins == now >= 3 /\ ~stopped => ENABLED Deadline
-\* Написанный ответ не выбрасывается ни сторожом тишины, ни сроком.
+
+\* P1 (D4849): обрыва по тишине нет; работа 240 с не режется на 180 с.
+NoSilenceAbort == ~(stopped /\ cause = "silence")
+LiveWorkProtected == stopped /\ cause = "silence" => now >= workUntil
+\* P2 (D4849): закрытие потока / ошибка agy и /stop владельца всегда доступны для завершения хода.
+ErrorEndsTurn == ~stopped => ENABLED StreamCloseOrError
+OwnerCanStop == ~stopped => ENABLED OwnerStop
+DeadlineWins == now >= 180 /\ ~stopped => ENABLED Deadline
+\* Написанный ответ не выбрасывается при остановке.
 AnswerKept == stopped /\ answer => kept
+\* P3: при обрыве или сбое без готового ответа владелец получает «итог не получен», не сырой текст.
+NoRawTextOnAbort ==
+  stopped /\ ~kept /\ cause # "owner_stop" => delivered = "outcome_not_received"
 ====

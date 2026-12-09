@@ -113,9 +113,11 @@ for (const id of ["r-failure", "signal-failure"]) {
       log: () => {},
     });
     assert.equal(exit, 0);
-    // И Signal, и Reminder называют причину словами; запасной текст доставляется.
+    // Reminder отдаёт прямую строку «итог не получен», Signal сохраняет текст данных плагина.
     assert.deepEqual(sent, [
-      `${text}\n\nНе выполнено: ход упал: ${failure}.`,
+      id.startsWith("signal-")
+        ? `${text}\n\nНе выполнено: ход упал: ${failure}.`
+        : `Напоминание ${id}: итог не получен — ход упал: ${failure}.`,
     ]);
     const row = (await list()).find((row) => row.id === id);
     assert.equal(row?.delivered, true); // The fallback itself was delivered.
@@ -210,7 +212,9 @@ for (const kind of ["watch", "brief", "insight"] as const) {
       },
     });
     assert.deepEqual(turns, [kind]);
-    assert.deepEqual(sent, [`Обзор не собран: ${failure}.`]);
+    assert.deepEqual(sent, [
+      `Обзор не собран — итог не получен: ход упал: ${failure}.`,
+    ]);
     assert.equal(code, kind === "insight" ? 0 : 1);
     assert.ok(logs.some((line) => line.includes(failure)));
   });

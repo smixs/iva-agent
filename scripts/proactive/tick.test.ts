@@ -66,7 +66,7 @@ test("empty-response turn.failed tells the owner the Watch failure cause", async
   ]);
   assert.equal(await runProactiveTick(NOON, h.deps), 1);
   assert.deepEqual(h.sent, [
-    "Обзор не собран: The model did not return a response.",
+    "Обзор не собран — итог не получен: ход упал: The model did not return a response.",
   ]);
   assert.ok(
     h.logs.includes(
@@ -674,7 +674,9 @@ for (const [name, reply] of [
     h.reply = reply;
     assert.equal(await runProactiveTick(NOON, h.deps), 1);
     assert.deepEqual(h.sent, [
-      `Обзор не собран: ${name === "throws" ? "no activity for 180000ms" : "provider down"}.`,
+      name === "throws"
+        ? "Обзор не собран — итог не получен: ход молчал слишком долго."
+        : "Обзор не собран — итог не получен: ход упал: provider down.",
     ]);
     assert.equal(readState(h).seen["tg:1"]?.reported, true);
     assert.ok(h.logs.some((l) => /watch turn failed/u.test(l)));
@@ -965,7 +967,9 @@ test(
     assert.deepEqual(kinds, ["brief"], "Watch did not wake the model");
     assert.equal(h.checks, 0, "Watch did not even check its sources");
     assert.ok(h.logs.includes(`proactive: brief turn failed: ${DEADLINE}`));
-    assert.deepEqual(h.sent, [`Обзор не собран: ${DEADLINE}.`]);
+    assert.deepEqual(h.sent, [
+      "Обзор не собран — итог не получен: ход не уложился в срок.",
+    ]);
   },
 );
 
@@ -1393,8 +1397,8 @@ for (const english of [false, true])
     assert.equal(await runProactiveTick(NOON, h.deps), 1);
     assert.deepEqual(h.sent, [
       english
-        ? "The review was not prepared: upstream failure."
-        : "Обзор не собран: upstream failure.",
+        ? "The review was not prepared — outcome not received: the turn failed: upstream failure."
+        : "Обзор не собран — итог не получен: ход упал: upstream failure.",
     ]);
   });
 

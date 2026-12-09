@@ -36,6 +36,7 @@ import {
   type Translate,
 } from "../lib/notice-policy.ts";
 import {
+  describeTurnFailure,
   failedTurnOutcome,
   isQuietReply,
   reminderClientOptions,
@@ -939,11 +940,12 @@ async function turnText(
     log(`proactive: ${what} turn failed: ${cause}`);
     if (!turn.cancelled) {
       const tr = await deps.translate();
+      const reasonText = describeTurnFailure(cause, tr);
       await deliver(
         plainParts([
           tr(
-            `The review was not prepared: ${cause}.`,
-            `Обзор не собран: ${cause}.`,
+            `The review was not prepared — outcome not received: ${reasonText}.`,
+            `Обзор не собран — итог не получен: ${reasonText}.`,
           ),
         ]),
         (part) => deps.send(part, what),

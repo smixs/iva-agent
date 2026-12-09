@@ -59,7 +59,7 @@ const createClient = () =>
 const turnResult = await turn.runReminderTurn(
   "текст",
   { host: "http://127.0.0.1:1", auth: { bearer: () => Promise.resolve("b") } },
-  { createClient, inactivityMs: 1000 },
+  { createClient },
 );
 const reported = [];
 const cmd = cli.createRemindCommand(
