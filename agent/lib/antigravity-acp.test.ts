@@ -19,6 +19,8 @@ import type {
 import type { ModelMessage } from "ai";
 import fc from "fast-check";
 import { compactMessages, renderResumptionReplay } from "eve/core/compaction";
+import { ToolBroker } from "eve/core/tool-broker";
+import { runToolLoop } from "eve/core/tool-loop";
 import { MAX_ATTACHED_IMAGES } from "./attachment-ref.ts";
 import {
   ACP_SESSIONS_FILENAME,
@@ -255,6 +257,21 @@ function handleRequest(msg) {
           },
         });
       }
+      if (config.hangingToolCall) {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "task-29",
+              title: "bash: iva trace tail -n 5",
+              status: "in_progress",
+            },
+          },
+        });
+      }
       const textChunks = config.textChunks ?? ["Hello ", "from ACP!"];
       for (const chunk of textChunks) {
         send({
@@ -265,6 +282,19 @@ function handleRequest(msg) {
             update: {
               sessionUpdate: "agent_message_chunk",
               content: { type: "text", text: chunk },
+            },
+          },
+        });
+      }
+      if (config.usageUpdate) {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "usage_update",
+              usage: { inputTokens: 800, outputTokens: 40 },
             },
           },
         });
@@ -387,6 +417,8 @@ type FakeServerConfig = {
   readonly promptDelayMs?: number;
   readonly requestPermission?: boolean;
   readonly hangUntilCancel?: boolean;
+  readonly hangingToolCall?: boolean;
+  readonly usageUpdate?: boolean;
   readonly ignoreCancel?: boolean;
   readonly spawnGrandchild?: boolean;
 };
@@ -2948,7 +2980,7 @@ test("property: buildAcpChildEnv strictly enforces allowlist and always augments
   );
 });
 
-test("tool_call, tool_call_update, and plan emit reasoning progress and keep long turns alive past promptTimeoutMs", async () => {
+test("P2: a turn with an early draft and a background tool continues after the tool finishes", async () => {
   resetAcpRuntimeForTests();
   const dir = mkdtempSync(join(tmpdir(), "iva-acp-activity-"));
   const fakeScript = join(dir, "fake-acp-activity.mjs");
@@ -2969,12 +3001,13 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id: msg.id, result: {} });
   } else if (msg.method === "session/prompt") {
     const sid = msg.params.sessionId;
-    // Emit 4 activity updates spaced 120ms apart (total 480ms > 300ms promptTimeoutMs)
+    // Emit an early draft, then background-tool activity spaced so the turn crosses the 300ms promptTimeoutMs.
+    setTimeout(() => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Черновик. " } } } }), 50);
     setTimeout(() => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "plan", entries: [{ content: "Check inbox", status: "in_progress" }] } } }), 100);
     setTimeout(() => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc1", title: "memory_search", status: "in_progress" } } }), 220);
     setTimeout(() => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc1", title: "memory_search", status: "completed" } } }), 340);
     setTimeout(() => {
-      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "<!-- iva:none -->\\nall quiet" } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Итог после продолжения" } } } });
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
     }, 440);
   }
@@ -3008,8 +3041,8 @@ rl.on("line", (line) => {
     assert.match(reasoning, /\[plan\] Check inbox/u);
     assert.match(reasoning, /\[tool\] memory_search \(in_progress\)/u);
     assert.match(reasoning, /\[tool\] memory_search \(completed\)/u);
-    // Tool progress must never pollute the final reply text (preserves <!-- iva:none -->)
-    assert.equal(text, "<!-- iva:none -->\nall quiet");
+    // Tool progress must never pollute the reply text, and the early draft is not treated as final.
+    assert.equal(text, "Черновик. Итог после продолжения");
   } finally {
     await shutdownAllAcpProcesses();
     rmSync(dir, { recursive: true, force: true });
@@ -3063,6 +3096,101 @@ rl.on("line", (line) => {
   } finally {
     await shutdownAllAcpProcesses();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("L6 regression: a prompt timeout after the answer started is not retried and closes the hanging ACP work", async () => {
+  resetAcpRuntimeForTests();
+  const harness = createHarness({
+    hangUntilCancel: true,
+    hangingToolCall: true,
+    usageUpdate: true,
+    textChunks: ["Договорённости проверены: новых нет."],
+  });
+  const broker = new ToolBroker({ spillDir: join(harness.dir, "spill") });
+  const abortController = new AbortController();
+  const emitted: Array<{ readonly type: string; readonly data?: unknown }> = [];
+  const emit = (event: { readonly type: string; readonly data?: unknown }) => {
+    emitted.push(event);
+  };
+  const grant = broker.issueGrant({
+    sessionId: "l6-session",
+    turnId: "turn_0",
+    auth: null,
+    channelKind: "http",
+    abortController,
+    skills: new Map(),
+    emit,
+  });
+
+  try {
+    const model = makeAntigravityAcpModel("gemini-4-neon", {
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+      dataDir: harness.dataDir,
+      cwd: harness.dir,
+      promptTimeoutMs: 120,
+      cancelGraceMs: 30,
+      exitGraceMs: 100,
+    });
+    const started = Date.now();
+
+    await assert.rejects(
+      runToolLoop({
+        sessionId: "l6-session",
+        turnId: "turn_0",
+        messages: [{ role: "user", content: "check promises" }],
+        systemPrompt: "Iva",
+        broker,
+        grant,
+        brokerUrl: "http://127.0.0.1:0",
+        compaction: { compactionEpoch: 0 },
+        resolveStepModel: () =>
+          Promise.resolve({
+            model,
+            contextWindowTokens: 200_000,
+            compactionThresholdTokens: 160_000,
+          }),
+        maxSteps: 3,
+        emit,
+      }),
+      /session\/prompt timed out/u,
+    );
+
+    const elapsed = Date.now() - started;
+    const logs = harness.readLogs();
+    assert.equal(
+      logs.filter((entry) => entry.event === "prompt_start").length,
+      1,
+      "the answered prompt attempt is not repeated twice more",
+    );
+    assert.ok(
+      elapsed < 5_000,
+      `one prompt threshold closes the turn, elapsed=${String(elapsed)}ms`,
+    );
+    const boot = logs.find((entry) => entry.event === "boot");
+    assert.ok(boot !== undefined);
+    assert.equal(
+      await waitForPidDeath(Number(boot.pid)),
+      true,
+      "the ACP process group is closed",
+    );
+    const draft = emitted
+      .filter((event) => event.type === "message.appended")
+      .map((event) => {
+        const data = event.data as { readonly delta?: unknown; readonly messageDelta?: unknown } | undefined;
+        return typeof data?.delta === "string"
+          ? data.delta
+          : typeof data?.messageDelta === "string"
+            ? data.messageDelta
+            : "";
+      })
+      .join("");
+    assert.equal(draft, "Договорённости проверены: новых нет.");
+  } finally {
+    broker.revokeGrant(grant.token);
+    await shutdownAllAcpProcesses();
+    harness.cleanup();
   }
 });
 

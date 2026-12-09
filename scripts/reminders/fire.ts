@@ -125,6 +125,8 @@ type Outcome = {
   /** Ход погашен снаружи (/stop): отправлять нечего и не нужно. */
   readonly cancelled?: boolean;
   readonly ownerStopped?: boolean;
+  /** К отказу приложен уже написанный черновик; журнал называет это явно для живой проверки. */
+  readonly draftAttached?: boolean;
   /**
    * Ход явно решил промолчать (`<!-- iva:none -->`): итог для журнала и факта строки,
    * владельцу не отправляется ничего. Назван — значит молчание, пустая строка тоже.
@@ -359,6 +361,7 @@ function replyOf(
   turn: {
     readonly outcome: TurnOutcome;
     readonly cancelled?: boolean;
+    readonly draft?: string;
   },
   fallbackFor: (cause: string) => string,
   allowQuiet: boolean,
@@ -394,9 +397,14 @@ function replyOf(
     };
   }
   const cause = describeTurnFailure(outcome.reason, tr);
+  const draft = turn.draft?.trim() ?? "";
   return {
-    text: fallbackFor(cause),
+    text:
+      draft === ""
+        ? fallbackFor(cause)
+        : `${fallbackFor(cause)}\n\n${tr("What was written", "Что успел написать")}: ${draft}`,
     error: `agent turn failed: ${outcome.reason}`,
+    draftAttached: draft !== "",
   };
 }
 
@@ -516,7 +524,10 @@ async function recordFact(
 
 /** Провал хода виден в журнале, а не только в строке: docs/reminders.md обещает его там. */
 function noteTurnFailure(row: Reminder, outcome: Outcome, deps: Wiring): void {
-  if (outcome.error !== null) deps.log(`reminders: ${row.id} ${outcome.error}`);
+  if (outcome.error !== null)
+    deps.log(
+      `reminders: ${row.id} ${outcome.error}${outcome.draftAttached === true ? "; draft attached" : ""}`,
+    );
 }
 
 /** Сломаться могли оба шва: в строку идут обе причины, ни одна не теряется. */

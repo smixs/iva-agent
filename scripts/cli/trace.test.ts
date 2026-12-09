@@ -519,6 +519,7 @@ function commands(
       log: (...args: unknown[]) => printed.push(args.map(String).join(" ")),
       hostName: () => "c1",
       userName: () => "shima",
+      stdoutIsTTY: () => true,
       follow: () => Promise.resolve(),
       ...extra,
     },
@@ -701,14 +702,14 @@ test("help prints in both languages and an unknown subcommand names the three", 
   for (const args of [[], ["help"], ["--help"], ["-h"]]) {
     const { cmdTrace, out } = commands(root);
     await cmdTrace(args);
-    assert.match(out(), /iva trace tail \[--since N\]/u, args.join(" "));
+    assert.match(out(), /iva trace tail \[-n N\] \[--since N\] \[--follow\]/u, args.join(" "));
     assert.match(out(), /read the turn journal/u);
   }
 
   const russian = commands(root, { translate: (_en, ru) => ru });
   await russian.cmdTrace(["help"]);
   assert.match(russian.out(), /читать журнал хода/u);
-  assert.match(russian.out(), /сначала N последних строк/u);
+  assert.match(russian.out(), /-n печатает N последних строк/u);
 
   const wrong = commands(root);
   await assert.rejects(
@@ -778,6 +779,65 @@ test("tail without --since starts at the end of the file", async () => {
   await cmdTrace(["tail"]);
 
   assert.deepEqual(printed, []);
+});
+
+test("tail -n outside a terminal prints the requested tail once and exits", async () => {
+  let followed = false;
+  const { cmdTrace, printed } = commands(home(), {
+    now: () => new Date("2026-08-17T12:00:00.000Z"),
+    stdoutIsTTY: () => false,
+    follow: () => {
+      followed = true;
+      return Promise.resolve();
+    },
+  });
+
+  await cmdTrace(["tail", "-n", "2"]);
+
+  assert.deepEqual(printed, [
+    "09:32:18  turn_12         gate.outbound             clean=true chars=36  text: В Ташкенте +34, ясно. Вечером ветер.",
+    "09:32:19  turn_12         outbox.delivered          ok=true chars=36 480ms",
+  ]);
+  assert.equal(followed, false);
+});
+
+test("tail -n in a terminal exits without --follow and follows with it", async () => {
+  for (const [args, expected] of [
+    [["tail", "-n", "1"], false],
+    [["tail", "-n", "1", "--follow"], true],
+  ] as const) {
+    let followed = false;
+    const { cmdTrace, printed } = commands(home(), {
+      now: () => new Date("2026-08-17T12:00:00.000Z"),
+      stdoutIsTTY: () => true,
+      follow: () => {
+        followed = true;
+        return Promise.resolve();
+      },
+    });
+
+    await cmdTrace(args);
+
+    assert.equal(printed.length, 1, args.join(" "));
+    assert.equal(followed, expected, args.join(" "));
+  }
+});
+
+test("tail in a pipe prints the Unix default of ten lines once and exits", async () => {
+  let followed = false;
+  const { cmdTrace, printed } = commands(home(), {
+    now: () => new Date("2026-08-17T12:00:00.000Z"),
+    stdoutIsTTY: () => false,
+    follow: () => {
+      followed = true;
+      return Promise.resolve();
+    },
+  });
+
+  await cmdTrace(["tail"]);
+
+  assert.equal(printed.length, 10);
+  assert.equal(followed, false);
 });
 
 test("tail waits on a journal that does not exist yet and says so", async () => {

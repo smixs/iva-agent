@@ -25,8 +25,9 @@ Only one lifecycle command is accepted at a time; read its result before request
 - `iva doctor` in a turn prints the complete read-only diagnosis; repairs belong to the owner in a terminal.
 - Перезапуск, обновление, откат — только `iva <глагол>`: он сам отложит действие до конца хода; systemctl/launchctl/pkill по Иве из хода убивают ответ.
 - `iva diagnose` — read-only; in a turn only through `report-problem`.
-- `iva logs`, `iva trace tail` — they follow forever and end only on the bash
-  timeout. Use `journalctl … --no-pager -n N` and `iva trace show`.
+- `iva logs` follows forever and ends only on the bash timeout. Use
+  `journalctl … --no-pager -n N`, `iva trace tail -n N` (prints and exits) and
+  `iva trace show`.
 - `iva proactive on|off|set`, `iva jobs ack` — they change state; only on the
   owner's word.
 

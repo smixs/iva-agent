@@ -243,7 +243,7 @@ async function fireAndFill(
         : ["scripts/reminders/fire.ts", row.id],
       root,
       nodeBin,
-      // Commands have a deadline; prompt turns keep their inactivity watchdog.
+      // Commands have a deadline; prompt turns have no wall-clock cap or silence watchdog.
       timeoutMs: command ? commandTimeoutMs(row) + 10_000 : null,
       killGraceMs: command ? 0 : undefined,
       log,
