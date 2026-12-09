@@ -308,6 +308,12 @@ test(
       run: commandRunner(false),
     });
     assert.deepEqual(built, { ok: true });
+    // A mount that throws on load costs its own plugin, not the agent.
+    write(
+      dir,
+      "agent/extensions/broken.ts",
+      'throw new Error("broken plugin");\n',
+    );
 
     const app = await loadAgentApp(dir);
     const tool = app.tools.get("demo__x");
