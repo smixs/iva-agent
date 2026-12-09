@@ -139,7 +139,7 @@ Marked(t) ==
 \* turn 1's runSessionTurn returned (queue chain server.ts:664-694).
 StartTurn(t) ==
   /\ core[t] = "none"
-  /\ t = 1 \/ (core[t - 1] = "ended" /\ h["boundary"][t - 1] # "off")
+  /\ IF t = 1 THEN TRUE ELSE core[t - 1] = "ended" /\ h["boundary"][t - 1] # "off"
   /\ Gate
   /\ core' = [core EXCEPT ![t] = "running"]
   /\ h' = [h EXCEPT !["started"][t] = "wait"]

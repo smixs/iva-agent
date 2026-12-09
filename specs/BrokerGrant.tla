@@ -75,7 +75,7 @@ Revoke(i) ==   \* tool-broker.ts:258-264: only a grant still in the map is abort
 \* queue server.ts:664-694).
 BeginTurn(i) ==
   /\ ph[i] = "before"
-  /\ i = 1 \/ ph[i - 1] = "ended"
+  /\ IF i = 1 THEN TRUE ELSE ph[i - 1] = "ended"
   /\ ph' = [ph EXCEPT ![i] = "live"]
   /\ UNCHANGED <<g, exp, aborted, clock, calls, todo, addedIn, refusedLive, lateRun>>
 
