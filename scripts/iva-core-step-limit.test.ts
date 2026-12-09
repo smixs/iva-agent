@@ -4,7 +4,13 @@
 // несёт reason "step-limit". Модель: specs/SessionTurn.tla, инварианты NoDanglingToolCalls, LimitNamed.
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -46,8 +52,12 @@ export default { model, limits: { maxStepsPerTurn: 2 } };
 
 async function startFixture() {
   const appDir = mkdtempSync(join(tmpdir(), "iva-step-limit-"));
-  for (const dir of ["channels", "tools"]) mkdirSync(join(appDir, "agent", dir), { recursive: true });
-  symlinkSync(join(process.cwd(), "node_modules"), join(appDir, "node_modules"));
+  for (const dir of ["channels", "tools"])
+    mkdirSync(join(appDir, "agent", dir), { recursive: true });
+  symlinkSync(
+    join(process.cwd(), "node_modules"),
+    join(appDir, "node_modules"),
+  );
   const bearer = "step-limit-test";
   writeFileSync(
     join(appDir, "agent", "tools", "noop.ts"),
@@ -73,10 +83,17 @@ export default eveChannel({
   const prevProbe = process.env.IVA_HEALTH_PROBE;
   process.env.ASSISTANT_DATA_DIR = join(appDir, "data");
   process.env.IVA_HEALTH_PROBE = "1";
-  const srv = await startIvaServer({ rootDir: appDir, host: "127.0.0.1", port: 0 });
+  const srv = await startIvaServer({
+    rootDir: appDir,
+    host: "127.0.0.1",
+    port: 0,
+  });
   return {
     calls,
-    client: new Client({ host: `http://127.0.0.1:${String(srv.port)}`, auth: { bearer } }),
+    client: new Client({
+      host: `http://127.0.0.1:${String(srv.port)}`,
+      auth: { bearer },
+    }),
     close: async () => {
       await srv.close();
       delete g.__stepLimitCalls;
@@ -89,28 +106,45 @@ export default eveChannel({
   };
 }
 
-async function drain(stream: AsyncIterable<MessageStreamEvent>): Promise<MessageStreamEvent[]> {
+async function drain(
+  stream: AsyncIterable<MessageStreamEvent>,
+): Promise<MessageStreamEvent[]> {
   const out: MessageStreamEvent[] = [];
   for await (const ev of stream) out.push(ev);
   return out;
 }
 
-const data = (e: MessageStreamEvent | undefined) => (e?.data ?? {}) as Record<string, unknown>;
+const data = (e: MessageStreamEvent | undefined) =>
+  (e?.data ?? {}) as Record<string, unknown>;
 
 test("a turn at the step limit ends with a tool-free summary step and turn.completed reason step-limit", async () => {
   const fx = await startFixture();
   try {
-    const created = await fx.client.sessions.create({ message: "do the long job" });
+    const created = await fx.client.sessions.create({
+      message: "do the long job",
+    });
     const evs = await drain(created.response);
     const steps = evs.filter((e) => e.type === "step.completed");
-    assert.deepEqual(steps.map((e) => data(e).finishReason), ["tool-calls", "stop"]);
+    assert.deepEqual(
+      steps.map((e) => data(e).finishReason),
+      ["tool-calls", "stop"],
+    );
     // Последний вызов модели — без инструментов и с указанием назвать предел.
-    assert.deepEqual(fx.calls.map((c) => c.tools > 0), [true, false]);
-    assert.match(fx.calls[1]?.lastUser ?? "", /Step limit of this turn reached \(2 steps\)/u);
+    assert.deepEqual(
+      fx.calls.map((c) => c.tools > 0),
+      [true, false],
+    );
+    assert.match(
+      fx.calls[1]?.lastUser ?? "",
+      /Step limit of this turn reached \(2 steps\)/u,
+    );
     const final = evs.filter((e) => e.type === "message.completed").at(-1);
     assert.equal(data(final).finishReason, "stop");
     assert.match(String(data(final).message), /^summary /u);
-    assert.equal(data(evs.find((e) => e.type === "turn.completed")).reason, "step-limit");
+    assert.equal(
+      data(evs.find((e) => e.type === "turn.completed")).reason,
+      "step-limit",
+    );
     assert.equal(evs.at(-1)?.type, "session.waiting");
 
     // Ход, кончившийся до предела, предел не называет; указание не осталось в истории.
