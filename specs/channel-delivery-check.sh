@@ -1,8 +1,9 @@
 #!/bin/sh
-# ChannelDelivery: what iva-core does with the Telegram channel handlers (ChannelDelivery.cfg,
-# green), eve's promise (ChannelDelivery-eve.cfg, green), the findings on the current code
-# (red with the named rule, docs/state-machines/findings/delivery-auth-hooks.md) and the broken
-# variants of the rules the code keeps (red). Exit 0 only when every config gives its verdict.
+# ChannelDelivery: what iva-core did with the Telegram channel handlers before T2382
+# (ChannelDelivery.cfg, green), eve's promise (ChannelDelivery-eve.cfg, green), the findings on
+# that code (red with the named rule, docs/state-machines/findings/delivery-auth-hooks.md), the
+# broken variants of the rules it keeps (red), and the delivery chain returned in T2382
+# (ChannelDelivery-queue.cfg, green; its mutant red). Exit 0 only when every config gives its verdict.
 set -eu
 cd "$(dirname "$0")"
 . ./tlc-result.sh
@@ -36,4 +37,7 @@ check ChannelDelivery-left-running NothingLeftRunning
 check ChannelDelivery-reply-before-idle ReplyBeforeIdle
 check ChannelDelivery-end-by-session EndClearsOwnTurnOnly
 check ChannelDelivery-mark-without-reply MarkOnlyAfterReply
+check ChannelDelivery-retold OutcomeNotRetold
+check ChannelDelivery-queue none
+check ChannelDelivery-queue-no-wait OutcomeNotRetold
 [ "$failed" -eq 0 ]
