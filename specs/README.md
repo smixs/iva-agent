@@ -342,6 +342,15 @@ Witnesses must fail: `-staleack` (the removal writes the snapshot of the pass wi
 specs/queue-drain-check.sh
 ```
 
+## SessionInbox
+
+`SessionInbox.tla` models the session inbox of iva-core at commit `75548b70` (R280-B INBOX, T2338): what happens to an owner's message that `send()` accepts while a turn or `/compact` of the same session runs. It starts where `QueueDrain.tla` ends (the Bridge got 204 and dropped the message) and covers the promise chain `sessionQueues`, the synchronous prologue of a turn that writes the message to the history, `steer`/`queue`/no policy, `/stop`, `/new` (a new session for the chat), `/compact`, a planned restart that waits for an idle chat (`DeferredRestart.tla`) and a crash at any moment. Each action names its lines in `packages/iva-core/src`. `SessionInbox.cfg` (iva-core) holds `OneAtATime`, `FifoOrder`, `NoLoss`, `NoDoubleTurn` and `SteerCancelsActive`; `SessionInbox-eve.cfg` (eve's semantics: coalescing, default `steer`, a durable inbox) holds all eight invariants. Four configurations of the code break eve's promises (findings F1–F4 in `docs/state-machines/findings/inbox.md`): a crash loses a message waiting behind a turn (`-crash`, `NoLoss`), messages that arrive during a turn get a turn each (`-coalesce`, `Coalesced`), `steer` does not preempt a turn waiting in the chain (`-steer`, `SteerPreempts`), and a send without a policy does not preempt (`-nopolicy`, `SteerCancelsActive`). Witnesses must fail: `-nochain`, `-steerjump`, `-pushlate`, `-restart-busy`, `-requeue`, `-nosteer`. `specs/repro/session-inbox-repro.mjs` replays F1–F4 and the holding promises on the real server. The skill is `specs/skills/iva-verify-inbox/SKILL.md`.
+
+```sh
+specs/session-inbox-check.sh
+node specs/repro/session-inbox-repro.mjs
+```
+
 ## UserbotLogin
 
 `UserbotLogin.tla` models the QR login of the userbot proxy (`services/telegram-userbot/onboarding.py`): one account, one process, one Telegram auth key. The proxy holds the phase in memory (`idle`, `starting`, `waiting`, `password_needed`, `authorized`, `expired`, `error`, `interrupted`) and one marker file on disk, `telegram-userbot.login`, beside the session file. Telegram holds its own side of the login for the auth key. The owner scans the QR, may be asked for the cloud password and may mistype it, the QR expires, Telegram names a flood wait, the session file disappears, the owner signs the session out from another device, and the unit restarts the proxy at any step. The phase that is told is `Login.phase()`: Telegram's answer first, the phase in memory otherwise. Every call of `qr_login_password` reaches Trace (`agent/hooks/trace.ts`) before the proxy answers it.
