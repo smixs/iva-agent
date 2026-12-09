@@ -15,7 +15,6 @@ check() {
 }
 check ReminderSilence none \
   && check ReminderSilence-before LiveWorkProtected \
-  && check ReminderSilence-mut-ignore-live-work LiveWorkProtected \
+  && check ReminderSilence-mut-silence-abort NoSilenceAbort \
   && check ReminderSilence-mut-raw-text-on-abort NoRawTextOnAbort \
-  && check ReminderSilence-ignore-tool ToolWait \
   && check ReminderSilence-drop-answer AnswerKept

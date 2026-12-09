@@ -647,18 +647,11 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           const current = sessions.get(record.id);
           return current === record && current.status !== "reset";
         },
-        onProgress: (label, phase, meta) => {
+        onProgress: (label, phase) => {
           emit({
             type: "action.partial",
             timestamp: new Date().toISOString(),
-            data: {
-              turnId,
-              sessionId: record.id,
-              label,
-              phase,
-              ...(meta?.callId !== undefined ? { callId: meta.callId } : {}),
-              ...(meta?.waitMs !== undefined ? { waitMs: meta.waitMs } : {}),
-            },
+            data: { turnId, sessionId: record.id, label, phase },
           });
         },
       });

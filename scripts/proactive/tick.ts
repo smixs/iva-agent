@@ -1575,10 +1575,7 @@ export async function main(
       ],
       birthdays,
       runTurn: async (prompt, kind, signal) =>
-        runReminderTurn(prompt, reminderClientOptions(env, kind), {
-          env,
-          signal,
-        }),
+        runReminderTurn(prompt, reminderClientOptions(env, kind), { signal }),
       signal: runDeadline(env[JOB_STOP_AT_ENV]),
       send: (part, source, options) =>
         sendTelegramHtml(token, chat, part, {

@@ -18,14 +18,7 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  accessSync,
-  constants,
-  readdirSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
-import { homedir } from "node:os";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type {
@@ -179,12 +172,7 @@ export type AntigravityAcpModelOptions = {
   readonly onProgress?: (
     label: string,
     phase: "started" | "completed" | "failed",
-    meta?: { readonly callId?: string; readonly waitMs?: number },
   ) => void;
-  /** Override Antigravity brain directory for subagent liveness checks (tests only). */
-  readonly brainDir?: string;
-  /** Poll interval for tracked subagent transcript progress in ms (default 30_000). */
-  readonly subagentPollMs?: number;
 };
 
 const VALID_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -1029,7 +1017,6 @@ type PendingRpc = {
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
-  waitUntilMs?: number;
 };
 
 function isAuthRequiredError(code: unknown, message: string): boolean {
@@ -1299,26 +1286,14 @@ class AcpProcess {
     return timer;
   }
 
-  touchActivity(extraWaitMs = 0): void {
-    const now = Date.now();
+  private touchActivity(): void {
     for (const entry of this.pending.values()) {
       if (!entry.resetOnActivity) continue;
-      if (extraWaitMs > 0) {
-        entry.waitUntilMs = Math.max(entry.waitUntilMs ?? 0, now + extraWaitMs);
-      }
-      const remainingWait =
-        entry.waitUntilMs !== undefined && entry.waitUntilMs > now
-          ? entry.waitUntilMs - now
-          : 0;
-      const nextTimeoutMs = Math.min(
-        2_147_483_647,
-        Math.max(entry.timeoutMs, remainingWait + entry.timeoutMs),
-      );
       clearTimeout(entry.timer);
       entry.timer = this.armTimer(
         entry.id,
         entry.method,
-        nextTimeoutMs,
+        entry.timeoutMs,
         entry.reject,
       );
     }
@@ -1593,131 +1568,6 @@ function formatAcpActivityProgress(
   return status
     ? `[tool] ${title.slice(0, 120)} (${status})\n`
     : `[tool] ${title.slice(0, 120)}\n`;
-}
-
-const MAX_ACP_WAIT_MS = 2_147_483_647;
-const DEFAULT_SUBAGENT_POLL_MS = 30_000;
-const UUID_EXACT_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const UUID_CONVERSATION_RE =
-  /(?:"conversationId"\s*:\s*"|brain\/)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/giu;
-const TIMER_DURATION_RE =
-  /\bTimer:\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?\b/iu;
-
-function positiveWaitMs(raw: unknown, multiplier = 1): number | undefined {
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num <= 0) return undefined;
-  const ms = Math.round(num * multiplier);
-  return ms > 0 && ms <= MAX_ACP_WAIT_MS ? ms : undefined;
-}
-
-function collectUpdateTexts(update: JsonRecord): string[] {
-  const texts: string[] = [];
-  const push = (value: unknown): void => {
-    if (typeof value === "string" && value.length > 0) texts.push(value);
-  };
-  push(update.title);
-  push(update.rawOutput);
-  if (isRecord(update.rawOutput)) push(JSON.stringify(update.rawOutput));
-  if (Array.isArray(update.content)) {
-    for (const item of update.content) {
-      if (!isRecord(item)) continue;
-      push(item.text);
-      if (isRecord(item.content)) push(item.content.text);
-    }
-  } else if (isRecord(update.content)) {
-    push(update.content.text);
-  }
-  return texts;
-}
-
-export function extractAcpWaitMs(update: JsonRecord): number | undefined {
-  const input = isRecord(update.rawInput)
-    ? update.rawInput
-    : isRecord(update.input)
-      ? update.input
-      : undefined;
-  if (input !== undefined) {
-    const fromSeconds =
-      positiveWaitMs(input.DurationSeconds, 1_000) ??
-      positiveWaitMs(input.durationSeconds, 1_000) ??
-      positiveWaitMs(input.delaySeconds, 1_000);
-    if (fromSeconds !== undefined) return fromSeconds;
-    const fromMs =
-      positiveWaitMs(input.waitMs) ??
-      positiveWaitMs(input.timeoutMs) ??
-      positiveWaitMs(input.delayMs);
-    if (fromMs !== undefined) return fromMs;
-  }
-  for (const text of collectUpdateTexts(update)) {
-    const match = TIMER_DURATION_RE.exec(text);
-    if (match && (match[1] || match[2] || match[3])) {
-      const seconds =
-        Number(match[1] ?? 0) * 3600 +
-        Number(match[2] ?? 0) * 60 +
-        Number(match[3] ?? 0);
-      const parsed = positiveWaitMs(seconds, 1_000);
-      if (parsed !== undefined) return parsed;
-    }
-  }
-  return undefined;
-}
-
-export function extractAcpSubagentIds(
-  update: JsonRecord,
-  selfSessionId?: string,
-): string[] {
-  const found = new Set<string>();
-  const addId = (candidate: string | undefined): void => {
-    if (!candidate) return;
-    const trimmed = candidate.trim().replace(/^"|"$/gu, "");
-    if (!UUID_EXACT_RE.test(trimmed)) return;
-    if (selfSessionId && trimmed === selfSessionId) return;
-    found.add(trimmed);
-  };
-  const input = isRecord(update.rawInput)
-    ? update.rawInput
-    : isRecord(update.input)
-      ? update.input
-      : undefined;
-  if (input !== undefined) {
-    addId(asString(input.TimerCondition));
-    addId(asString(input.Recipient));
-  }
-  for (const text of collectUpdateTexts(update)) {
-    for (const match of text.matchAll(UUID_CONVERSATION_RE)) {
-      addId(match[1]);
-    }
-  }
-  return [...found];
-}
-
-function latestBrainActivityMs(
-  brainRoot: string,
-  conversationId: string,
-): number {
-  const base = join(brainRoot, conversationId, ".system_generated");
-  let latest = 0;
-  const checkPath = (path: string): void => {
-    try {
-      const mtime = statSync(path).mtimeMs;
-      if (mtime > latest) latest = mtime;
-    } catch {
-      /* absent or unreadable */
-    }
-  };
-  checkPath(join(base, "logs", "transcript.jsonl"));
-  checkPath(join(base, "logs", "transcript_full.jsonl"));
-  const tasksDir = join(base, "tasks");
-  checkPath(tasksDir);
-  try {
-    for (const name of readdirSync(tasksDir)) {
-      checkPath(join(tasksDir, name));
-    }
-  } catch {
-    /* tasks dir absent */
-  }
-  return latest;
 }
 
 const THOUGHT_LEVEL_ORDER: readonly AcpThinkingEffort[] = [
@@ -2194,7 +2044,6 @@ async function runAcpTurn(params: {
   let proc: AcpProcess | undefined;
   let acpSessionId: string | undefined;
   let cancelGraceTimer: ReturnType<typeof setTimeout> | undefined;
-  let subagentPollTimer: ReturnType<typeof setInterval> | undefined;
   let onAbort: (() => void) | undefined;
 
   try {
@@ -2250,32 +2099,6 @@ async function runAcpTurn(params: {
     let streamedUsage: AcpUsage | undefined;
     let peakUpdateInputTokens = 0;
     let assistantText = "";
-    const home = (inheritedEnv.HOME ?? homedir()).trim();
-    const brainRoot =
-      modelOptions.brainDir ??
-      (home ? join(home, ".gemini", "antigravity-cli", "brain") : "");
-    const subagentPollMs =
-      modelOptions.subagentPollMs ?? DEFAULT_SUBAGENT_POLL_MS;
-    const trackedSubagents = new Map<string, number>();
-
-    const ensureSubagentWatcher = (): void => {
-      if (subagentPollTimer !== undefined || !brainRoot || subagentPollMs <= 0)
-        return;
-      subagentPollTimer = setInterval(() => {
-        if (!streamingActive || trackedSubagents.size === 0) return;
-        for (const [subId, lastMtime] of trackedSubagents) {
-          const latest = latestBrainActivityMs(brainRoot, subId);
-          if (latest > lastMtime) {
-            trackedSubagents.set(subId, latest);
-            proc?.touchActivity();
-            modelOptions.onProgress?.("работаю с помощником", "started", {
-              callId: `subagent:${subId}`,
-            });
-          }
-        }
-      }, subagentPollMs);
-      subagentPollTimer.unref();
-    };
 
     proc.setNotificationHandler((method, notificationParams) => {
       if (!streamingActive) return;
@@ -2308,37 +2131,7 @@ async function runAcpTurn(params: {
             : status === "completed"
               ? "completed"
               : "started";
-        const callId = asString(update.toolCallId);
-        const waitMs =
-          kind === "plan" || phase === "failed"
-            ? undefined
-            : extractAcpWaitMs(update);
-        if (waitMs !== undefined) {
-          proc?.touchActivity(waitMs);
-        }
-        if (kind !== "plan" && brainRoot) {
-          for (const subId of extractAcpSubagentIds(update, acpSessionId)) {
-            if (!trackedSubagents.has(subId)) {
-              trackedSubagents.set(
-                subId,
-                latestBrainActivityMs(brainRoot, subId),
-              );
-              ensureSubagentWatcher();
-            }
-          }
-        }
-        const meta =
-          callId !== undefined || waitMs !== undefined
-            ? {
-                ...(callId !== undefined ? { callId } : {}),
-                ...(waitMs !== undefined ? { waitMs } : {}),
-              }
-            : undefined;
-        modelOptions.onProgress?.(
-          friendlyAcpProgressLabel(kind, update),
-          phase,
-          meta,
-        );
+        modelOptions.onProgress?.(friendlyAcpProgressLabel(kind, update), phase);
       } else if (kind === "usage_update") {
         const parsed = parseAcpUsage(update.usage ?? update);
         if (parsed !== undefined) {
@@ -2805,9 +2598,6 @@ async function runAcpTurn(params: {
   } finally {
     if (cancelGraceTimer !== undefined) {
       clearTimeout(cancelGraceTimer);
-    }
-    if (subagentPollTimer !== undefined) {
-      clearInterval(subagentPollTimer);
     }
     if (onAbort !== undefined) {
       signal.removeEventListener("abort", onAbort);

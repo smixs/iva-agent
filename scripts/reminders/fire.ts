@@ -439,7 +439,6 @@ async function agentOutcome(
 
   try {
     const turn = await deps.runTurn(prompt, clientFor(row, deps.env), {
-      env: deps.env,
       log: deps.log,
       // Пока ход идёт, чат и тема строки видят его сессию: по ней /stop гасит её.
       watch: chatWatch(row, target, deps, (stopped) => {

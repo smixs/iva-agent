@@ -12,22 +12,13 @@ import type { ToolBroker, TurnBrokerGrant } from "./tool-broker.ts";
 import { failedTurnOutcome } from "./turn-outcome.ts";
 import type { MessageStreamEvent } from "./types.ts";
 
-export interface ProgressMeta {
-  readonly callId?: string;
-  readonly waitMs?: number;
-}
-
 export interface ActiveBrokerEnv {
   readonly brokerUrl: string;
   readonly brokerToken: string;
   readonly sessionId: string;
   readonly turnId: string;
   readonly compactionEpoch: number;
-  readonly onProgress?: (
-    label: string,
-    phase: "started" | "completed" | "failed",
-    meta?: ProgressMeta,
-  ) => void;
+  readonly onProgress?: (label: string, phase: "started" | "completed" | "failed") => void;
 }
 
 export const activeBrokerStorage = new AsyncLocalStorage<ActiveBrokerEnv>();
@@ -131,11 +122,7 @@ export interface RunToolLoopInput {
   readonly emit: (event: MessageStreamEvent) => void;
   readonly onSaveState?: () => void;
   readonly isSessionActive?: () => boolean;
-  readonly onProgress?: (
-    label: string,
-    phase: "started" | "completed" | "failed",
-    meta?: ProgressMeta,
-  ) => void;
+  readonly onProgress?: (label: string, phase: "started" | "completed" | "failed") => void;
 }
 
 export interface RunToolLoopResult {
