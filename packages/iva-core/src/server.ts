@@ -1160,10 +1160,22 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         return;
       }
       if (method === "POST" && pathname === "/iva/v1/broker/tools/list") {
-        const body = (await webReq.json().catch(() => ({}))) as { compact?: boolean; excludeNativeHostTools?: boolean };
+        const body = (await webReq.json().catch(() => ({}))) as {
+          compact?: boolean;
+          excludeNativeHostTools?: boolean;
+          excludeConnections?: unknown;
+          maxToolNameLength?: unknown;
+        };
+        const excludeConnections = Array.isArray(body.excludeConnections)
+          ? body.excludeConnections.filter((v): v is string => typeof v === "string")
+          : undefined;
+        const maxToolNameLength =
+          typeof body.maxToolNameLength === "number" ? body.maxToolNameLength : undefined;
         const tools = await broker.listTools({
           compact: body.compact ?? true,
           excludeNativeHostTools: body.excludeNativeHostTools ?? true,
+          excludeConnections,
+          maxToolNameLength,
         });
         await sendWebResponse(res, Response.json({ tools }));
         return;
