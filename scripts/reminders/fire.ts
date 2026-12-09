@@ -200,6 +200,27 @@ function releaseChat(chatKey: string, sessionId: string): void {
 }
 
 /**
+ * Остановка сервиса (systemd stop при `iva update` и перезапуске) шлёт SIGTERM всей группе.
+ * Node по умолчанию умирает от него, не дойдя до `finally` хода, и запись чата остаётся
+ * running; восстановление перед стартом помечает её оборванной, и жнец Bridge закрывает ход
+ * напоминания как ход владельца — с «Повторить» на вопрос прошлого, уже отвеченного хода
+ * (R284, specs/ChatRecord.tla NoRetryOfClosedTurn). Поэтому на SIGTERM ход снимает запись тем
+ * же CAS по своей сессии и умирает от того же сигнала; строку повторит тик как брошенную.
+ */
+function releaseOnStop(
+  chatKey: string,
+  sessionId: string,
+  deps: Wiring,
+): () => void {
+  const stop = () => {
+    writeQuietly(deps.log, "release", () => releaseChat(chatKey, sessionId));
+    process.kill(process.pid, "SIGTERM");
+  };
+  process.once("SIGTERM", stop);
+  return () => process.removeListener("SIGTERM", stop);
+}
+
+/**
  * Сессия хода — в строку напоминания, и до клейма чата: тик снимет запись умершего ребёнка
  * только по ней. Ребёнок, умерший между этими двумя записями, оставляет нечего снимать.
  */
@@ -229,15 +250,19 @@ function chatWatch(
   onRelease: (ownerStopped: boolean) => void,
 ): TurnWatch {
   const chatKey = chatKeyOf(target.chat, target.threadId, target.botId);
+  let unhookStop = () => {};
   return {
     claim: async (sessionId) => {
       await stampSession(row, sessionId, deps);
-      return claimChat(chatKey, row, sessionId, deps);
+      const claimed = await claimChat(chatKey, row, sessionId, deps);
+      if (claimed) unhookStop = releaseOnStop(chatKey, sessionId, deps);
+      return claimed;
     },
     pulse: (sessionId) =>
       writeQuietly(deps.log, "pulse", () => pulseChat(chatKey, sessionId)),
     release: (sessionId) =>
       writeQuietly(deps.log, "release", () => {
+        unhookStop();
         const current = getChatStatus(chatKey);
         onRelease(
           current?.sessionId === sessionId && current.wasCancelled === true,
