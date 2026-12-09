@@ -56,6 +56,7 @@ import type { ReminderTurn } from "../lib/reminder-turn.ts";
 import type { Source, SourceResult, Systemctl, WatchItem } from "./precheck.ts";
 import type { ProactiveState } from "./state.ts";
 import type { TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const SEED = Number(process.env.FC_SEED ?? Date.now() % 2 ** 31);
 const MIN = 60_000;
@@ -665,6 +666,7 @@ class World {
       extra = {},
     ) =>
       Promise.resolve({
+      outcome: outcomeForDouble(status, message, undefined, undefined),
         status,
         message,
         feedback: () => Promise.resolve(),

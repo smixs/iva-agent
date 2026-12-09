@@ -13,6 +13,7 @@ import type {
   RunScheduledJobResult,
 } from "#lib/schedule-runner.ts";
 import type { Reminder } from "#lib/reminder-store.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const root = tempDir("iva-reminder-lifecycle-");
 process.env.ASSISTANT_DATA_DIR = root;
@@ -96,6 +97,7 @@ const fireDeps = (send: ReturnType<typeof chat>["send"]) => ({
   translator: () => Promise.resolve((_en: string, ru: string) => ru),
   runTurn: () =>
     Promise.resolve({
+      outcome: outcomeForDouble("completed" as const, TEXT, undefined, undefined),
       status: "completed" as const,
       message: TEXT,
       feedback: () => Promise.resolve(undefined),
@@ -291,13 +293,14 @@ void test("ReminderLifecycle NoFalseRetry: чат занят ходом влад
   const now = Date.now();
   await once(now);
   setChatStatus("555:", { status: "running", sessionId: "owner-turn" });
-  let release: (turn: {
-    status: "completed";
-    message: string;
-  }) => void = () => {};
-  const held = new Promise<{ status: "completed"; message: string }>(
-    (resolve) => (release = resolve),
-  );
+  const finished = {
+    outcome: outcomeForDouble("completed", TEXT, undefined, undefined),
+    status: "completed" as const,
+    message: TEXT,
+    feedback: () => Promise.resolve(undefined),
+  };
+  let release: (turn: typeof finished) => void = () => {};
+  const held = new Promise<typeof finished>((resolve) => (release = resolve));
   let claimed: boolean | undefined;
   let turns = 0;
   const { texts, send } = chat();
@@ -336,7 +339,7 @@ void test("ReminderLifecycle NoFalseRetry: чат занят ходом влад
   assert.deepEqual(late.calls, [], "живое срабатывание закрыто сроком");
   assert.equal((await list())[0]?.error, null);
 
-  release({ status: "completed", message: TEXT });
+  release(finished);
   while ((await list())[0]?.delivered === null)
     await new Promise((resolve) => setTimeout(resolve, 2));
   assert.deepEqual(texts, [TEXT]);
@@ -562,6 +565,7 @@ void test("ReminderLifecycle OneAttemptPerCapture: ответ Telegram поте�
     runTurn: () => {
       turns += 1;
       return Promise.resolve({
+      outcome: outcomeForDouble("completed" as const, TEXT, undefined, undefined),
         status: "completed" as const,
         message: TEXT,
         feedback: () => Promise.resolve(undefined),

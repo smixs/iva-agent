@@ -15,8 +15,12 @@ import type {
   TurnWatch,
 } from "./reminder-turn.ts";
 
-const { ReminderTurnError, runReminderTurn } =
-  await import("./reminder-turn.ts");
+const {
+  ReminderTurnError,
+  failedTurnOutcome,
+  outcomeFromFinalText,
+  runReminderTurn,
+} = await import("./reminder-turn.ts");
 
 const OPTIONS: ReminderClientOptions = {
   host: "http://127.0.0.1:8723",
@@ -64,6 +68,58 @@ function watchSpy(claim = true): { watch: TurnWatch; calls: WatchCalls } {
   };
 }
 
+// Доводит старые сценарные потоки до контракта нового ядра: перед границей сессии есть
+// терминальное событие с тем же итогом, который ядро теперь пишет атомарно.
+async function* withCoreOutcomes(
+  stream: AsyncGenerator<TurnStreamEvent>,
+): AsyncGenerator<TurnStreamEvent> {
+  let finalText: string | undefined;
+  let terminalSeen = false;
+  for await (const event of stream) {
+    if (event.type === "message.completed") {
+      const text = (event.data as { readonly message?: unknown } | undefined)?.message;
+      if (typeof text === "string") finalText = text;
+    }
+    if (
+      event.type === "turn.completed" ||
+      event.type === "turn.failed" ||
+      event.type === "turn.cancelled"
+    ) {
+      terminalSeen = true;
+      const data =
+        typeof event.data === "object" && event.data !== null
+          ? { ...(event.data as Record<string, unknown>) }
+          : {};
+      if (data.outcome === undefined) {
+        if (event.type === "turn.completed" && finalText !== undefined)
+          data.outcome = outcomeFromFinalText(finalText);
+        if (event.type === "turn.failed" && typeof data.message === "string")
+          data.outcome = failedTurnOutcome(data.message);
+        if (event.type === "turn.cancelled")
+          data.outcome = failedTurnOutcome("the owner stopped the turn", {
+            cancelled: true,
+          });
+      }
+      yield { ...event, data };
+      continue;
+    }
+    if (
+      !terminalSeen &&
+      finalText !== undefined &&
+      (event.type === "session.waiting" ||
+        event.type === "session.completed" ||
+        event.type === "session.failed")
+    ) {
+      terminalSeen = true;
+      yield {
+        type: "turn.completed",
+        data: { outcome: outcomeFromFinalText(finalText) },
+      };
+    }
+    yield event;
+  }
+}
+
 // A turn reads its response as a stream and cancels it cooperatively, the way eve's
 // MessageResponse does; the session records what the turn told it to do.
 function spyTurn(
@@ -81,7 +137,7 @@ function spyTurn(
   const cancelled = new Promise<void>((resolve) => {
     releaseCancel = resolve;
   });
-  const response = Object.assign(events(cancelled), {
+  const response = Object.assign(withCoreOutcomes(events(cancelled)), {
     cancel: () => {
       cancels += 1;
       releaseCancel();
@@ -144,7 +200,7 @@ for (const data of [undefined, null, { message: 42 }] as const) {
       createClient: spy.createClient,
     });
     assert.equal(turn.status, "failed");
-    assert.equal(turn.failure, "ход упал");
+    assert.equal(turn.failure, "the turn ended without its core outcome");
     assert.equal(turn.message, undefined);
     assert.equal(turn.cancelled, false);
     assert.deepEqual(spy.resets, ["Reminder finished"]);
@@ -291,23 +347,26 @@ for (const mode of [
   });
 }
 
-for (const cancelled of [false, true] as const) {
-  void test(`TurnLifecycle OwnerFirst: recoverable failure preserves owner priority cancelled=${String(cancelled)}`, async () => {
-    const spy = spyTurn(async function* () {
-      yield { type: "message.completed", data: { message: "intermediate" } };
-      yield { type: "turn.failed", data: { message: "provider unavailable" } };
-      if (cancelled) yield { type: "turn.cancelled" };
-      yield { type: "session.waiting" };
-    });
-    const turn = await runReminderTurn("fixture", OPTIONS, {
-      createClient: spy.createClient,
-    });
-    assert.equal(turn.cancelled, cancelled);
-    assert.equal(turn.status, cancelled ? "waiting" : "failed");
-    assert.equal(turn.failure, cancelled ? undefined : "provider unavailable");
-    assert.equal(turn.message, undefined, "промежуточный текст не ответ");
+void test("BackgroundTurnResult OneOutcome: the first terminal outcome is the only one", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.completed", data: { message: "intermediate" } };
+    yield { type: "turn.failed", data: { message: "provider unavailable" } };
+    // Повторное терминальное событие — уже не второй итог: контракт ядра ровно один.
+    yield { type: "turn.cancelled" };
+    yield { type: "session.waiting" };
   });
-}
+  const turn = await runReminderTurn("fixture", OPTIONS, {
+    createClient: spy.createClient,
+  });
+  assert.equal(turn.cancelled, false);
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.failure, "provider unavailable");
+  assert.deepEqual(turn.outcome, {
+    kind: "failed",
+    reason: "provider unavailable",
+  });
+  assert.equal(turn.message, undefined, "промежуточный текст не ответ");
+});
 
 for (const kind of [
   "reminder",
@@ -371,7 +430,7 @@ void test("the last message.completed text is returned and the session is reset"
   assert.deepEqual(spy.resets, ["Reminder finished"]);
 });
 
-void test("a stream ending after turn.completed keeps the final answer with the stream cause", async () => {
+void test("a stream ending after turn.completed keeps the core outcome without a second reading", async () => {
   const spy = spyTurn(async function* () {
     yield { type: "message.completed", data: { message: "Договорённости: новых нет" } };
     yield { type: "turn.completed" };
@@ -382,12 +441,16 @@ void test("a stream ending after turn.completed keeps the final answer with the 
     createClient: spy.createClient,
   });
 
-  assert.equal(turn.status, "failed");
+  assert.equal(turn.status, "waiting");
   assert.equal(turn.message, "Договорённости: новых нет");
-  assert.equal(turn.failure, "stream ended without a session boundary");
+  assert.equal(turn.failure, undefined);
+  assert.deepEqual(turn.outcome, {
+    kind: "text",
+    text: "Договорённости: новых нет",
+  });
 });
 
-void test("the silence watchdog after turn.completed keeps the final answer with its cause", async () => {
+void test("the silence watchdog after turn.completed keeps the core outcome", async () => {
   const spy = spyTurn(async function* (cancelled) {
     yield { type: "message.completed", data: { message: "готовый ответ" } };
     yield { type: "turn.completed" };
@@ -399,9 +462,9 @@ void test("the silence watchdog after turn.completed keeps the final answer with
     inactivityMs: 40,
   });
 
-  assert.equal(turn.status, "failed");
+  assert.equal(turn.status, "waiting");
   assert.equal(turn.message, "готовый ответ");
-  assert.match(turn.failure ?? "", /no activity for 40ms/u);
+  assert.equal(turn.failure, undefined);
 });
 
 void test("a silent stream is cancelled at the idle window, never swallowed", async () => {
@@ -696,7 +759,7 @@ function deadlineClient(
     yield { type: "session.waiting" };
   }
   const created = () => ({
-    response: Object.assign(stream(), {
+    response: Object.assign(withCoreOutcomes(stream()), {
       cancel: () => {
         calls.push("response.cancel");
         return Promise.resolve();

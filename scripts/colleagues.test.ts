@@ -23,6 +23,7 @@ import {
 } from "../packages/telegram-bots/index.ts";
 import { createColleagueCommand } from "./cli/colleagues.ts";
 import { createCliRuntime } from "./cli/runtime.ts";
+import { outcomeForDouble } from "./fixtures/turn-outcome.test-fixture.ts";
 
 // Isolated runtime dirs before importing authored modules.
 const root = mkdtempSync(join(tmpdir(), "iva-colleagues-e2e-"));
@@ -1123,6 +1124,7 @@ test("п.7: colleague reminder stores botId, runs its task turn with colleague h
           deps.watch.release("sess-rem-col");
         }
         return {
+      outcome: outcomeForDouble("completed", "Сводка от Секретаря готова", undefined, undefined),
           status: "completed",
           message: "Сводка от Секретаря готова",
           feedback: () => Promise.resolve(),

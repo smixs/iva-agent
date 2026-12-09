@@ -54,6 +54,7 @@ import { createMcpConnectionClient } from "./mcp-client.ts";
 import { SessionManager, type StoredSessionRecord } from "./sessions.ts";
 import { ToolBroker } from "./tool-broker.ts";
 import { classifyModelCallError, runToolLoop, type ToolLoopStepModel } from "./tool-loop.ts";
+import { failedTurnOutcome, outcomeFromFinalText } from "./turn-outcome.ts";
 import type {
   AgentConfig,
   AuthFn,
@@ -660,7 +661,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         emit({
           type: "turn.cancelled",
           timestamp: new Date().toISOString(),
-          data: { turnId, sequence: turnSequence, sessionId: record.id },
+          data: {
+            turnId,
+            sequence: turnSequence,
+            sessionId: record.id,
+            outcome: failedTurnOutcome("the turn was cancelled", { cancelled: true }),
+          },
         });
         emit({
           type: "session.waiting",
@@ -677,6 +683,8 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             sessionId: record.id,
             finishReason: result.finishReason,
             steps: result.steps,
+            output: result.finalText,
+            outcome: outcomeFromFinalText(result.finalText),
             ...(result.stepLimit ? { reason: "step-limit" } : {}),
           },
         });
@@ -698,6 +706,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             sequence: turnSequence,
             sessionId: record.id,
             reason: errMsg,
+            outcome: failedTurnOutcome(errMsg, { cancelled: true }),
           },
         });
         emit({
@@ -715,6 +724,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             sessionId: record.id,
             message: errMsg,
             error: errMsg,
+            outcome: failedTurnOutcome(errMsg),
           },
         });
         // Обещание eve (harness/emission.ts:162-198): сессию хоронит только терминальный

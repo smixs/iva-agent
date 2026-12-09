@@ -1,4 +1,12 @@
 import type { MessageStreamEvent } from "eve/client";
+import {
+  failedTurnOutcome,
+  outcomeFromFinalText,
+  readTurnOutcome,
+  type TurnOutcome,
+} from "../../packages/iva-core/src/turn-outcome.ts";
+export { failedTurnOutcome, outcomeFromFinalText, readTurnOutcome };
+export type { TurnOutcome };
 // One Reminder turn against the eve client: create a session, read its event stream up to a
 // turn boundary, and always reset the session. While the turn runs its owner may hand it a
 // chat to watch (TurnWatch), so the /stop path that cancels a channel turn cancels this one
@@ -105,6 +113,8 @@ export type ReminderTurn = {
   readonly message?: string;
   /** Причина провала хода или его чтения. Она не выбрасывает уже написанный финальный текст. */
   readonly failure?: string;
+  /** Единый итог, который ядро записало в терминальное событие хода. */
+  readonly outcome: TurnOutcome;
   readonly feedback: (message: string) => Promise<unknown>;
 };
 
@@ -154,18 +164,6 @@ export type ReminderFire = {
   readonly allowQuiet?: boolean;
 };
 
-/** Пометка исхода «решила молчать» первой строкой финального текста хода — как `iva:silent`. */
-const NONE_MARKER = /^<!-- iva:none -->(?:\r?\n|$)/u;
-
-/**
- * Явное молчание хода: пометка первой строкой, после неё — итог одной строкой для журнала
- * и факта строки. Пометки нет — null; пустой итог после пометки молчанием остаётся.
- */
-export function parseNoneReply(text: string): { readonly note: string } | null {
-  const marker = NONE_MARKER.exec(text)?.[0];
-  return marker ? { note: text.slice(marker.length).trim() } : null;
-}
-
 /**
  * Голое QUIET — «писать не о чем» планового хода, а не текст для владельца: в любом регистре, в
  * пробелах и невидимых пробелах, в кавычках, звёздочках или с точкой.
@@ -211,68 +209,46 @@ export function reminderPrompt(
 
 type TurnState = {
   readonly status: "completed" | "failed" | "waiting" | undefined;
-  readonly message: string | undefined;
-  readonly failure: string | undefined;
+  /** Первый терминальный исход ядра липкий: повторное терминальное событие его не меняет. */
+  readonly outcome: TurnOutcome | undefined;
   readonly cancelled: boolean;
-  /** Сервер уже сказал turn.completed: последний message.completed — финальный ответ. */
-  readonly turnDone: boolean;
 };
 
 const EMPTY_TURN: TurnState = {
   status: undefined,
-  message: undefined,
-  failure: undefined,
+  outcome: undefined,
   cancelled: false,
-  turnDone: false,
 };
 
-// eve carries the text under `data.message` in message.completed, session.failed and
-// turn.failed; anything else changes nothing.
-function eventText(event: TurnStreamEvent): string | undefined {
-  const data = event.data;
-  if (typeof data !== "object" || data === null) return undefined;
-  const text = (data as { readonly message?: unknown }).message;
-  return typeof text === "string" ? text : undefined;
-}
-
-// Метки хода: отмена снаружи липкая, причина провала — из turn.failed.
-function applyTurnMark(state: TurnState, event: TurnStreamEvent): TurnState {
+// Метки хода: итог берётся только из терминального события ядра, отмена липкая.
+function applyTurnEvent(state: TurnState, event: TurnStreamEvent): TurnState {
   switch (event.type) {
-    // Гасят ход снаружи (/stop): eve всегда доводит такой ход до session.waiting, но
-    // для вызывающего это не «ход поработал и припарковался», а отмена.
-    case "turn.cancelled":
-      return { ...state, cancelled: true };
+    case "session.failed":
+      return { ...state, status: "failed" };
+    case "session.completed":
+      return { ...state, status: "completed" };
+    case "session.waiting":
+      return { ...state, status: "waiting" };
     case "turn.completed":
-      return { ...state, turnDone: true };
-    case "turn.failed": {
-      const failure = eventText(event) ?? state.failure ?? "";
-      return { ...state, failure };
+    case "turn.failed":
+    case "turn.cancelled": {
+      const cancelled = state.cancelled || event.type === "turn.cancelled";
+      const outcome =
+        state.outcome ??
+        readTurnOutcome(
+          (event.data as { readonly outcome?: unknown } | undefined)?.outcome,
+        ) ??
+        failedTurnOutcome("the turn ended without its core outcome", {
+          cancelled: event.type === "turn.cancelled",
+        });
+      return { ...state, outcome, cancelled };
     }
     default:
       return state;
   }
 }
 
-function applyTurnEvent(state: TurnState, event: TurnStreamEvent): TurnState {
-  switch (event.type) {
-    case "message.completed": {
-      const message = eventText(event);
-      return message === undefined ? state : { ...state, message };
-    }
-    case "session.failed": {
-      const failure = eventText(event) ?? state.failure ?? "";
-      return { ...state, status: "failed", failure };
-    }
-    case "session.completed":
-      return { ...state, status: "completed" };
-    case "session.waiting":
-      return { ...state, status: "waiting" };
-    default:
-      return applyTurnMark(state, event);
-  }
-}
-
-/** The boundary status and the last text of an event stream, ignoring anything in between. */
+/** The boundary status and the first terminal outcome of an event stream. */
 export function reduceTurnEvents(
   events: readonly TurnStreamEvent[],
 ): TurnState {
@@ -364,16 +340,7 @@ async function readTurnStream(
     } catch (error) {
       if (error instanceof ReminderTurnError)
         await stopParkedTurn(session, log, "inactivity");
-      // Отменённый ход остаётся отменённым при любом окончании стрима: на броске признак
-      // отмены терять нельзя, иначе владельцу уйдёт текст, который он остановил.
-      if (state.cancelled) return state;
-      if (
-        state.failure !== undefined ||
-        (state.turnDone && state.message !== undefined)
-      ) {
-        const cause = error instanceof Error ? error.message : String(error);
-        return { ...state, status: "failed", failure: state.failure ?? cause };
-      }
+      if (state.outcome !== undefined) return state;
       throw error;
     } finally {
       idle.stop();
@@ -418,28 +385,6 @@ async function readWatchedTurn(
   }
 }
 
-/**
- * Граница хода. Отменённый ход отдаётся отменой и без границы сессии: eve штатно доводит
- * его до session.waiting, но потерять признак отмены нельзя — иначе код отправит владельцу
- * дословный текст напоминания, чего он не просил.
- */
-function turnBoundary(state: TurnState): {
-  readonly status: ReminderTurn["status"];
-  readonly cancelled: boolean;
-  readonly failure?: string;
-} {
-  if (state.status !== undefined)
-    return { status: state.status, cancelled: state.cancelled };
-  if (state.cancelled) return { status: "waiting", cancelled: true };
-  if (state.failure !== undefined || (state.turnDone && state.message !== undefined))
-    return {
-      status: "failed",
-      cancelled: false,
-      failure: "stream ended without a session boundary",
-    };
-  throw new ReminderTurnError("stream ended without a session boundary");
-}
-
 /** Ответ eve на остановку или сброс — не дольше CANCEL_ANSWER_MS, иначе отказ. */
 async function answeredInTime(work: Promise<unknown>, what: string) {
   const deadline = stallAfter(
@@ -474,6 +419,7 @@ const deadlineTurn = (feedback: ReminderTurn["feedback"]): ReminderTurn => ({
   status: "failed",
   cancelled: false,
   failure: DEADLINE_FAILURE,
+  outcome: failedTurnOutcome(DEADLINE_FAILURE),
   feedback,
 });
 
@@ -577,7 +523,7 @@ function readBefore(
   return Promise.race([reading, aborted]);
 }
 
-/** Исход хода: срок, причина хода или граница потока; финальный текст не выбрасывается. */
+/** Исход хода: срок или единый терминальный итог ядра. */
 async function settleTurn(
   state: TurnState | typeof ABORTED,
   session: Session,
@@ -588,34 +534,23 @@ async function settleTurn(
     await stopParkedTurn(session, log, "deadline");
     return deadlineTurn(feedback);
   }
-  const boundary = turnBoundary(state);
-  // Текст ответа финален, если ход уже кончился (turn.completed) или дошёл до границы
-  // сессии без провала. Текст шага перед turn.failed остаётся промежуточным и не отдаётся.
-  const answer =
-    state.message !== undefined &&
-    (state.failure === undefined ? state.turnDone || state.status !== undefined : state.turnDone)
-      ? state.message
-      : undefined;
-  const failure = state.failure ?? boundary.failure;
-  if (state.cancelled)
-    return {
-      status: boundary.status,
-      cancelled: true,
-      ...(answer === undefined ? {} : { message: answer }),
-      feedback,
-    };
-  if (failure !== undefined)
-    return {
-      status: "failed",
-      cancelled: false,
-      failure: failure || "ход упал",
-      ...(answer === undefined ? {} : { message: answer }),
-      feedback,
-    };
+  const outcome =
+    state.outcome ??
+    failedTurnOutcome("stream ended without a session boundary", {
+      cancelled: state.cancelled,
+    });
+  const cancelled = outcome.kind === "failed" && outcome.cancelled === true;
   return {
-    status: boundary.status,
-    cancelled: boundary.cancelled,
-    ...(answer === undefined ? {} : { message: answer }),
+    status:
+      outcome.kind === "failed" && !cancelled
+        ? "failed"
+        : (state.status ?? "waiting"),
+    cancelled,
+    ...(outcome.kind === "text" ? { message: outcome.text } : {}),
+    ...(outcome.kind === "failed" && !cancelled
+      ? { failure: outcome.reason || "ход упал" }
+      : {}),
+    outcome,
     feedback,
   };
 }

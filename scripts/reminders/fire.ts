@@ -61,10 +61,10 @@ import { formatZoned } from "#lib/zoned-time.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
 import {
   isQuietReply,
-  parseNoneReply,
   reminderClientOptions,
   reminderPrompt,
   runReminderTurn,
+  type TurnOutcome,
   type TurnWatch,
 } from "../lib/reminder-turn.ts";
 import { sendTelegramHtml } from "../lib/telegram-send.ts";
@@ -353,50 +353,6 @@ function quietNoteText(note: string): string {
     : flat;
 }
 
-/**
- * Пустой ответ хода — провал с причиной словами. Явное молчание — только пометка `iva:none`
- * и только где оно разрешено (ход Reminder с заданием): в Signal та же пометка — провал.
- * Порядок веток до splitMessage: кусок разделителей не выглядит ответом.
- */
-function textOrFallback(
-  reply: string | undefined,
-  fallbackFor: (cause: string) => string,
-  allowQuiet: boolean,
-  tr: (en: string, ru: string) => string,
-): Outcome {
-  const text = (reply ?? "").trim();
-  if (text === "")
-    return {
-      text: fallbackFor(tr("the model returned an empty reply", "модель вернула пустой ответ")),
-      error: "agent turn returned no text",
-    };
-  const none = parseNoneReply(text);
-  if (none !== null) {
-    if (!allowQuiet)
-      return {
-        text: fallbackFor(
-          tr(
-            "the model stayed silent where silence is not allowed",
-            "модель промолчала там, где молчание запрещено",
-          ),
-        ),
-        error: "agent turn returned iva:none",
-      };
-    return { text: "", error: null, quietNote: quietNoteText(none.note) };
-  }
-  if (isQuietReply(text))
-    return {
-      text: fallbackFor(
-        tr(
-          "the model answered with bare QUIET instead of the result",
-          "модель ответила голым QUIET вместо результата",
-        ),
-      ),
-      error: "agent turn returned QUIET",
-    };
-  return { text, error: null };
-}
-
 /** Причина провала хода словами для владельца. */
 function turnFailureCause(
   failure: string | undefined,
@@ -413,15 +369,15 @@ function turnFailureCause(
     );
   if (failure === "the turn ran past its deadline")
     return tr("the turn did not fit its deadline", "ход не уложился в срок");
+  if (failure === "the model returned an empty reply")
+    return tr("the model returned an empty reply", "модель вернула пустой ответ");
   return tr(`the turn failed: ${failure}`, `ход упал: ${failure}`);
 }
 
-/** status "waiting" — нормальный конец хода у eve (T40), провалом остаётся только "failed". */
+/** Итог ядра в ответ владельцу; `waiting` — нормальный конец хода у eve (T40). */
 function replyOf(
   turn: {
-    readonly status: string;
-    readonly message?: string;
-    readonly failure?: string;
+    readonly outcome: TurnOutcome;
     readonly cancelled?: boolean;
   },
   fallbackFor: (cause: string) => string,
@@ -430,21 +386,38 @@ function replyOf(
 ): Outcome {
   if (turn.cancelled === true)
     return { text: fallbackFor(tr("the owner stopped the turn", "владелец остановил ход")), error: CANCELLED_BY_OWNER, cancelled: true };
-  if (turn.status === "failed") {
-    // Старый вызывающий клал причину в message; у нового message — только финальный ответ,
-    // поэтому ответ сохраняется лишь когда рядом есть failure.
-    const failure = turn.failure ?? turn.message;
-    const cause = turnFailureCause(failure, tr);
-    if (turn.failure !== undefined && (turn.message ?? "").trim() !== "") {
-      const outcome = textOrFallback(turn.message, () => fallbackFor(cause), allowQuiet, tr);
-      return { ...outcome, error: `agent turn failed: ${failure}` };
-    }
+  const outcome = turn.outcome;
+  if (outcome.kind === "text") {
+    if (isQuietReply(outcome.text))
+      return {
+        text: fallbackFor(
+          tr(
+            "the model answered with the service silence word instead of the result",
+            "модель ответила служебным словом молчания вместо результата",
+          ),
+        ),
+        error: "agent turn returned QUIET",
+      };
+    return { text: outcome.text, error: null };
+  }
+  if (outcome.kind === "none") {
+    if (allowQuiet)
+      return { text: "", error: null, quietNote: quietNoteText(outcome.note) };
     return {
-      text: fallbackFor(cause),
-      error: `agent turn failed: ${failure ?? "unknown"}`,
+      text: fallbackFor(
+        tr(
+          "the model stayed silent where silence is not allowed",
+          "модель промолчала там, где молчание запрещено",
+        ),
+      ),
+      error: "agent turn returned iva:none",
     };
   }
-  return textOrFallback(turn.message, fallbackFor, allowQuiet, tr);
+  const cause = turnFailureCause(outcome.reason, tr);
+  return {
+    text: fallbackFor(cause),
+    error: `agent turn failed: ${outcome.reason}`,
+  };
 }
 
 /** Клиент хода строки: Signal называет себя своим видом, остальное — Reminder; для коллеги несёт botId. */

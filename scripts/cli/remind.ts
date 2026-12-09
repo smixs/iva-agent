@@ -3,7 +3,6 @@
 import { readEnvFresh } from "../lib/env-file.ts";
 import { notificationChat } from "../../packages/notification-chat/index.ts";
 import {
-  parseNoneReply,
   reminderClientOptions,
   reminderPrompt,
   runReminderTurn,
@@ -51,8 +50,9 @@ function targetOf(env: NodeJS.ProcessEnv): {
 
 /** Причина, по которой от хода не пришло текста. */
 function noTextCause(turn: ReminderTurn | undefined): string {
-  if (turn?.status !== "failed") return `no text (status "${turn?.status}")`;
-  return `status "failed"${turn.message ? `: ${turn.message}` : ""}`;
+  if (turn?.outcome.kind === "failed") return `status "failed": ${turn.outcome.reason}`;
+  if (turn?.outcome.kind === "none") return "the turn ended with iva:none";
+  return `no text (status "${turn?.status}")`;
 }
 
 /**
@@ -78,12 +78,8 @@ async function runAgent(
     const turn = await runner(prompt);
     // Разовое `iva remind` владелец запустил сам ради сообщения: пометка молчания здесь
     // не действует, ход с ней считается не давшим текста — уйдёт исходный текст.
-    if (
-      turn.status !== "failed" &&
-      turn.message &&
-      parseNoneReply(turn.message.trim()) === null
-    )
-      return { turn, message: turn.message };
+    if (turn.outcome.kind === "text")
+      return { turn, message: turn.outcome.text };
     console.error(`remind: agent turn failed: ${noTextCause(turn)}`);
     return { turn };
   } catch (error) {

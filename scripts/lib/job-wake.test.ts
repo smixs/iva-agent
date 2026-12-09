@@ -24,6 +24,7 @@ import {
   type WakeTurnResult,
 } from "./job-wake.ts";
 import { tempDir } from "../fixtures/temp-dir.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const NOW = Date.UTC(2026, 8, 13, 12, 0, 0);
 const tr: Translate = (_en, ru) => ru;
@@ -63,7 +64,7 @@ test("текст хода: провал — причина владельцу и
 
   const ok = jobWakePrompt(fact({ ok: true, error: null, exitCode: 0 }), tr);
   assert.match(ok, /ок/u);
-  assert.match(ok, /ответь пустым/u);
+  assert.match(ok, /iva:none/u);
   assert.doesNotMatch(ok, /починить сам/u);
 });
 
@@ -74,7 +75,8 @@ test("пустой ответ ничего не отправляет, факт �
   const status = await runJobWake("memory-daily", NOW - 1000, {
     factsFile,
     tr,
-    runTurn: () => Promise.resolve({ status: "completed", message: "  \n " }),
+    runTurn: () => Promise.resolve({
+      outcome: outcomeForDouble("completed", "<!-- iva:none -->\nв порядке", undefined, undefined), status: "completed", message: "  \n " }),
     send: (text) => {
       sent.push(text);
       return Promise.resolve(true);
@@ -97,7 +99,8 @@ test("waiting — нормальный конец хода: сессия ждё�
   const status = await runJobWake("memory-daily", NOW - 1000, {
     factsFile,
     tr,
-    runTurn: () => Promise.resolve({ status: "waiting", message: "  \n " }),
+    runTurn: () => Promise.resolve({
+      outcome: outcomeForDouble("waiting", "<!-- iva:none -->\nнечего записать", undefined, undefined), status: "waiting", message: "<!-- iva:none -->\nнечего записать" }),
     send: (text) => {
       sent.push(text);
       return Promise.resolve(true);
@@ -116,7 +119,8 @@ test("status failed остаётся провалом хода", async () => {
   const status = await runJobWake("memory-daily", NOW - 1000, {
     factsFile,
     tr,
-    runTurn: () => Promise.resolve({ status: "failed", message: "" }),
+    runTurn: () => Promise.resolve({
+      outcome: outcomeForDouble("failed", "", undefined, undefined), status: "failed", message: "" }),
     send: () => Promise.resolve(true),
     now: () => NOW + 5,
     log: () => {},
@@ -136,6 +140,7 @@ test("ход упёрся в лимит сессии eve: причина ост�
     tr,
     runTurn: () =>
       Promise.resolve({
+      outcome: outcomeForDouble("failed", "the turn hit the eve session token limit", undefined, undefined),
         status: "failed",
         message: "the turn hit the eve session token limit",
       }),
@@ -161,7 +166,8 @@ test("непустой ответ уходит владельцу, факт го
     factsFile,
     tr,
     runTurn: () =>
-      Promise.resolve({ status: "completed", message: " всё сломалось" }),
+      Promise.resolve({
+      outcome: outcomeForDouble("completed", " всё сломалось", undefined, undefined), status: "completed", message: " всё сломалось" }),
     send: (text) => {
       sent.push(text);
       return Promise.resolve(true);
@@ -200,7 +206,8 @@ test("отказ доставки — провал хода, а не состо�
     factsFile,
     tr,
     runTurn: () =>
-      Promise.resolve({ status: "completed", message: "сломалось" }),
+      Promise.resolve({
+      outcome: outcomeForDouble("completed", "сломалось", undefined, undefined), status: "completed", message: "сломалось" }),
     send: () => Promise.resolve(false),
     now: () => NOW,
     log: () => {},
@@ -217,7 +224,8 @@ test("исключение транспорта — тоже провал ход
   const status = await runJobWake("memory-daily", NOW - 1000, {
     factsFile,
     tr,
-    runTurn: () => Promise.resolve({ status: "completed", message: "привет" }),
+    runTurn: () => Promise.resolve({
+      outcome: outcomeForDouble("completed", "привет", undefined, undefined), status: "completed", message: "привет" }),
     send: () => Promise.reject(new Error("telegram 500")),
     now: () => NOW + 5,
     log: () => {},
@@ -234,7 +242,8 @@ test("строки нет — будить нечего, исход failed", asy
   const status = await runJobWake("memory-daily", NOW + 1, {
     factsFile,
     tr,
-    runTurn: () => Promise.resolve({ status: "completed", message: "x" }),
+    runTurn: () => Promise.resolve({
+      outcome: outcomeForDouble("completed", "x", undefined, undefined), status: "completed", message: "x" }),
     send: () => Promise.resolve(true),
     log: () => {},
   });
@@ -265,7 +274,8 @@ test("T30 №10: отказ записи исхода — failed, а не answer
     const status = await runJobWake("memory-daily", NOW - 1000, {
       factsFile: facts,
       tr: (en: string) => en,
-      runTurn: async () => ({ status: "completed", message: "готово" }),
+      runTurn: async () => ({
+      outcome: outcomeForDouble("completed", "готово", undefined, undefined), status: "completed", message: "готово" }),
       send: async (text: string) => {
         sent.push(text);
         return true;
@@ -294,7 +304,8 @@ test("успешное расписание не открывает модель
     tr,
     runTurn: () => {
       calls += 1;
-      return Promise.resolve({ status: "completed", message: "" });
+      return Promise.resolve({
+      outcome: outcomeForDouble("completed", "", undefined, undefined), status: "completed", message: "" });
     },
     send: () => Promise.resolve(true),
     now: () => NOW + 5,
@@ -314,7 +325,8 @@ test("успешное расписание сообщает failed, когда 
     tr,
     runTurn: () => {
       calls += 1;
-      return Promise.resolve({ status: "completed", message: "" });
+      return Promise.resolve({
+      outcome: outcomeForDouble("completed", "", undefined, undefined), status: "completed", message: "" });
     },
     send: () => Promise.resolve(true),
     recordWake: () => Promise.reject(new Error("durable write rejected")),
@@ -369,7 +381,8 @@ test("провал в тихие часы: ход идёт, но ничего н
     tr,
     runTurn: (prompt) => {
       turns.push(prompt);
-      return Promise.resolve({ status: "completed", message: "сломалось" });
+      return Promise.resolve({
+      outcome: outcomeForDouble("completed", "сломалось", undefined, undefined), status: "completed", message: "сломалось" });
     },
     send: (text) => {
       sent.push(text);
@@ -405,7 +418,8 @@ test("провал в тихие часы: ход идёт, но ничего н
 
 test("провал в тихие часы, а агент не отвечает (ход упал или бросил) → исход failed, сторож говорит", async () => {
   const turns: Array<() => Promise<WakeTurnResult>> = [
-    () => Promise.resolve({ status: "failed", message: "model down" }),
+    () => Promise.resolve({
+      outcome: outcomeForDouble("failed", "model down", undefined, undefined), status: "failed", message: "model down" }),
     () => Promise.reject(new Error("connect ECONNREFUSED")),
   ];
   for (const runTurn of turns) {
@@ -451,7 +465,8 @@ test("вне тихих часов провал будит ход, как ран
     factsFile,
     tr,
     runTurn: () =>
-      Promise.resolve({ status: "completed", message: "сломалось" }),
+      Promise.resolve({
+      outcome: outcomeForDouble("completed", "сломалось", undefined, undefined), status: "completed", message: "сломалось" }),
     send: (text) => {
       sent.push(text);
       return Promise.resolve(true);
