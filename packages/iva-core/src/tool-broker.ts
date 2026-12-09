@@ -67,6 +67,7 @@ export interface TurnBrokerGrant {
     readonly options?: readonly { readonly id: string; readonly label: string }[];
   }) => Promise<unknown>;
   readonly todos: Array<{ id: string; text: string; status: string }>;
+  executedToolCalls: number;
   readonly expiresAt: number;
 }
 
@@ -281,12 +282,15 @@ export class ToolBroker {
     this.mcpServers.set(server.name, server);
   }
 
-  issueGrant(input: Omit<TurnBrokerGrant, "token" | "todos" | "expiresAt"> & { readonly ttlMs?: number }): TurnBrokerGrant {
+  issueGrant(
+    input: Omit<TurnBrokerGrant, "token" | "todos" | "executedToolCalls" | "expiresAt"> & { readonly ttlMs?: number },
+  ): TurnBrokerGrant {
     const token = randomBytes(24).toString("base64url");
     const grant: TurnBrokerGrant = {
       ...input,
       token,
       todos: [],
+      executedToolCalls: 0,
       expiresAt: Date.now() + (input.ttlMs ?? 30 * 60_000),
     };
     this.grants.set(token, grant);
@@ -399,6 +403,7 @@ export class ToolBroker {
     if (grant.abortController.signal.aborted) {
       return { output: { error: "Turn was cancelled" }, isError: true };
     }
+    grant.executedToolCalls += 1;
 
     grant.emit({
       type: "actions.requested",
