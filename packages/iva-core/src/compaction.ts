@@ -276,6 +276,16 @@ function formatTranscriptForSummary(messages: readonly ModelMessage[]): string {
 const BACKGROUND_CHECKPOINT =
   /^<!-- eve:compaction-checkpoint -->\n<compacted_conversation_checkpoint>\n([\s\S]*)\n<\/compacted_conversation_checkpoint>/u;
 
+export function isLegacyBackgroundCheckpoint(
+  message: ModelMessage | undefined,
+): boolean {
+  return (
+    message?.role === "user" &&
+    typeof message.content === "string" &&
+    BACKGROUND_CHECKPOINT.test(message.content)
+  );
+}
+
 // The prior checkpoint goes whole into its own block (eve compaction.ts extractPreviousCheckpoint).
 // It heads the history as marker + answer (pre-step, /compact) or as one background message
 // (tool-loop.ts applyPendingBackgroundCheckpoint).
@@ -528,7 +538,8 @@ export async function compactMessages(
       const m = input.messages[i];
       if (
         m?.role === "user" &&
-        !(typeof m.content === "string" && m.content.trim() === COMPACTION_CHECKPOINT_MARKER)
+        !(typeof m.content === "string" && m.content.trim() === COMPACTION_CHECKPOINT_MARKER) &&
+        !isLegacyBackgroundCheckpoint(m)
       ) {
         lastUser = m;
         break;

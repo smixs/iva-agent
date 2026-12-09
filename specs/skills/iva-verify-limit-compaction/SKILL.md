@@ -46,6 +46,7 @@ iva-core без лимита), `specs/CompactionTranscript.tla` (что види
 | `FreshSystemPromptContext` | каждый вызов несёт текущий системный промпт | устаревшие инструкции |
 | `CoreKeepsNewestCheckpoint` | фоновый пересказ ложится только на свой снимок | пересказ старой истории стирает свежую свёртку |
 | `LimitTurnEndsWithText` | ход на пределе шагов кончается итогом | владелец не получает ответа |
+| `UnifiedCheckpointMarker` (модель + повтор, T2434, I-72) | фоновый и ручной чекпоинты используют один маркер `COMPACTION_CHECKPOINT_MARKER` | ACP шлёт пересказ дважды (в `systemPrompt` и `historyText`), `/compact` сжимает чекпоинт повторно |
 | `TurnAlwaysCompletes`, `PostRestartTurnCompletes` | каждый ход доходит до конца, после рестарта ход идёт | чат завис |
 | `NeverParkedOnSessionLimit`, `HiddenUsageIsRecorded`, `HiddenBulkIsCompacted` | лимита сессии нет; usage шага пишется и запускает свёртку | ход встал на лимите; скрытая ACP-история не сворачивается |
 | `PriorCheckpointWhole` (модель + повтор, T2383) | прошлый пересказ доходит до пересказчика целым, блоком `<previous-checkpoint>` | факты старше двух свёрток тают |
@@ -69,8 +70,8 @@ iva-core без лимита), `specs/CompactionTranscript.tla` (что види
   `-finding-stale-checkpoint.cfg`: находку 2 вернули в T2384, конфиг зелёный.
 - Мутанты (`-no-atomic-store`, `-no-bg-guard`, `-early-erase-summary`,
   `-intervening-wipes-summary`, `-persist-bg-flag`, `-no-epoch-sync`, `-no-threshold-rotation`,
-  `-stale-lock`, `-prestep-keeps-pending`, `-limit-tools-last-step`, `TurnLimitCompaction-*-hide-usage`,
-  `-lose-grant`, `-iva-core-session-cap`) —
+  `-stale-lock`, `-prestep-keeps-pending`, `-limit-tools-last-step`, `-split-checkpoint-marker`,
+  `TurnLimitCompaction-*-hide-usage`, `-lose-grant`, `-iva-core-session-cap`) —
   каждый ломает одну защиту кода и обязан дать названное правило красным.
 - `CompactionTranscript.cfg` (правка T2383) — без ошибок; мутанты `-cut-at-budget` (откат D2) и
   `-prior-in-transcript` (откат D4) — красные по `EveryOlderMessageSummarized` и
@@ -78,11 +79,11 @@ iva-core без лимита), `specs/CompactionTranscript.tla` (что види
 - `CompactionFailure.cfg` (правка T2386) — без ошибок и тупиков; мутанты `-allow-fallback`,
   `-apply-on-cancel`, `-retry-without-growth` — красные по `SummarizerFailureKeepsHistory`,
   `CancelDuringCompactionKeepsHistory`, `NoRetryWithoutGrowth`.
-- Повтор: семь `HOLDS` (`CoreKeepsNewestCheckpoint` — вернули в T2384; `LimitTurnEndsWithText` —
+- Повтор: восемь `HOLDS` (`CoreKeepsNewestCheckpoint` — вернули в T2384; `LimitTurnEndsWithText` —
   вернули в T2385; `PriorCheckpointWhole`, `EveryOlderMessageSummarized` — вернули в T2383;
-  контроль `ShortConversationControl`; `SummarizerFailureKeepsHistory`,
-  `CancelDuringCompactionKeepsHistory` в `compaction-fallback.ts` — вернули в T2386); `FINDING`
-  вместо `HOLDS` — находка вернулась, `FAIL`.
+  контроль `ShortConversationControl`; `UnifiedCheckpointMarker` — вернули в T2434;
+  `SummarizerFailureKeepsHistory`, `CancelDuringCompactionKeepsHistory` в `compaction-fallback.ts` —
+  вернули в T2386); `FINDING` вместо `HOLDS` — находка вернулась, `FAIL`.
 
 Любое нарушение и любой зелёный конфиг читайте скиллом `/statechart` на модели и её `.cfg`:
 он рассказывает кратчайший путь к нарушению словами, а при зелёном рисует, как система ходит
