@@ -186,6 +186,7 @@ Resolve(by) ==
 
 \* Ответ не к открытому вопросу (кнопка уже отвеченного вопроса): eve делает из него обычное
 \* сообщение (harness/tool-loop.ts:643-660, harness/stale-input-responses.ts:71-115), это ход.
+\* iva-core: шага нет — до разбора ответа дело не доходит (server.ts:870, :901-910).
 StaleToMessage ==
   /\ newTurns' = newTurns + 1
   /\ UNCHANGED <<pending, answers, resolvedBy, resEvt, phase>>
@@ -252,7 +253,8 @@ Reply ==
   /\ UNCHANGED <<intent, asked, reqEvt, shown, mapping, statusPending, taps, tapBtn,
                  inflight>>
 
-\* Обработчик input.resolved: Ива снимает сопоставления вопроса и кнопки, пишет «Выбрано: …»
+\* Обработчик input.resolved (iva-core зовёт его из dispatchChannelEvent, server.ts:373-412, и
+\* сохраняет сессию после него, :408): Ива снимает сопоставления вопроса и кнопки, пишет «Выбрано: …»
 \* (agent/channels/telegram.ts:635-655 → agent/lib/telegram-question.ts:349-388); хук trace
 \* снимает открытый запрос в run-status (agent/hooks/trace.ts:221-237).
 Settle ==
