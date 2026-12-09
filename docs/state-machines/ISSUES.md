@@ -188,7 +188,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 
 ## Входящий ящик и очередь сессии
 
-### I-11. Перезапуск теряет сообщение, принятое за идущим ходом — 5
+### I-11. Перезапуск теряет сообщение, принятое за идущим ходом — 6
 
 - **Для Сергея.** Если Ива упала посреди хода, сообщение, которое пришло во время хода и уже
   принято, пропадает: ни ответа, ни слова о нём.
@@ -201,7 +201,8 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`execution/durable-session-store.ts:1-17`, `session-command-inbox.ts:81-88`).
 - **Повтор.** `bash specs/session-inbox-check.sh` → `SessionInbox-crash: NoLoss violated`;
   `node specs/repro/session-inbox-repro.ts F1` → `REPRODUCED F1`.
-- **Источник.** inbox F1; ENGINE вход 5 «Durable-ящик и водитель сессии»; **подтверждено Neon** (NEW-01).
+- **Источник.** inbox F1; ENGINE вход 5 «Durable-ящик и водитель сессии»; **подтверждено Neon** (NEW-01). Оценка поднята с 5 до 6 (R290, W1087/W1110).
+- **Статус.** починено `8af3a24b` (T2468): принятое за идущим ходом или `/compact` сообщение пишется в `StoredSessionRecord.pendingTurns` (`packages/iva-core/src/sessions.ts`: `enqueuePendingTurn`, `removePendingTurn`, `listPendingSessions`) синхронно до ответа `accepted` (`packages/iva-core/src/server.ts`: `enqueueSessionTurn`), снимается атомарно с записью в `record.messages` в прологе `runSessionTurn`, а при старте `startIvaServer` (`resumePendingTurns`) доигрывается по FIFO с записью журнала `[iva-core] resumed <N> pending turn(s) for session <id> after restart`; модель `specs/SessionInbox.tla` (`DurableInbox = TRUE`, конфиг `SessionInbox-durable-inbox.cfg` без ошибок; старое поведение `SessionInbox-crash.cfg` — `NoLoss violated`), `node specs/repro/session-inbox-repro.ts F1` → `NOT REPRODUCED`, обратный тест `scripts/core-restart-inbox.test.ts`.
 
 ### I-12. Склейки нет: два сообщения за ход — два хода — 3
 
