@@ -642,6 +642,10 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         maxSteps,
         emit,
         onSaveState: () => sessions.save(record),
+        isSessionActive: () => {
+          const current = sessions.get(record.id);
+          return current === record && current.status !== "reset";
+        },
         onProgress: (label, phase) => {
           emit({
             type: "action.partial",

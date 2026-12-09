@@ -116,6 +116,7 @@ export interface RunToolLoopInput {
   readonly maxSteps: number;
   readonly emit: (event: MessageStreamEvent) => void;
   readonly onSaveState?: () => void;
+  readonly isSessionActive?: () => boolean;
   readonly onProgress?: (label: string, phase: "started" | "completed" | "failed") => void;
 }
 
@@ -216,6 +217,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     maxSteps,
     emit,
     onSaveState,
+    isSessionActive,
     onProgress,
   } = input;
 
@@ -510,6 +512,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         })
           .then((bg) => {
             if (compaction.compactionEpoch !== bgEpoch) return;
+            if (isSessionActive && !isSessionActive()) return;
             if (bg.compactedMessageCount > 0 && bg.summary) {
               compaction.pendingSummary = bg.summary;
               compaction.pendingCompactedCount = bg.compactedMessageCount;

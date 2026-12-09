@@ -239,6 +239,19 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `OK AcpCompactionRotation-finding-compact-overlap: SingleCompactionPerSession violated`.
 - **Источник.** limit-compaction 5.
 
+### I-68. Фоновая свёртка не отменяется при `/new` (лишний вызов пересказчика) — 2
+
+- **Для Сергея.** После `/new` во время фонового пересказа старой сессии файл-призрак больше не
+  появляется (T2398), но запущенный запрос к модели-пересказчику дорабатывает до конца впустую.
+- **Код.** Фоновая `compactMessages` (`packages/iva-core/src/tool-loop.ts:508-512`) зовётся без
+  `abortSignal`, а `SessionManager.reset` (`packages/iva-core/src/sessions.ts:243-259`) отменяет
+  только активный ход (`activeTurns`) и не знает о `activeBackgroundCompactions`; страж
+  `isSessionActive` (`tool-loop.ts:515`, `server.ts:645-648`) отбрасывает итог уже после ответа
+  модели.
+- **Повтор.** `node --test scripts/core-reset-ghost.test.ts` (пересказчик дорабатывает до конца,
+  после чего его итог отбрасывается).
+- **Источник.** R286 T2389 (L1); вынесено вне объёма при починке T2398.
+
 ### I-21. Предел входных токенов хода `iva_max_input_tokens` не действует — 5
 
 - **Для Сергея.** Помощник (до 80 шагов) и фоновые ходы больше не останавливаются на 4 млн
@@ -557,5 +570,5 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 | I-61 | ничего сейчас; OTel к ходам модели подключить нечем                  | `experimental_telemetry` нет (`tool-loop.ts:355-361`)                                                                                                                                                                                    | `git grep -n experimental_telemetry 1769793c -- packages/iva-core/src` — пусто                                        | вход 13                                        |
 | I-65 | ничего: все четыре расписания Ивы — `run({ waitUntil })`             | тип знает только `cron` и `run` (`types.ts:604-608`); eve — `channel/schedule.ts:42-48`, `:82-90`                                                                                                                                        | `sed -n 604,608p packages/iva-core/src/types.ts`                                                                      | вход 16                                        |
 
-Номера I-01…I-66 сквозные с `FINDINGS.md`, I-67 добавлен в T2388; пропусков нет: I-09 и I-10 — в таблице оценки 1,
+Номера I-01…I-66 сквозные с `FINDINGS.md`, I-67 добавлен в T2387/T2388, I-68 — в T2398; пропусков нет: I-09 и I-10 — в таблице оценки 1,
 остальные — блоками выше.
