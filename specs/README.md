@@ -698,18 +698,33 @@ Checked invariants:
 5. `ProgressIdKept`: the id of the status message (`progressMessageId`) is a mark,
    not a turn field. Every terminal patch, takeover, reset and reap keeps it; only its
    own writer sets or clears it (`pm`, with the ghost `pmSet`).
+6. `NoRetryOfClosedTurn` (R284): a restart notice never offers «Повторить» on the
+   question of a turn that has already closed with its reply in the chat. The turn
+   question (`turnQuestion`, `q`) is a mark: a Reminder claim keeps the question of the
+   owner turn before it. A restart is a systemd stop: the Reminder child gets the same
+   SIGTERM and releases its claim (`scripts/reminders/fire.ts` `releaseOnStop`), so the
+   reaper never closes a Reminder turn as the owner's.
+7. `RetryAfterRestart`: a restart in the middle of an owner turn ends in the offer of its
+   question, unless the chat moves on first (a new message, a new turn, a Reminder, `/new`).
 
 Mutants that must fail: a turn's terminal write that compares the session
 without the turn (`ReleasedByOwnerOrReaper`); the reaper that frees a live
 record (`ReleasedByOwnerOrReaper`); the reaper switched off (`FreeAfterRestart`);
-the id of the status message cleared with the turn fields (`ProgressIdKept`).
+the id of the status message cleared with the turn fields (`ProgressIdKept`); the
+Reminder child that dies on SIGTERM without releasing its claim, the code before R284
+(`NoRetryOfClosedTurn`); the reaper that closes an interrupted turn silently
+(`RetryAfterRestart`).
 
 Run `sh specs/chat-record-check.sh`. `scripts/chat-record.test.ts` replays
 each counterexample on the real writers and names the invariant in the test
-title.
+title; `scripts/restart-false-retry.test.ts` replays R284 (`NoRetryOfClosedTurn`,
+`RetryAfterRestart`) with the real Reminder child stopped by SIGTERM.
 
-Outside the model: the queued sign (`queued*`), the Stop mark, the turn
-question and latency stamps, which do not decide the state; the Bridge queue
+Outside the model: the queued sign (`queued*`), the Stop mark and latency stamps,
+which do not decide the state; a hard stop without SIGTERM and a living Reminder turn
+silent for 30 minutes on one long tool (both still hand the Reminder's record to the
+reaper); the reply sent before the terminal write (`ChannelDelivery.tla`
+`ReplyBeforeIdle`); the Bridge queue
 and its in-flight phases (`QueueDrain.tla`); the two awaits inside one session
 retirement and the choice of the reset target; the file lock (`FileLock.tla`);
 wall-clock values. The model assumes that eve handles the events of one session

@@ -766,6 +766,7 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 | Список дел `todo` | `tool-broker.ts:453-477` | нет | Решить, нужен ли список сессии |
 | Помощник: снимок и отмена | `agent/lib/helper-tick.ts`, `helper-snapshot.ts`, `client.ts:258-338` | `HelperRun.tla`, `HelperOutcome.tla` | Сверить статусы отмены и окно журнала в 400 событий |
 | Запись чата и Bridge | `agent/lib/run-status.ts`, `scripts/poller/*` | `ChatRecord.tla`, `QueueDrain.tla`, `MultiBotPoll.tla`, `RestartRecovery.tla`, `DeferredRestart.tla` | Сверить `RestartRecovery.tla`: карантина workflow-хранилища больше нет |
+| Ход напоминания в записи чата при остановке сервиса (источник: R284) | `scripts/reminders/fire.ts` `chatWatch`, `releaseChat`; `agent/lib/telegram-turn-start.ts:94` `chatTakeOverPatch`; `scripts/lib/wf-store.ts:215`; `scripts/poller/queue.ts:1338` `reapStaleRuns` | `ChatRecord.tla`: `NoRetryOfClosedTurn`, `RetryAfterRestart` | Новая, в описи и находках T2337/T2342 не было: захват чата напоминанием сохраняет отметку `turnQuestion` прошлого хода, а SIGTERM остановки убивал ребёнка до снятия записи — жнец предлагал «Повторить» на отвеченный вопрос. Закрыто в T2370 (`releaseOnStop`); разбор — `findings/r284-false-retry.md`. Остаток: остановка без SIGTERM и ход напоминания, молчащий больше 30 минут на долгом инструменте; рядом F4 T2342 (`ReplyBeforeIdle`) |
 
 ## Сверка с независимым списком T2346
 

@@ -55,8 +55,8 @@ node --test docs/state-machines/findings/session-turn.repro.test.mjs
 ```
 
 Каждый тест проходит, пока находка в коде. Инварианты H2 и H3 на живом сервере держат тесты
-`scripts/iva-core-stream-boundary.test.ts` (P1, P2a, P2b, P3), `NoDanglingToolCalls` и
-`LimitNamed` — `scripts/iva-core-step-limit.test.ts` (T2385).
+`scripts/iva-core-stream-boundary.test.ts` (P1–P4), `NoDanglingToolCalls` и `LimitNamed` —
+`scripts/iva-core-step-limit.test.ts` (T2385).
 
 Результат TLC читай скиллом `/statechart`: модель — `specs/SessionTurn.tla`, вид с
 подписями словами кода — `specs/session-turn-view.mjs`, конфиг со всеми инвариантами —
