@@ -532,13 +532,10 @@ export class ToolBroker {
     }
 
     // Connected MCP tool: connection__<server>__<tool>
-    const mcpMatch = /^connection__([^_]+(?:-[^_]+)*)__(.+)$/u.exec(toolName);
-    if (mcpMatch) {
-      const [, serverName, remoteTool] = mcpMatch;
-      const server = this.mcpServers.get(serverName);
-      if (!server) throw new Error(`MCP connection "${serverName}" is not configured`);
-      return server.callTool(
-        remoteTool,
+    const mcpTarget = await this.resolveMcpTool(toolName);
+    if (mcpTarget) {
+      return mcpTarget.server.callTool(
+        mcpTarget.remoteTool,
         isRecord(rawArgs) ? rawArgs : {},
         grant.abortController.signal,
       );
@@ -558,5 +555,36 @@ export class ToolBroker {
       channel: { kind: grant.channelKind },
     };
     return tool.execute(validated, ctx);
+  }
+
+  private async resolveMcpTool(
+    toolName: string,
+  ): Promise<{ readonly server: ConnectedMcpServer; readonly remoteTool: string } | null> {
+    if (!toolName.startsWith("connection__")) return null;
+    const rest = toolName.slice("connection__".length);
+    const candidates: Array<{ readonly server: ConnectedMcpServer; readonly remoteTool: string }> = [];
+    for (const [serverName, server] of this.mcpServers.entries()) {
+      if (serverName.length === 0) continue;
+      const prefix = `${serverName}__`;
+      if (rest.startsWith(prefix) && rest.length > prefix.length) {
+        candidates.push({ server, remoteTool: rest.slice(prefix.length) });
+      }
+    }
+    const [first] = candidates;
+    if (first && candidates.length === 1) return first;
+    if (first) {
+      candidates.sort((a, b) => b.server.name.length - a.server.name.length);
+      for (const candidate of candidates) {
+        const tools = await candidate.server.listTools().catch(() => []);
+        if (tools.some((t) => t.toolName === candidate.remoteTool)) return candidate;
+      }
+      return candidates[0] ?? first;
+    }
+    if (this.tools.has(toolName)) return null;
+    const sep = rest.indexOf("__");
+    if (sep > 0 && sep + 2 < rest.length) {
+      throw new Error(`MCP connection "${rest.slice(0, sep)}" is not configured`);
+    }
+    return null;
   }
 }

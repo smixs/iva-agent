@@ -609,6 +609,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 
 ### I-75. Имя MCP-связи с подчёркиванием `_` не вызывается — 3
 
+- **Статус:** вернули в T2437 (`packages/iva-core/src/tool-broker.ts`: разбор `connection__<server>__<tool>` по списку зарегистрированных `mcpServers` с разрешением неоднозначности по списку инструментов; тест `scripts/core-mcp-underscore.test.ts`).
 - **Для Сергея.** Если владелец добавит MCP-связь с `_` в имени файла
   (`data/custom/agent/connections/my_crm.ts`), её инструменты видны модели в списке и
   `connection_search`, но каждый вызов падает «Unknown tool». Штатные `telegram-userbot` и плагины
