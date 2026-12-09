@@ -30,6 +30,7 @@ export type StreamHandle = AsyncIterable<MessageStreamEvent> & {
     readonly status?: string;
   }>;
   cancel(): Promise<Record<string, unknown>>;
+  close?(): void;
 };
 
 export interface AttachedSession {
@@ -59,6 +60,13 @@ export interface AttachedSession {
     readonly status: string;
     readonly tailIndex?: number;
   }>;
+  status(options?: {
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly id: string;
+    readonly status: string;
+    readonly events: readonly MessageStreamEvent[];
+  } | null>;
 }
 
 function parseNdjsonOrSseLine(line: string): MessageStreamEvent | null {
@@ -70,33 +78,49 @@ function parseNdjsonOrSseLine(line: string): MessageStreamEvent | null {
   return parsed;
 }
 
-async function* readEventStream(response: Response): AsyncGenerator<MessageStreamEvent> {
+async function* readEventStream(
+  response: Response,
+  signal?: AbortSignal,
+): AsyncGenerator<MessageStreamEvent> {
   const reader = response.body?.getReader();
   if (!reader) return;
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal?.aborted) {
+    onAbort();
+    return;
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
   const decoder = new TextDecoder();
   let buffer = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      try {
-        const ev = parseNdjsonOrSseLine(line);
-        if (ev) yield ev;
-      } catch {
-        // ignore keepalive/comment lines
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        try {
+          const ev = parseNdjsonOrSseLine(line);
+          if (ev) yield ev;
+        } catch {
+          // ignore keepalive/comment lines
+        }
       }
     }
-  }
-  if (buffer.trim()) {
-    try {
-      const ev = parseNdjsonOrSseLine(buffer);
-      if (ev) yield ev;
-    } catch {
-      // ignore trailing fragment
+    if (buffer.trim()) {
+      try {
+        const ev = parseNdjsonOrSseLine(buffer);
+        if (ev) yield ev;
+      } catch {
+        // ignore trailing fragment
+      }
     }
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    void reader.cancel().catch(() => {});
   }
 }
 
@@ -232,23 +256,30 @@ export class Client {
       readonly message?: string;
       readonly status?: string;
     }> | null = null;
+    const controller = new AbortController();
+    const streamSignal = signal
+      ? AbortSignal.any([signal, controller.signal])
+      : controller.signal;
     async function* iterate(): AsyncGenerator<MessageStreamEvent> {
       const headers = await buildHeaders({ accept: "application/x-ndjson, text/event-stream" });
       delete headers["content-type"];
       const res = await getFetch()(`${host}/eve/v1/session/${encoded}/stream`, {
         method: "GET",
         headers,
-        signal,
+        signal: streamSignal,
       });
       if (!res.ok) {
         throw new ClientError(`HTTP ${res.status} on stream`, res.status, await res.text());
       }
-      for await (const ev of readEventStream(res)) {
+      for await (const ev of readEventStream(res, streamSignal)) {
         yield ev;
       }
     }
     return {
       sessionId,
+      close: () => {
+        controller.abort();
+      },
       result: () => {
         cachedPromise ??= (async () => {
           let outcome: TurnOutcome | undefined;
@@ -344,6 +375,22 @@ export class Client {
           status: "ok",
           ...(tailIndex !== undefined && Number.isFinite(tailIndex) ? { tailIndex } : {}),
         };
+      },
+      status: async (opts) => {
+        try {
+          const data = (await this.requestJson(`/eve/v1/session/${encoded}/snapshot`, {
+            method: "GET",
+            signal: opts?.signal,
+          })) as { readonly id?: unknown; readonly status?: unknown; readonly events?: unknown } | undefined;
+          return {
+            id: typeof data?.id === "string" ? data.id : sessionId,
+            status: typeof data?.status === "string" ? data.status : "unknown",
+            events: Array.isArray(data?.events) ? (data.events as MessageStreamEvent[]) : [],
+          };
+        } catch (error) {
+          if (error instanceof ClientError && error.status === 404) return null;
+          throw error;
+        }
       },
     };
   }

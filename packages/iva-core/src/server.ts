@@ -551,6 +551,33 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     const turnId = sessions.beginTurn(record.id, abortController, () => {
       if (brokerToken) broker.revokeGrant(brokerToken);
     });
+    try {
+      return await executeSessionTurn(
+        record,
+        userMessage,
+        opts,
+        pendingTurnId,
+        abortController,
+        turnId,
+        (tok) => {
+          brokerToken = tok;
+        },
+      );
+    } finally {
+      if (brokerToken) broker.revokeGrant(brokerToken);
+      sessions.endTurn(record.id, turnId);
+    }
+  };
+
+  const executeSessionTurn = async (
+    record: StoredSessionRecord,
+    userMessage: string | ModelMessage,
+    opts: SessionSendOptions,
+    pendingTurnId: string | undefined,
+    abortController: AbortController,
+    turnId: string,
+    setBrokerToken: (token: string) => void,
+  ): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
     const turnSequence = record.turnSeq;
 
     const msgObj: ModelMessage =
@@ -626,7 +653,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       skills,
       emit,
     });
-    brokerToken = grant.token;
+    setBrokerToken(grant.token);
 
     const maxStepsAttr = Number(record.auth?.current?.attributes?.iva_max_steps ?? record.auth?.initiator?.attributes?.iva_max_steps ?? 0);
     const maxSteps =
@@ -767,15 +794,18 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           });
         }
       }
-    } finally {
-      broker.revokeGrant(grant.token);
-      sessions.endTurn(record.id, turnId);
     }
 
     return { sessionId: record.id, turnId };
   };
 
   const sessionQueues = new Map<string, Promise<unknown>>();
+  const streamClosers = new Map<string, Set<() => void>>();
+  const closeSessionStreams = (sessionId: string): void => {
+    const closers = streamClosers.get(sessionId);
+    if (!closers) return;
+    for (const finish of [...closers]) finish();
+  };
   const enqueueSessionOp = <T>(
     sessionId: string,
     fn: () => Promise<T>,
@@ -1234,23 +1264,29 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           }
           const isSessionBoundary = (t: string) =>
             t === "session.waiting" || t === "session.completed" || t === "session.failed";
-          if (
-            rec.status !== "running" &&
-            !sessionQueues.has(rec.id) &&
-            rec.events.some((e) => isSessionBoundary(e.type))
-          ) {
+          if (rec.status !== "running" && !sessionQueues.has(rec.id)) {
             res.end();
             return;
           }
+          res.flushHeaders();
           await new Promise<void>((resolveStream) => {
             let closed = false;
             const finish = () => {
               if (closed) return;
               closed = true;
               unsub();
+              const closers = streamClosers.get(rec.id);
+              closers?.delete(finish);
+              if (closers?.size === 0) streamClosers.delete(rec.id);
               if (!res.writableEnded) res.end();
               resolveStream();
             };
+            let closers = streamClosers.get(rec.id);
+            if (!closers) {
+              closers = new Set();
+              streamClosers.set(rec.id, closers);
+            }
+            closers.add(finish);
             const unsub = sessions.subscribe(rec.id, (ev) => {
               if (closed) return;
               res.write(`${JSON.stringify(ev)}\n`);
@@ -1261,20 +1297,13 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             const pending = sessionQueues.get(rec.id);
             if (pending) {
               void pending.finally(() => {
-                if (
-                  !closed &&
-                  rec.status !== "running" &&
-                  !sessionQueues.has(rec.id) &&
-                  rec.events.some((e) => isSessionBoundary(e.type))
-                ) {
+                if (!closed && rec.status !== "running" && !sessionQueues.has(rec.id)) {
                   finish();
                 }
               });
             }
             req.on("close", () => {
-              closed = true;
-              unsub();
-              resolveStream();
+              finish();
             });
           });
           return;
@@ -1284,7 +1313,11 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           await sendWebResponse(
             res,
             rec
-              ? Response.json({ id: rec.id, status: rec.status, events: rec.events })
+              ? Response.json({
+                  id: rec.id,
+                  status: sessionQueues.has(rec.id) ? "running" : rec.status,
+                  events: rec.events,
+                })
               : new Response("not found", { status: 404 }),
           );
           return;
@@ -1295,7 +1328,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           return;
         }
         if (action === "reset" && method === "POST") {
-          await sendWebResponse(res, Response.json(sessions.reset(sessionId)));
+          const resetResult = sessions.reset(sessionId);
+          closeSessionStreams(sessionId);
+          await sendWebResponse(res, Response.json(resetResult));
           return;
         }
         if (action === "compact" && method === "POST") {
