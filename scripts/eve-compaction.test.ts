@@ -9,6 +9,7 @@ import test from "node:test";
 import type { ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import {
+  COMPACTION_CHECKPOINT_MARKER,
   compactMessages,
   estimateTokens,
   shouldCompact,
@@ -189,4 +190,93 @@ void test("сокращение хвоста: вытесненный вопро�
     !replacement.includes(earliest),
     "тело вытесненного вопроса не удерживается целиком",
   );
+});
+
+// R286 D2/D4 (T2383): пересказчик видит всю старую часть беседы и прошлый пересказ целиком.
+// Обещание eve: стенограмма сжимается с самых старых сообщений, ни одно не выбрасывается
+// (compaction-prompt.ts degradeOversizedTranscript); прошлый пересказ — отдельным блоком
+// <previous-checkpoint> без обреза (compaction.ts extractPreviousCheckpoint).
+const summaryPromptText = (model: MockLanguageModelV4): string =>
+  JSON.stringify(model.doGenerateCalls[0]?.prompt ?? [])
+    .replaceAll("\\n", "\n");
+
+const previousCheckpointBlock = (prompt: string): string =>
+  /<previous-checkpoint>\n([\s\S]*?)\n<\/previous-checkpoint>/u.exec(prompt)?.[1] ?? "";
+
+void test("D2: каждое сообщение старой части доходит до пересказчика, новейшие тоже", async () => {
+  const model = summarizer("Checkpoint.");
+  const messages: ModelMessage[] = Array.from({ length: 300 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user",
+    content: `MSG-${String(i + 1).padStart(4, "0")} ${"y".repeat(990)}`,
+  }));
+
+  const result = await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
+
+  const prompt = summaryPromptText(model);
+  assert.ok(result.compactedMessageCount > 250, "старая часть — почти вся беседа");
+  const missing = Array.from(
+    { length: result.compactedMessageCount },
+    (_, i) => `MSG-${String(i + 1).padStart(4, "0")}`,
+  ).filter((id) => !prompt.includes(id));
+  assert.deepEqual(missing, [], "пересказчик видел каждое убираемое сообщение");
+});
+
+void test("D2: сверх бюджета стенограмма сжимается с самых старых сообщений", async () => {
+  const model = summarizer("Checkpoint.");
+  const messages: ModelMessage[] = Array.from({ length: 80 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user",
+    content: `OLD-${String(i).padStart(2, "0")} ${"d".repeat(2_400)}DEEP-${String(i).padStart(2, "0")} ${"e".repeat(2_600)}`,
+  }));
+
+  const result = await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
+
+  const prompt = summaryPromptText(model);
+  const older = result.compactedMessageCount;
+  const id = (i: number) => String(i).padStart(2, "0");
+  assert.ok(older > 60, "старая часть шире бюджета стенограммы");
+  for (let i = 0; i < older; i++) assert.ok(prompt.includes(`OLD-${id(i)}`), `OLD-${id(i)} видно`);
+  assert.ok(!prompt.includes(`DEEP-${id(0)}`), "самое старое сообщение сжато первым");
+  assert.ok(prompt.includes(`DEEP-${id(older - 1)}`), "новейшее сообщение старой части не сжато");
+});
+
+void test("D4: прошлый пересказ свёртки перед шагом идёт блоком <previous-checkpoint> целиком", async () => {
+  const model = summarizer("Checkpoint.");
+  const prior = `PRIOR-HEAD ${"a".repeat(4_500)} PRIOR-MIDDLE-FACT ${"b".repeat(4_500)} PRIOR-TAIL`;
+  const messages: ModelMessage[] = [
+    { role: "user", content: COMPACTION_CHECKPOINT_MARKER },
+    { role: "assistant", content: prior },
+    ...Array.from({ length: 6 }, (_, i): ModelMessage => ({
+      role: i % 2 ? "assistant" : "user",
+      content: `N${i} ${"x".repeat(3_990)}`,
+    })),
+  ];
+
+  await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
+
+  assert.equal(previousCheckpointBlock(summaryPromptText(model)), prior);
+});
+
+void test("D4: прошлый пересказ фоновой свёртки идёт блоком <previous-checkpoint> целиком", async () => {
+  const model = summarizer("Checkpoint.");
+  const prior = `BG-HEAD ${"a".repeat(4_500)} BG-MIDDLE-FACT ${"b".repeat(4_500)} BG-TAIL`;
+  const messages: ModelMessage[] = [
+    {
+      role: "user",
+      content: [
+        "<!-- eve:compaction-checkpoint -->",
+        "<compacted_conversation_checkpoint>",
+        prior,
+        "</compacted_conversation_checkpoint>",
+        "Continue the conversation naturally from the compacted checkpoint above.",
+      ].join("\n"),
+    },
+    ...Array.from({ length: 6 }, (_, i): ModelMessage => ({
+      role: i % 2 ? "user" : "assistant",
+      content: `B${i} ${"x".repeat(3_990)}`,
+    })),
+  ];
+
+  await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
+
+  assert.equal(previousCheckpointBlock(summaryPromptText(model)), prior);
 });
