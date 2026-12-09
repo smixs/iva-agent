@@ -535,6 +535,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     record: StoredSessionRecord,
     userMessage: string | ModelMessage,
     opts: SessionSendOptions = {},
+    pendingTurnId?: string,
   ): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
     if (opts.auth) {
       record.auth =
@@ -566,6 +567,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         : userMessage;
     const msgInsertIndex = record.messages.length;
     record.messages.push(msgObj);
+    if (pendingTurnId) sessions.removePendingTurn(record, pendingTurnId);
     sessions.save(record);
 
     const hookCtx: HookContext = {
@@ -790,14 +792,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     return next;
   };
 
-  const enqueueSessionTurn = (
+  const scheduleSessionTurn = (
     record: StoredSessionRecord,
     userMessage: string | ModelMessage,
     opts: SessionSendOptions = {},
+    pendingTurnId?: string,
   ): void => {
-    if (opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
-      sessions.cancelTurn(record.id);
-    }
     void enqueueSessionOp(record.id, () => {
       // eve пропускал /new по порядку с ходами (execution/parked-delivery-wait.ts:113-115):
       // ход, ждавший за сброшенной сессией, не идёт, а кончается session.completed (I-78).
@@ -812,10 +812,56 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         deliverEvent(record, { type: "session.completed", timestamp: new Date().toISOString(), data }, hookCtx, "");
         return Promise.resolve();
       }
-      return runSessionTurn(record, userMessage, opts).catch((err) => {
+      return runSessionTurn(record, userMessage, opts, pendingTurnId).catch((err) => {
         console.error(`[iva-core] background turn failed for ${record.id}:`, err);
       });
     });
+  };
+
+  const enqueueSessionTurn = (
+    record: StoredSessionRecord,
+    userMessage: string | ModelMessage,
+    opts: SessionSendOptions = {},
+  ): void => {
+    if (opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
+      sessions.cancelTurn(record.id);
+    }
+    let pendingTurnId: string | undefined;
+    // I-11: сообщение, принятое за идущим ходом или /compact, пишется в запись сессии до accepted.
+    if (sessionQueues.has(record.id)) {
+      const pending = sessions.enqueuePendingTurn(record, {
+        message: userMessage,
+        ...(opts.context !== undefined ? { context: opts.context } : {}),
+        ...(opts.auth !== undefined ? { auth: opts.auth } : {}),
+        ...(opts.state && typeof opts.state === "object"
+          ? { state: opts.state as Record<string, unknown> }
+          : {}),
+      });
+      pendingTurnId = pending?.id;
+    }
+    scheduleSessionTurn(record, userMessage, opts, pendingTurnId);
+  };
+
+  const resumePendingTurns = (): void => {
+    for (const record of sessions.listPendingSessions()) {
+      const pending = [...(record.pendingTurns ?? [])];
+      if (pending.length === 0) continue;
+      console.log(
+        `[iva-core] resumed ${String(pending.length)} pending turn(s) for session ${record.id} after restart`,
+      );
+      for (const item of pending) {
+        scheduleSessionTurn(
+          record,
+          item.message,
+          {
+            ...(item.context !== undefined ? { context: item.context } : {}),
+            ...(item.auth !== undefined ? { auth: item.auth } : {}),
+            ...(item.state !== undefined ? { state: item.state } : {}),
+          },
+          item.id,
+        );
+      }
+    }
   };
 
   const isSingleCheckpointHistory = (messages: readonly ModelMessage[]): boolean =>
@@ -1290,6 +1336,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     server.listen(port, host, () => {
       const addr = server.address();
       if (addr && typeof addr === "object") actualPort = addr.port;
+      resumePendingTurns();
       resolveListen();
     });
   });

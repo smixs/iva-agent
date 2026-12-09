@@ -35,6 +35,7 @@ check() { # config expected group; expected: none | <Invariant>
   fi
 }
 check SessionInbox              none               code
+check SessionInbox-durable-inbox none              code
 check SessionInbox-eve          none               eve
 check SessionInbox-crash        NoLoss             finding
 check SessionInbox-coalesce     Coalesced          finding

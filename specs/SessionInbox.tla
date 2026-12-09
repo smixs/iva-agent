@@ -68,6 +68,12 @@
 \*                    (eve/packages/eve/src/execution/parked-delivery-wait.ts:270-298 на 951deb0c)
 \*   Durable          eve: ящик сессии — durable workflow и переживает перезапуск процесса
 \*                    (agent/lib/telegram-acceptance.ts:559-562 опирается на это: «durable FIFO replay»)
+\*   DurableInbox     iva-core после T2468 (I-11): принятое за ходом или /compact сообщение
+\*                    пишется в record.pendingTurns до accepted (sessions.ts enqueuePendingTurn,
+\*                    server.ts enqueueSessionTurn), снимается атомарно с push в record.messages
+\*                    в прологе runSessionTurn, а при старте startIvaServer (resumePendingTurns)
+\*                    доигрывается в порядке FIFO; идущий ход обрывается (running -> idle),
+\*                    /compact в памяти и сброшенные сессии (reset удаляет файл) не восстанавливаются.
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -79,13 +85,13 @@ CONSTANTS
   MaxPlanned,     \* отложенные перезапуски
   MaxCrashes,     \* перезапуски в любой момент
   Chain, PushAtBegin, SteerCancel, NoPolicySteer, SteerJumps, RequeueCancelled,
-  PlannedOnlyIdle, Coalesce, Durable
+  PlannedOnlyIdle, Coalesce, Durable, DurableInbox
 
 ASSUME N \in Nat \ {0}
 ASSUME Policies \subseteq {"queue", "steer", "none"} /\ Policies # {}
 ASSUME {MaxCompacts, MaxCancels, MaxResets, MaxPlanned, MaxCrashes} \subseteq Nat
 ASSUME {Chain, PushAtBegin, SteerCancel, NoPolicySteer, SteerJumps, RequeueCancelled,
-        PlannedOnlyIdle, Coalesce, Durable} \subseteq BOOLEAN
+        PlannedOnlyIdle, Coalesce, Durable, DurableInbox} \subseteq BOOLEAN
 
 Msgs == 1..N
 Epochs == 0..MaxResets
@@ -109,6 +115,9 @@ Flat(s) == IF s = <<>> THEN <<>> ELSE Head(s).ms \o Flat(Tail(s))
 FirstCompact(s) == IF \E i \in DOMAIN s : s[i].k = "compact"
                      THEN CHOOSE i \in DOMAIN s : s[i].k = "compact" /\ \A j \in 1..(i - 1) : s[j].k # "compact"
                      ELSE 0
+
+\* Ожидающие ходы в ящике сессии (record.pendingTurns): переживают перезапуск без /compact.
+KeepTurns(s) == SelectSeq(s, LAMBDA o : o.k = "turn")
 
 VARIABLES
   arrived,     \* сколько сообщений принято send(); id сообщения = номер принятия
@@ -257,7 +266,8 @@ Restart(kind) ==
             /\ crashes' = crashes + 1 /\ UNCHANGED planned
   /\ IF Durable
        THEN UNCHANGED <<chain, run, dropped>>
-       ELSE /\ chain' = [e \in Epochs |-> <<>>]
+       ELSE /\ chain' = [e \in Epochs |->
+                           IF DurableInbox /\ e = epoch THEN KeepTurns(chain[e]) ELSE <<>>]
             /\ run' = [e \in Epochs |-> {}]
             \* Учёт модели: ждавшее в сброшенной сессии снял бы её Advance; перезапуск
             \* убирает его раньше, но это та же потеря от /new, а не новая.

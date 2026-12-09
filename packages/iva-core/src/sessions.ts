@@ -1,15 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelMessage } from "ai";
 import type { SessionCompactionState } from "./tool-loop.ts";
 import type {
+  AuthPrincipal,
   CancelTurnResult,
   CompactSessionResult,
   MessageStreamEvent,
   ResetSessionResult,
   SessionAuthContext,
 } from "./types.ts";
+
+export interface PendingTurn {
+  readonly id: string;
+  readonly message: string | ModelMessage;
+  readonly context?: readonly string[];
+  readonly auth?: SessionAuthContext | AuthPrincipal | null;
+  readonly state?: Record<string, unknown>;
+  readonly enqueuedAt: string;
+}
 
 export interface StoredSessionRecord {
   readonly id: string;
@@ -23,6 +33,7 @@ export interface StoredSessionRecord {
   messages: ModelMessage[];
   events: MessageStreamEvent[];
   compaction: SessionCompactionState;
+  pendingTurns?: PendingTurn[];
 }
 
 interface ActiveTurnRuntime {
@@ -90,6 +101,9 @@ export class SessionManager {
         parsed.compaction = { compactionEpoch: 0 };
       } else {
         parsed.compaction.backgroundInFlight = false;
+      }
+      if (!Array.isArray(parsed.pendingTurns) || parsed.pendingTurns.length === 0) {
+        delete parsed.pendingTurns;
       }
       this.cache.set(sessionId, parsed);
       return parsed;
@@ -242,11 +256,69 @@ export class SessionManager {
     return { status: "accepted" };
   }
 
+  enqueuePendingTurn(
+    record: StoredSessionRecord,
+    input: Omit<PendingTurn, "id" | "enqueuedAt">,
+  ): PendingTurn | null {
+    if (record.status === "reset") return null;
+    const entry: PendingTurn = {
+      id: `pt_${randomUUID().replace(/-/gu, "")}`,
+      message: input.message,
+      ...(input.context !== undefined ? { context: [...input.context] } : {}),
+      ...(input.auth !== undefined ? { auth: input.auth } : {}),
+      ...(input.state !== undefined ? { state: { ...input.state } } : {}),
+      enqueuedAt: new Date().toISOString(),
+    };
+    record.pendingTurns = [...(record.pendingTurns ?? []), entry];
+    this.save(record);
+    return entry;
+  }
+
+  removePendingTurn(record: StoredSessionRecord, pendingId: string): boolean {
+    if (!record.pendingTurns?.length) return false;
+    const next = record.pendingTurns.filter((item) => item.id !== pendingId);
+    if (next.length === record.pendingTurns.length) return false;
+    if (next.length === 0) delete record.pendingTurns;
+    else record.pendingTurns = next;
+    return true;
+  }
+
+  listPendingSessions(): StoredSessionRecord[] {
+    const out: StoredSessionRecord[] = [];
+    for (const file of readdirSync(this.dir).sort()) {
+      if (!file.endsWith(".json") || file === "continuations.json") continue;
+      let raw: string;
+      try {
+        raw = readFileSync(join(this.dir, file), "utf8");
+      } catch {
+        continue;
+      }
+      if (!raw.includes('"pendingTurns"')) continue;
+      try {
+        const parsed = JSON.parse(raw) as { id?: unknown; status?: unknown; pendingTurns?: unknown };
+        if (
+          typeof parsed.id !== "string" ||
+          parsed.status === "reset" ||
+          !Array.isArray(parsed.pendingTurns) ||
+          parsed.pendingTurns.length === 0
+        ) {
+          continue;
+        }
+        const rec = this.get(parsed.id);
+        if (rec && (rec.pendingTurns?.length ?? 0) > 0) out.push(rec);
+      } catch {
+        // skip unreadable session files
+      }
+    }
+    return out;
+  }
+
   reset(sessionId: string): ResetSessionResult {
     const rec = this.get(sessionId);
     if (!rec) return { status: "no_active_session" };
     this.cancelTurn(sessionId);
     rec.status = "reset";
+    delete rec.pendingTurns;
     this.cache.delete(sessionId);
     try {
       unlinkSync(this.sessionFile(sessionId));
