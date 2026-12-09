@@ -28,6 +28,7 @@
 \*               сразу конец (:1070-1077), подписка до границы (:1087-1093), проверка после
 \*               хвоста очереди (:1094-1106); клиент читает до конца потока (client.ts:225-257)
 \*   Out         sessions.ts:161-181: событие в журнал, если запись жива (:162-170), и подписчикам
+\*   Done        не код: конец сценария без новых ходов, чтобы /statechart не читал его тупиком
 \*
 \* Константы-переключатели. Fix — поведение eve, которого в iva-core нет (конфиг eve: все).
 \* Mutant — одна поломка кода, которую обязан поймать держащий инвариант. StartThrows,
@@ -357,8 +358,15 @@ Open(r) ==
                  turnSeq, tid, file, log, answers, sendIdx, quiet, bg, restarts, resets,
                  cancels, dead, resetPending>>
 
+\* Конец сценария: ходов больше не будет (все отправлены, сессия сброшена или мертва), цепочка
+\* пуста, свёртки в полёте нет. Нужен /statechart: без него такой конец читается как тупик.
+Done ==
+  /\ running = {} /\ queue = <<>> /\ bg = 0
+  /\ (sent = N \/ status = "reset" \/ dead)
+  /\ UNCHANGED vars
+
 Next ==
-  \/ Send \/ StartOp \/ Cancel \/ Reset \/ BgDone \/ Restart
+  \/ Send \/ StartOp \/ Cancel \/ Reset \/ BgDone \/ Restart \/ Done
   \/ \E t \in Turns : PrepDone(t) \/ PrepThrow(t) \/ StepStart(t) \/ StepEnd(t) \/ Open(t)
 
 Spec == Init /\ [][Next]_vars

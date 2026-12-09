@@ -55,5 +55,6 @@ check SessionTurn-find-F9-stream-replay StreamOnlyItsTurn
 check SessionTurn-find-F10-cancel-answer CancelAnswerUnderstood
 check SessionTurn-find-F11-start-throws BoundaryEndsEveryTurn
 check SessionTurn-find-F11-start-throws-hang NoHangAfterBoundary
+check SessionTurn-find-F11-start-throws-stream StreamEndsAtOwnBoundary
 check SessionTurn-find-F12-ghost-file NoFileAfterReset
 exit "$failed"

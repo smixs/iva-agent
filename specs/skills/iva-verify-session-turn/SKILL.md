@@ -36,8 +36,8 @@ description: "Проверка TLA+ жизни сессии и хода iva-core
 sh specs/session-turn-check.sh
 ```
 
-Ждём 22 строки `OK` и код выхода 0: `SessionTurn` и `SessionTurn-eve` — без ошибок, семь
-`SessionTurn-mut-*` — нарушен свой инвариант, тринадцать `SessionTurn-find-*` — нарушен
+Ждём 23 строки `OK` и код выхода 0: `SessionTurn` и `SessionTurn-eve` — без ошибок, семь
+`SessionTurn-mut-*` — нарушен свой инвариант, четырнадцать `SessionTurn-find-*` — нарушен
 инвариант находки. На zenbook прогон идёт около 70 с; на машинах фабрики `tlc` из `PATH` —
 обёртка очереди тяжёлых проверок, к времени добавится ожидание слота. Тяжёлые прогоны — на
 mini или zenbook, не на ovh1.

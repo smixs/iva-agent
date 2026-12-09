@@ -15,20 +15,20 @@
 
 ## Сводка
 
-| #   | Обещание eve                                          | Инвариант                                      | Оценка | Конфиг                                                                                |
-| --- | ----------------------------------------------------- | ---------------------------------------------- | ------ | ------------------------------------------------------------------------------------- |
-| F1  | провал хода начинается с `step.failed`                | `StepFailedFirst`                              | 5      | `SessionTurn-find-F1-step-failed.cfg`                                                 |
-| F2  | восстановимый провал кончается `session.waiting`      | `RecoverableFailureWaits`                      | 6      | `SessionTurn-find-F2-recoverable.cfg`                                                 |
-| F3  | после `session.failed` в сессии ходов нет             | `FailedSessionIsFinal`                         | 5      | `SessionTurn-find-F3-failed-final.cfg`                                                |
-| F4  | ход на пределе кончается итогом без инструментов      | `NoDanglingToolCalls`                          | 7      | `SessionTurn-find-F4-dangling-tools.cfg`                                              |
-| F5  | предел назван: `turn.completed.reason = "step-limit"` | `LimitNamed`                                   | 5      | `SessionTurn-find-F5-limit-named.cfg`                                                 |
-| F6  | `session.started` первым и один раз                   | `SessionStartedFirst`                          | 1      | `SessionTurn-find-F6-session-started.cfg`                                             |
-| F7  | за `turn.started` идёт `message.received`             | `MessageReceivedAfterStart`                    | 1      | `SessionTurn-find-F7-message-received.cfg`                                            |
-| F8  | `turnId = turn_<sequence>`                            | `TurnIdIsSequence`                             | 2      | `SessionTurn-find-F8-turn-id.cfg`                                                     |
-| F9  | поток `send()` несёт только свой ход                  | `StreamOnlyItsTurn`                            | 3      | `SessionTurn-find-F9-stream-replay.cfg`                                               |
-| F10 | ответ на отмену — `accepted` или `no_active_turn`     | `CancelAnswerUnderstood`                       | 5      | `SessionTurn-find-F10-cancel-answer.cfg`                                              |
-| F11 | каждый начатый ход кончается границей `session.*`     | `BoundaryEndsEveryTurn`, `NoHangAfterBoundary` | 4      | `SessionTurn-find-F11-start-throws.cfg`, `SessionTurn-find-F11-start-throws-hang.cfg` |
-| F12 | после сброса запись сессии не возвращается            | `NoFileAfterReset`                             | 2      | `SessionTurn-find-F12-ghost-file.cfg`                                                 |
+| #   | Обещание eve                                          | Инвариант                                                                 | Оценка | Конфиг                                                              |
+| --- | ----------------------------------------------------- | ------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------- |
+| F1  | провал хода начинается с `step.failed`                | `StepFailedFirst`                                                         | 5      | `SessionTurn-find-F1-step-failed.cfg`                               |
+| F2  | восстановимый провал кончается `session.waiting`      | `RecoverableFailureWaits`                                                 | 6      | `SessionTurn-find-F2-recoverable.cfg`                               |
+| F3  | после `session.failed` в сессии ходов нет             | `FailedSessionIsFinal`                                                    | 5      | `SessionTurn-find-F3-failed-final.cfg`                              |
+| F4  | ход на пределе кончается итогом без инструментов      | `NoDanglingToolCalls`                                                     | 7      | `SessionTurn-find-F4-dangling-tools.cfg`                            |
+| F5  | предел назван: `turn.completed.reason = "step-limit"` | `LimitNamed`                                                              | 5      | `SessionTurn-find-F5-limit-named.cfg`                               |
+| F6  | `session.started` первым и один раз                   | `SessionStartedFirst`                                                     | 1      | `SessionTurn-find-F6-session-started.cfg`                           |
+| F7  | за `turn.started` идёт `message.received`             | `MessageReceivedAfterStart`                                               | 1      | `SessionTurn-find-F7-message-received.cfg`                          |
+| F8  | `turnId = turn_<sequence>`                            | `TurnIdIsSequence`                                                        | 2      | `SessionTurn-find-F8-turn-id.cfg`                                   |
+| F9  | поток `send()` несёт только свой ход                  | `StreamOnlyItsTurn`                                                       | 3      | `SessionTurn-find-F9-stream-replay.cfg`                             |
+| F10 | ответ на отмену — `accepted` или `no_active_turn`     | `CancelAnswerUnderstood`                                                  | 5      | `SessionTurn-find-F10-cancel-answer.cfg`                            |
+| F11 | каждый начатый ход кончается границей `session.*`     | `BoundaryEndsEveryTurn`, `NoHangAfterBoundary`, `StreamEndsAtOwnBoundary` | 4      | `SessionTurn-find-F11-start-throws.cfg`, `-hang.cfg`, `-stream.cfg` |
+| F12 | после сброса запись сессии не возвращается            | `NoFileAfterReset`                                                        | 2      | `SessionTurn-find-F12-ghost-file.cfg`                               |
 
 F1–F10 и F12 уже названы в `docs/state-machines/ENGINE.md` (вход 1, 2, 5, P2); модель их
 подтвердила и дала путь. F11 — новая: опись её не знала.
@@ -256,6 +256,12 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 резолвер хода 2 бросает → цепочка пуста, `status` навсегда `running`; поток хода 1 ждёт новой
 границы: ранний конец требует `status !== "running"` (`server.ts:1070-1077`, `:1094-1106`).
 
+**Контрпример 3** (`StreamEndsAtOwnBoundary`, найден `/statechart`). Ход 1 застрял (бросок до
+`try`) → `send()` хода 2: цепочка пуста, ход 2 стартует сразу и переписывает `activeTurns` →
+клиент хода 1 открыл поток (`status = running`, подписка) → ход 2 отменён: `turn.cancelled`,
+`session.waiting` хода 2 → поток хода 1 закрылся на границе чужого хода. Клиент хода 1
+(`Client.result()`, `reduceTurnEvents`) берёт исход хода 2 за свой.
+
 **Что в Иве.** Канал получил `turn.started` (сообщение о ходе показано), но не получит ни
 `turn.*`, ни `session.waiting`: статус чата и сообщение о ходе не закрываются до следующего
 хода; поток `reminder-turn` висит до сторожа тишины; снимок помощника отвечает `running`
@@ -268,7 +274,8 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 велик: ход висит молча.
 
 **Воспроизвести.** `ONLY=SessionTurn-find-F11-start-throws sh specs/session-turn-check.sh`,
-`ONLY=SessionTurn-find-F11-start-throws-hang sh specs/session-turn-check.sh`; тест «F11».
+`ONLY=SessionTurn-find-F11-start-throws-hang sh specs/session-turn-check.sh`,
+`ONLY=SessionTurn-find-F11-start-throws-stream sh specs/session-turn-check.sh`; тест «F11».
 
 ## F12. Файл-призрак после сброса посреди хода
 
@@ -291,6 +298,16 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 
 **Оценка 2.** **Воспроизвести.** `ONLY=SessionTurn-find-F12-ghost-file sh specs/session-turn-check.sh`;
 тест «F12» (роут канала `/repro/reset` посреди хода).
+
+## Чтение `/statechart`
+
+Скилл `/statechart` прочитал `specs/SessionTurn.tla` с конфигом
+`specs/SessionTurn-statechart.cfg` (код iva-core, бросок до `try`, два шага, без рестарта) и
+видом `specs/session-turn-view.mjs`. Состояний больше бюджета картинки (500), поэтому отчёт
+рисует только пути к нарушенным правилам; каждый путь совпал с контрпримером находки выше.
+Он же нашёл контрпример 3 у F11 и тупик в конце сценария — его закрыло действие `Done`.
+Пять держащих правил statechart после первого нарушения проверяет лишь до 100 000 состояний;
+полностью их проверяет `sh specs/session-turn-check.sh`.
 
 ## Что держит (H1–H7)
 

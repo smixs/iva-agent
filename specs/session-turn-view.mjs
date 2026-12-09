@@ -73,6 +73,8 @@ export const step = (action, from, to) => {
       return `фоновая свёртка${tail}`;
     case "Restart":
       return "рестарт процесса";
+    case "Done":
+      return "конец сценария";
     case "Open":
       return `клиент открыл GET stream хода${turnOf(from, to) || ""}`;
     default:
