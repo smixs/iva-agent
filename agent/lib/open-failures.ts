@@ -59,12 +59,11 @@ export function openReminderFailures(
   // срабатывание перезапишет error, а разовую строку уборка снимет через сутки.
   const failures: OpenFailure[] = [];
   for (const row of reminders) {
-    // Провал напоминания — именно недоставка (спека T20 п.3): ход пробуждения мог упасть и
-    // ПОСЛЕ того, как текст ушёл владельцу, и такая строка несёт причину при delivered=true
-    // — висеть открытым провалом каждый ход ей не за что (проверка T20, раунд 3). Брошенное
-    // срабатывание (delivered=null, error=REMINDER_ABANDONED) молча повторяется до 3 попыток
-    // и попадает в 40-open-failures только после 3 неудач (когда delivered станет false).
-    if (row.delivered !== false) continue;
+    // Провал хода — открытый провал и тогда, когда запасной текст дошёл (delivered=true):
+    // Ива обязана видеть свой сбой следующим ходом. Чистый отказ доставки — delivered=false.
+    // Брошенное срабатывание (delivered=null, error=REMINDER_ABANDONED) молча повторяется
+    // до 3 попыток и попадает сюда только после 3 неудач (когда delivered станет false).
+    if (row.delivered !== false && !(row.error ?? "").startsWith("agent turn ")) continue;
     if (row.error === null || row.error.length === 0) continue;
     if (row.firedAt === null) continue;
     if (now - row.firedAt > OPEN_FAILURES_WINDOW_MS) continue;

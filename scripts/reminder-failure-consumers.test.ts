@@ -82,7 +82,8 @@ const failedTurn: typeof runReminderTurn = (prompt, clientOptions, deps) =>
 void test("recoverable turn failure returns its reason instead of intermediate text", async () => {
   const turn = await failedTurn("fixture", options);
   assert.equal(turn.status, "failed");
-  assert.equal(turn.message, failure);
+  assert.equal(turn.failure, failure);
+  assert.equal(turn.message, undefined);
   assert.equal(turn.cancelled, false);
 });
 
@@ -112,11 +113,9 @@ for (const id of ["r-failure", "signal-failure"]) {
       log: () => {},
     });
     assert.equal(exit, 0);
-    // Строка Signal — данные, идёт как есть; Reminder — задание, к нему строка «не выполнено».
+    // И Signal, и Reminder называют причину словами; запасной текст доставляется.
     assert.deepEqual(sent, [
-      id.startsWith("signal-")
-        ? text
-        : `${text}\n\nНе выполнено: ход не дал ответа.`,
+      `${text}\n\nНе выполнено: ход упал: ${failure}.`,
     ]);
     const row = (await list()).find((row) => row.id === id);
     assert.equal(row?.delivered, true); // The fallback itself was delivered.
@@ -162,7 +161,7 @@ void test("Alert records a failed wake and sends no intermediate answer", async 
 });
 
 for (const kind of ["watch", "brief", "insight"] as const) {
-  void test(`${kind} reports failure and sends no intermediate answer`, async () => {
+  void test(`${kind} reports failure with its cause and sends no intermediate answer`, async () => {
     const dir = join(root, kind);
     mkdirSync(dir);
     const statePath = join(dir, "proactive.json");
@@ -211,7 +210,7 @@ for (const kind of ["watch", "brief", "insight"] as const) {
       },
     });
     assert.deepEqual(turns, [kind]);
-    assert.deepEqual(sent, []);
+    assert.deepEqual(sent, [`Обзор не собран: ${failure}.`]);
     assert.equal(code, kind === "insight" ? 0 : 1);
     assert.ok(logs.some((line) => line.includes(failure)));
   });

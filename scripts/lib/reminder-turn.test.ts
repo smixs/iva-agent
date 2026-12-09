@@ -144,7 +144,8 @@ for (const data of [undefined, null, { message: 42 }] as const) {
       createClient: spy.createClient,
     });
     assert.equal(turn.status, "failed");
-    assert.equal(turn.message, "ход упал");
+    assert.equal(turn.failure, "ход упал");
+    assert.equal(turn.message, undefined);
     assert.equal(turn.cancelled, false);
     assert.deepEqual(spy.resets, ["Reminder finished"]);
   });
@@ -162,7 +163,8 @@ void test("TurnLifecycle FailurePreserved: recoverable turn.failed then session.
     createClient: spy.createClient,
   });
   assert.equal(turn.status, "failed");
-  assert.equal(turn.message, "provider overloaded");
+  assert.equal(turn.failure, "provider overloaded");
+  assert.equal(turn.message, undefined);
   assert.equal(turn.cancelled, false);
 });
 
@@ -289,27 +291,21 @@ for (const mode of [
   });
 }
 
-for (const mark of ["cancel", "limit", "cancel-and-limit"] as const) {
-  void test(`TurnLifecycle OwnerFirst, LimitFirst: recoverable failure preserves ${mark} priority`, async () => {
+for (const cancelled of [false, true] as const) {
+  void test(`TurnLifecycle OwnerFirst: recoverable failure preserves owner priority cancelled=${String(cancelled)}`, async () => {
     const spy = spyTurn(async function* () {
       yield { type: "message.completed", data: { message: "intermediate" } };
       yield { type: "turn.failed", data: { message: "provider unavailable" } };
-      if (mark !== "limit") yield { type: "turn.cancelled" };
-      if (mark !== "cancel") yield SESSION_LIMIT_REQUESTED;
+      if (cancelled) yield { type: "turn.cancelled" };
       yield { type: "session.waiting" };
     });
     const turn = await runReminderTurn("fixture", OPTIONS, {
       createClient: spy.createClient,
     });
-    assert.equal(turn.cancelled, mark !== "limit");
-    assert.equal(turn.sessionLimit, mark === "limit" ? true : undefined);
-    assert.equal(turn.status, mark === "limit" ? "failed" : "waiting");
-    assert.equal(
-      turn.message,
-      mark === "limit"
-        ? "the turn hit the eve session token limit"
-        : "intermediate",
-    );
+    assert.equal(turn.cancelled, cancelled);
+    assert.equal(turn.status, cancelled ? "waiting" : "failed");
+    assert.equal(turn.failure, cancelled ? undefined : "provider unavailable");
+    assert.equal(turn.message, undefined, "промежуточный текст не ответ");
   });
 }
 
@@ -373,6 +369,39 @@ void test("the last message.completed text is returned and the session is reset"
   await turn.feedback("hint");
   assert.deepEqual(spy.sent, ["hint"]);
   assert.deepEqual(spy.resets, ["Reminder finished"]);
+});
+
+void test("a stream ending after turn.completed keeps the final answer with the stream cause", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.completed", data: { message: "Договорённости: новых нет" } };
+    yield { type: "turn.completed" };
+    // session.waiting потеряна: готовый ответ всё равно не выбрасывается.
+  });
+
+  const turn = await runReminderTurn("проверь договорённости", OPTIONS, {
+    createClient: spy.createClient,
+  });
+
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.message, "Договорённости: новых нет");
+  assert.equal(turn.failure, "stream ended without a session boundary");
+});
+
+void test("the silence watchdog after turn.completed keeps the final answer with its cause", async () => {
+  const spy = spyTurn(async function* (cancelled) {
+    yield { type: "message.completed", data: { message: "готовый ответ" } };
+    yield { type: "turn.completed" };
+    await Promise.race([cancelled, delay(400)]);
+  });
+
+  const turn = await runReminderTurn("проверь договорённости", OPTIONS, {
+    createClient: spy.createClient,
+    inactivityMs: 40,
+  });
+
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.message, "готовый ответ");
+  assert.match(turn.failure ?? "", /no activity for 40ms/u);
 });
 
 void test("a silent stream is cancelled at the idle window, never swallowed", async () => {
@@ -553,94 +582,7 @@ void test("the owner's stop ends the turn as cancelled, not as a failure", async
   );
 });
 
-// Запрос лимита сессии eve ровно в той форме, в какой его шлёт стрим
-// (eve/dist/src/harness/session-limit-continuation.js): вопрос «Approve/Stop» к человеку.
-const SESSION_LIMIT_REQUESTED: TurnStreamEvent = {
-  type: "input.requested",
-  data: {
-    requests: [
-      {
-        kind: "session-limit",
-        requestId: "sess-limit:limit:input:40064924",
-        display: "confirmation",
-        options: [
-          { id: "continue", label: "Approve" },
-          { id: "stop", label: "Stop" },
-        ],
-      },
-    ],
-    sequence: 1424,
-    stepIndex: 712,
-    turnId: "turn-1",
-  },
-};
-
-void test("a turn parked on the eve session limit fails with the reason, not the stale step text", async () => {
-  const { watch, calls } = watchSpy();
-  const spy = spyTurn(async function* (cancelled) {
-    await delay(0);
-    yield { type: "message.completed", data: { message: "текст шага 6" } };
-    yield SESSION_LIMIT_REQUESTED;
-    // Дальше eve молчит: ход стоит на вопросе, который в фоне некому показать. Ждать
-    // сторожа тишины нельзя — окно ниже на порядок длиннее теста.
-    await Promise.race([cancelled, delay(5_000)]);
-    yield { type: "turn.completed" };
-    yield { type: "session.waiting" };
-  }, "sess-limit");
-
-  const started = Date.now();
-  const turn = await runReminderTurn("долгая работа", OPTIONS, {
-    createClient: spy.createClient,
-    inactivityMs: 60_000,
-    watch,
-    log: () => {},
-  });
-
-  assert.ok(Date.now() - started < 2_000, "ход не ждёт тишины после вопроса");
-  assert.equal(turn.status, "failed");
-  assert.equal(turn.sessionLimit, true);
-  assert.equal(turn.cancelled, false);
-  assert.match(turn.message ?? "", /session token limit/u);
-  assert.doesNotMatch(turn.message ?? "", /текст шага 6/u);
-  assert.deepEqual(
-    spy.sessionCalls,
-    ["cancel tasks=true", "reset"],
-    "ход гасится с задачами, как у сводки, и только потом сессия снимается",
-  );
-  assert.deepEqual(calls.released, ["sess-limit"]);
-});
-
-void test("a failed stop of the parked turn keeps the honest failure and still resets", async () => {
-  const logged: unknown[][] = [];
-  const spy = spyTurn(
-    async function* () {
-      await delay(0);
-      yield SESSION_LIMIT_REQUESTED;
-      yield { type: "turn.completed" };
-      yield { type: "session.waiting" };
-    },
-    "sess-limit-down",
-    () => Promise.reject(new Error("eve is down")),
-  );
-
-  const turn = await runReminderTurn("долгая работа", OPTIONS, {
-    createClient: spy.createClient,
-    inactivityMs: 1_000,
-    log: (...args) => logged.push(args),
-  });
-
-  assert.equal(turn.status, "failed");
-  assert.equal(turn.sessionLimit, true);
-  assert.deepEqual(spy.sessionCalls, ["cancel tasks=true", "reset"]);
-  assert.ok(
-    logged.some((line) =>
-      /session-limit turn cancel failed/u.test(String(line[0])),
-    ),
-    "отказ остановки виден в журнале",
-  );
-});
-
-void test("another input request is not the session limit: the turn ends as before", async () => {
+void test("an input request does not end or fail the turn", async () => {
   const spy = spyTurn(async function* () {
     await delay(0);
     yield {
@@ -657,31 +599,8 @@ void test("another input request is not the session limit: the turn ends as befo
   });
 
   assert.equal(turn.status, "waiting");
-  assert.equal(turn.sessionLimit, undefined);
   assert.equal(turn.message, "готово");
   assert.deepEqual(spy.sessionCalls, ["reset"], "чужой вопрос ход не гасит");
-});
-
-void test("the owner's stop before the limit question stays a cancellation", async () => {
-  const spy = spyTurn(async function* () {
-    await delay(0);
-    yield { type: "turn.cancelled" };
-    yield SESSION_LIMIT_REQUESTED;
-    yield { type: "session.waiting" };
-  }, "sess-stop-limit");
-
-  const turn = await runReminderTurn("долгая работа", OPTIONS, {
-    createClient: spy.createClient,
-    inactivityMs: 1_000,
-  });
-
-  assert.equal(
-    turn.cancelled,
-    true,
-    "владелец погасил ход сам — текста не ждут",
-  );
-  assert.notEqual(turn.status, "failed");
-  assert.deepEqual(spy.sessionCalls, ["reset"]);
 });
 
 // ── Вид хода (D1): заголовок x-iva-turn на проводе и одно место списка ─────────────────────
@@ -838,7 +757,7 @@ void test("a deadline in the middle of a turn: cancel with tasks once, reset onc
   const turn = await running;
   assert.equal(turn.status, "failed");
   assert.equal(turn.cancelled, false);
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.deepEqual(
     spy.calls.filter((call) => call !== "client" && call !== "create"),
     ["cancel tasks=true", "reset"],
@@ -854,7 +773,7 @@ void test("a signal already aborted: no client and no session at all", async () 
     signal: controller.signal,
   });
   assert.equal(turn.status, "failed");
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.deepEqual(spy.calls, []);
 });
 
@@ -872,7 +791,7 @@ void test(
     await flush();
     controller.abort();
     const turn = await running;
-    assert.equal(turn.message, DEADLINE);
+    assert.equal(turn.failure, DEADLINE);
     assert.deepEqual(spy.calls, ["client", "create"]);
     spy.releaseCreate();
     await delay(10);
@@ -893,7 +812,7 @@ void test("create comes back with the signal already aborted: cancel with tasks,
     signal: controller.signal,
     log: () => {},
   });
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.deepEqual(spy.calls, [
     "client",
     "create",
@@ -916,7 +835,7 @@ void test("a failed stop on the deadline is logged as a deadline cancel, not as 
   await delay(10);
   controller.abort();
   const turn = await running;
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.ok(spy.calls.includes("reset"), "the session is reset anyway");
   assert.deepEqual(logged, ["remind: deadline turn cancel failed:"]);
 });
@@ -950,7 +869,7 @@ void test("after the deadline a hanging cancel and a hanging reset each wait 30 
   for (let i = 0; i < 5; i += 1) await flush();
   assert.equal(done, true);
   const turn = await running;
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.deepEqual(
     spy.calls.filter((call) => call !== "client" && call !== "create"),
     ["cancel tasks=true", "reset"],
@@ -1006,7 +925,7 @@ void test(
     });
     await flush();
     controller.abort();
-    assert.equal((await running).message, DEADLINE);
+    assert.equal((await running).failure, DEADLINE);
     let settled = false;
     const settling = settleLateTurns(60_000).then(() => {
       settled = true;
@@ -1233,7 +1152,7 @@ void test("the job deadline cancels a tool even while its command timeout is run
   });
   await drainEvents();
   controller.abort();
-  assert.equal((await running).message, DEADLINE);
+  assert.equal((await running).failure, DEADLINE);
   assert.deepEqual(spy.sessionCalls, ["cancel tasks=true", "reset"]);
 });
 

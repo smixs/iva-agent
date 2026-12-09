@@ -53,7 +53,6 @@ for (const english of [false, true])
         type: "turn.failed",
         data: {
           message: "localized upstream failure",
-          details: { semanticErrorId: "empty-model-response" },
         },
       },
       { type: "session.waiting" },
@@ -63,8 +62,8 @@ for (const english of [false, true])
       {
         source: "insight",
         part: english
-          ? "The model gave no response. The review was not prepared; I'll try next time."
-          : "Модель не дала ответа — обзор не собран, попробую в следующий раз.",
+          ? "The review was not prepared: localized upstream failure."
+          : "Обзор не собран: localized upstream failure.",
       },
     ]);
     assert.equal(readState(h).insight?.draft, "");
@@ -259,7 +258,6 @@ test("6. the claim not written: no turn, exit 1; a failed turn exits 0, logs and
   for (const reply of [
     new Error("502"),
     turn("x", { status: "failed" }),
-    turn("x", { sessionLimit: true }),
     turn("x", { cancelled: true }),
   ]) {
     const f = harness();
@@ -269,7 +267,12 @@ test("6. the claim not written: no turn, exit 1; a failed turn exits 0, logs and
     assert.ok(f.logs.some((l) => l.includes("insight turn failed")));
     await tick(f, at(12, 0));
     assert.equal(insights(f).length, 1);
-    assert.deepEqual(f.sent, []);
+    const failed = reply instanceof Error || (typeof reply === "object" && "status" in reply && reply.status === "failed");
+    const cause = reply instanceof Error ? "502" : "x";
+    assert.deepEqual(
+      f.sent,
+      failed ? [{ part: `Обзор не собран: ${cause}.`, source: "insight" }] : [],
+    );
   }
 });
 
@@ -810,7 +813,7 @@ test(`(10) any button data: every delivered Insight gets a non-empty draft, a na
 });
 
 for (const english of [false, true])
-  test(`r339 insight step ceiling reaches the owner, English=${english}`, async () => {
+  test(`r339 insight failure cause reaches the owner, English=${english}`, async () => {
     const { failedModelEvents, reminderFromEvents } =
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness();
@@ -822,8 +825,8 @@ for (const english of [false, true])
       h.sent.map((s) => s.part),
       [
         english
-          ? "Stopped after 40 steps without a final summary."
-          : "Остановилась на 40 шагах и не успела подвести итог.",
+          ? "The review was not prepared: upstream failure."
+          : "Обзор не собран: upstream failure.",
       ],
     );
   });

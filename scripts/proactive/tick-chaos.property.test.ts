@@ -223,7 +223,7 @@ type TurnSpec =
     }
   | {
       readonly kind:
-        "throw" | "failed" | "sessionLimit" | "cancelled" | "noMessage";
+        "throw" | "failed" | "cancelled" | "noMessage";
     };
 
 const turnSpec: fc.Arbitrary<TurnSpec> = fc.oneof(
@@ -237,7 +237,6 @@ const turnSpec: fc.Arbitrary<TurnSpec> = fc.oneof(
       .constantFrom(
         "throw" as const,
         "failed" as const,
-        "sessionLimit" as const,
         "cancelled" as const,
         "noMessage" as const,
       )
@@ -679,8 +678,6 @@ class World {
         return Promise.reject(new Error("502 Bad Gateway"));
       case "failed":
         return done("failed", "provider 502");
-      case "sessionLimit":
-        return done("failed", "session limit", { sessionLimit: true });
       case "cancelled":
         return done("completed", "", { cancelled: true });
       case "noMessage":

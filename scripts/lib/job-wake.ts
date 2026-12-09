@@ -17,6 +17,7 @@ export type Translate = (english: string, russian: string) => string;
 export type WakeTurnResult = {
   readonly status: "completed" | "failed" | "waiting";
   readonly message?: string;
+  readonly failure?: string;
 };
 
 export interface JobWakeDeps {
@@ -95,7 +96,7 @@ async function agentAnswer(
     // факта: по ней сторож объясняет владельцу, почему агент не ответил.
     if (turn.status === "failed")
       return {
-        failure: turn.message ? `turn failed: ${turn.message}` : "turn failed",
+        failure: turn.failure ? `turn failed: ${turn.failure}` : turn.message ? `turn failed: ${turn.message}` : "turn failed",
       };
     return { message: (turn.message ?? "").trim() };
   } catch (error) {
