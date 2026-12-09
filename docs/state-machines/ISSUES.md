@@ -239,6 +239,19 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `OK AcpCompactionRotation-finding-compact-overlap: SingleCompactionPerSession violated`.
 - **Источник.** limit-compaction 5.
 
+### I-70. Фоновая свёртка не отменяется при `/new` (лишний вызов пересказчика) — 2
+
+- **Для Сергея.** После `/new` во время фонового пересказа старой сессии файл-призрак больше не
+  появляется (T2398), но запущенный запрос к модели-пересказчику дорабатывает до конца впустую.
+- **Код.** Фоновая `compactMessages` (`packages/iva-core/src/tool-loop.ts:508-512`) зовётся без
+  `abortSignal`, а `SessionManager.reset` (`packages/iva-core/src/sessions.ts:243-259`) отменяет
+  только активный ход (`activeTurns`) и не знает о `activeBackgroundCompactions`; страж
+  `isSessionActive` (`tool-loop.ts:515`, `server.ts:645-648`) отбрасывает итог уже после ответа
+  модели.
+- **Повтор.** `node --test scripts/core-reset-ghost.test.ts` (пересказчик дорабатывает до конца,
+  после чего его итог отбрасывается).
+- **Источник.** R286 T2389 (L1); вынесено вне объёма при починке T2398.
+
 ### I-21. Предел входных токенов хода `iva_max_input_tokens` не действует — 5
 
 - **Для Сергея.** Помощник (до 80 шагов) и фоновые ходы больше не останавливаются на 4 млн
@@ -558,6 +571,6 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 | I-65 | ничего: все четыре расписания Ивы — `run({ waitUntil })`             | тип знает только `cron` и `run` (`types.ts:604-608`); eve — `channel/schedule.ts:42-48`, `:82-90`                                                                                                                                        | `sed -n 604,608p packages/iva-core/src/types.ts`                                                                      | вход 16                                        |
 | I-69 | ничего: `reasoning.completed` читает только Trace                    | iva-core шлёт только дельты `reasoning.appended` (`packages/iva-core/src/tool-loop.ts:396`), журнал сессии их не хранит (`sessions.ts:166`), итогового `reasoning.completed` нет; на c1 у eve 142 события, у iva-core 0                  | `ssh c1 python3 - < docs/state-machines/reconcile/live-c1.py` → `[T1]` `reasoning.completed: eve=142 core=0`          | сверка T2381, живая Ива                        |
 
-Номера I-01…I-69 сквозные с `FINDINGS.md` и `RECONCILE.md`; пропусков нет: I-09, I-10 и остальные записи
-оценки 1 (включая I-69) — в таблице выше, записи оценки 2–5 (включая I-67 из T2387 и I-68 из T2388) —
-блоками выше. I-69 добавила сверка T2381 (`RECONCILE.md`) по живой Иве.
+Номера I-01…I-70 сквозные с `FINDINGS.md` и `RECONCILE.md`; пропусков нет: I-09, I-10 и остальные записи
+оценки 1 (включая I-69) — в таблице выше, записи оценки 2–5 (включая I-67 из T2387, I-68 из T2388 и I-70 из
+T2398) — блоками выше. I-69 добавила сверка T2381 (`RECONCILE.md`) по живой Иве.
