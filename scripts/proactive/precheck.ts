@@ -363,8 +363,10 @@ export function telegramSource(
 
 // ── Почта ────────────────────────────────────────────────────────────────────────────────
 
+/** Правило владельца: почта в Watch — только письма не старше 3 дней. */
+export const MAIL_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 export const MAIL_QUERY =
-  "is:unread in:inbox -category:promotions -category:social -category:forums -category:updates";
+  "is:unread in:inbox -category:promotions -category:social -category:forums -category:updates newer_than:3d";
 export const MAIL_UPDATES_QUERY =
   "is:unread in:inbox category:updates newer_than:1d";
 
@@ -476,11 +478,13 @@ async function listIds(
 
 /**
  * Непрочитанные входящие без категорий и рассылок (MAIL_LIMIT) и непрочитанные Updates за сутки
- * (MAIL_UPDATES_LIMIT); срок 20 с на всё. Письмо Updates рассылкой не отбрасывается.
+ * (MAIL_UPDATES_LIMIT); срок 20 с на всё. Письмо Updates рассылкой не отбрасывается. Письмо
+ * старше MAIL_MAX_AGE_MS (по заголовку Date) не становится пунктом, даже если запрос его отдал.
  */
 export function mailSource(
   run: GwsRun = runGws,
   log: (line: string) => void = console.log,
+  now: () => number = Date.now,
 ): Source {
   const check = async (): Promise<SourceResult> => {
     const deadline = Date.now() + MAIL_TIMEOUT_MS;
@@ -505,7 +509,7 @@ export function mailSource(
         )) ?? [];
       const updatesSet = new Set(updates);
       const ids = [...new Set([...primary, ...updates])];
-      const headers = ["From", "Subject", "List-Unsubscribe"];
+      const headers = ["From", "Subject", "List-Unsubscribe", "Date"];
       const metadata = { format: "metadata", metadataHeaders: headers };
       const messages = await Promise.all(
         ids.map((id) =>
@@ -517,8 +521,13 @@ export function mailSource(
         const m = messages[index] ?? null;
         const from = senderOf(header(m, "From") ?? "");
         const automated = updatesSet.has(id);
+        // Страховка не верит запросу Gmail: письмо старше MAIL_MAX_AGE_MS не становится пунктом,
+        // даже когда ключ новый в `seen`. Молча: старое в журнале — тот же шум, что и в Watch.
+        const at = Date.parse(header(m, "Date") ?? "");
         if (m === null) {
           log(`proactive: mail ${id} dropped: no metadata`);
+        } else if (Number.isFinite(at) && now() - at >= MAIL_MAX_AGE_MS) {
+          // не пункт и не строка в журнал
         } else if (!automated && header(m, "List-Unsubscribe") !== null) {
           log(`proactive: mail ${id} dropped: List-Unsubscribe`);
         } else {
