@@ -433,6 +433,31 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     }
   };
 
+  // Events of a session reach its channel handler and then the hooks one by one, as in eve
+  // (workflow-steps.ts:395-407): a handler returns before the next event is delivered.
+  const deliveries = new Map<string, Promise<void>>();
+  const deliverEvent = (
+    record: StoredSessionRecord,
+    event: MessageStreamEvent,
+    hookCtx: HookContext,
+    turnId: string,
+  ): void => {
+    sessions.emitEvent(record.id, event);
+    const channelName = record.channelKind.startsWith("channel:")
+      ? record.channelKind.slice("channel:".length)
+      : "";
+    const tail = (deliveries.get(record.id) ?? Promise.resolve())
+      .then(async () => {
+        if (channelName) await dispatchChannelEvent(channelName, record, event, turnId);
+        await dispatchHooks(event, hookCtx);
+      })
+      .catch((err: unknown) => console.error(`[iva-core] delivery of ${event.type} failed:`, err));
+    deliveries.set(record.id, tail);
+    void tail.finally(() => {
+      if (deliveries.get(record.id) === tail) deliveries.delete(record.id);
+    });
+  };
+
   const resolveModelForSession = async (
     turnId: string,
     stepIndex: number,
@@ -516,13 +541,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
     };
 
-    const emit = (event: MessageStreamEvent) => {
-      sessions.emitEvent(record.id, event);
-      void dispatchHooks(event, hookCtx);
-      if (record.channelKind.startsWith("channel:")) {
-        void dispatchChannelEvent(record.channelKind.slice("channel:".length), record, event, turnId);
-      }
-    };
+    const emit = (event: MessageStreamEvent) => deliverEvent(record, event, hookCtx, turnId);
 
     const startEvent: MessageStreamEvent = {
       type: "turn.started",
@@ -530,6 +549,8 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       data: { turnId, sequence: turnSequence, sessionId: record.id },
     };
     emit(startEvent);
+    // The turn goes on once the previous turn's events and its own turn.started were handled.
+    await deliveries.get(record.id);
 
     // Resolve dynamic skills on turn.started
     const skills = new Map(app.staticSkills);
@@ -759,13 +780,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         channel: { kind: record.channelKind },
         getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
       };
-      const emit = (event: MessageStreamEvent) => {
-        sessions.emitEvent(record.id, event);
-        void dispatchHooks(event, hookCtx);
-        if (record.channelKind.startsWith("channel:")) {
-          void dispatchChannelEvent(record.channelKind.slice("channel:".length), record, event, "");
-        }
-      };
+      const emit = (event: MessageStreamEvent) => deliverEvent(record, event, hookCtx, "");
 
       let stepModel: ToolLoopStepModel;
       try {

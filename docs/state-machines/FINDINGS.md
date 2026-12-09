@@ -58,6 +58,10 @@ R280-D, задача T2344. Вход — опись `docs/state-machines/ENGINE.
 
 ### D1. Итог помощника не помечается доставленным — 8
 
+**Закрыто в T2382.** Очередь доставки событий сессии (`packages/iva-core/src/server.ts:436-457`,
+`:553`); скрипт повтора выходит 0, модель — `ChannelDelivery-queue.cfg`, тест —
+`scripts/iva-core-event-delivery.test.ts`.
+
 **Для Сергея.** После каждого итога помощника Ива в следующих ходах снова рассказывает тот же
 итог; недоставленные строки помощников копятся в лимите.
 
@@ -259,6 +263,10 @@ CONTROL summarizer ok: deterministic summary=false, prior fact in summary=true
 `tool-loop.ts:142-181`) и слать `session.waiting`; `step.failed` с кодом — I-01.
 
 ### D8. Конец прошлого хода снимает заявку следующего — 6
+
+**Закрыто в T2382.** Очередь доставки событий сессии (`packages/iva-core/src/server.ts:436-457`,
+`:553`); скрипт повтора выходит 0, модель — `ChannelDelivery-queue.cfg`, тест —
+`scripts/iva-core-event-delivery.test.ts`.
 
 **Для Сергея.** Если второе сообщение встало в очередь iva-core во время хода (reply на
 сообщение бота мимо очереди Bridge, режим «Перебивать»), новый ход идёт при «свободной» записи
