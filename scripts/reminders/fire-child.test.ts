@@ -203,7 +203,8 @@ void test("the real fire child runs without .env and records a stubbed Telegram 
   assert.match(String(row?.error), /agent turn failed/u);
   const calls = readFileSync(sendLog, "utf8").trim().split("\n");
   assert.equal(calls.length, 1);
-  assert.match(calls[0], /чистый сквозной текст/u);
+  assert.match(calls[0], /итог не получен — ход упал/u);
+  assert.match(calls[0], /clean-child/u);
   assert.equal(dirname(sendLog), process.env.ASSISTANT_DATA_DIR);
 });
 
