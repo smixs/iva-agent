@@ -7,7 +7,9 @@
 \*   Send        server.ts:1142-1151 (POST send), :883-899 (send канала) -> enqueueSessionTurn
 \*               :681-694 -> enqueueSessionOp :664-679; пустая цепочка зовёт fn() сразу (:670)
 \*   StartOp     server.ts:670 (prev.catch().then(fn)): следующий ход после конца прошлого;
-\*               сессии нет -> beginTurn бросает (sessions.ts:201-202), бросок глотает server.ts:690-692
+\*               с T2439 ход за сброшенной сессией не идёт и кончается session.completed
+\*               (enqueueSessionTurn); до T2439 beginTurn бросал (sessions.ts:201-202), бросок
+\*               глотал .catch — мутант resetRace (I-78)
 \*   Begin       sessions.ts:196-208 (turnId = turn_${turnSeq++}, running, activeTurns),
 \*               server.ts:473 (sequence = turnSeq после ++), :505-510 (turn.started)
 \*   PrepDone    server.ts:512-560: резолверы turn.started, грант, maxSteps; затем try (:561)
@@ -24,7 +26,8 @@
 \*               session.failed, иначе session.waiting (server.ts:656-683 после правки)
 \*               :656-659 (finally: revokeGrant, endTurn sessions.ts:210-220)
 \*   Cancel      sessions.ts:222-233 через server.ts:871, :920-923, :1125-1129
-\*   Reset       sessions.ts:243-259 (cancelTurn, status reset, unlink, токены) через :873, :1130-1133
+\*   Reset       sessions.ts:243-259 (cancelTurn, status reset, unlink, токены) через :873, :1130-1133;
+\*               с T2439 sessions.save сброшенной записи не пишет (файл не воскресает, I-78/I-08)
 \*   BgDone      tool-loop.ts:507-525: фоновая свёртка шлёт compaction.completed и пишет запись (:513)
 \*   Restart     смерть процесса; холодная загрузка sessions.ts:84-93 (running -> idle)
 \*   Open        GET /stream server.ts:1044-1113: 404 (:1045-1049), повтор журнала (:1065-1067),
@@ -47,7 +50,7 @@ AllFixes == {"stepFailed", "terminalFailed",
              "cancelAnswer", "tryCoversStart", "deferReset"}
 Mutants == {"none", "noQueue", "cancelNoBoundary", "closeOnTurnEvent", "noReplayClose",
             "noColdIdle", "noTurnIdCheck", "noAbortCheck", "recoverableFails",
-            "noLimitSummary", "noLimitReason"}
+            "noLimitSummary", "noLimitReason", "resetRace"}
 ASSUME /\ N \in 1..3 /\ MaxSteps \in 1..3 /\ MaxCancels \in 0..3
        /\ {StartThrows, AllowRestart, AllowReset} \subseteq BOOLEAN
        /\ Fix \subseteq AllFixes /\ Mutant \in Mutants
@@ -131,6 +134,11 @@ Out(evs, settled) ==
                                  ELSE IF pendClose(r) THEN Len(nl) ELSE rdHi[r]]
      /\ rdPend' = [r \in Turns |-> IF settled # 0 /\ rdPend[r] = settled THEN 0 ELSE rdPend[r]]
 
+\* Запись хода после reset (save server.ts:584, onSaveState tool-loop.ts:452, обработчик канала
+\* server.ts:408): с T2439 sessions.save сброшенной записи — no-op; мутант resetRace — код до
+\* T2439, запись кладёт файл-призрак.
+GhostSave == status = "reset" /\ Mutant = "resetRace"
+
 \* sessions.ts:203 turnId = turn_${turnSeq++}; server.ts:473 sequence = turnSeq уже после ++.
 StartedEvents(t) ==
   LET k == turnSeq
@@ -154,7 +162,7 @@ Begin(t) ==
 \* Конец хода: события, затем finally с endTurn (sessions.ts:210-220): activeTurns чистится
 \* только своим turnId, status running -> idle; get() после reset вернёт null — запись не
 \* меняется. Любая запись после reset (save server.ts:584, onSaveState tool-loop.ts:452,
-\* обработчик канала server.ts:408) кладёт файл-призрак. Допущение: сессия канала с
+\* обработчик канала server.ts:408) до T2439 клала файл-призрак (GhostSave). Допущение: сессия канала с
 \* обработчиком session.waiting (agent/channels/telegram.ts:732-746) — тогда конец хода
 \* пишет запись на любом исходе; у HTTP-сессии путь catch (:614-655) записи не пишет.
 End(t, evs, dl, bgs) ==
@@ -163,7 +171,7 @@ End(t, evs, dl, bgs) ==
   /\ queue' = queue
   /\ active' = IF active = t THEN NoTurn ELSE active
   /\ status' = IF resetPending THEN "reset" ELSE IF status = "running" THEN "idle" ELSE status
-  /\ file' = IF resetPending THEN "absent" ELSE IF status = "reset" THEN "ghost" ELSE file
+  /\ file' = IF resetPending THEN "absent" ELSE IF GhostSave THEN "ghost" ELSE file
   /\ resetPending' = FALSE
   /\ dead' = (dead \/ dl)
   /\ \E b \in bgs : bg' = b
@@ -222,7 +230,8 @@ StartOp ==
           THEN /\ phase' = [phase EXCEPT ![t] = "dropped"]
                /\ running' = running
                /\ UNCHANGED <<tid, turnSeq, status, active>>
-               /\ Out(<<>>, t)
+               /\ Out(IF Mutant = "resetRace" THEN <<>>
+                      ELSE <<Ev("session.completed", t, -1, -1, "")>>, t)
           ELSE /\ Begin(t)
                /\ running' = running \cup {t}
                /\ Out(StartedEvents(t), 0)
@@ -277,7 +286,7 @@ StepEnd(t) ==
                 /\ phase' = [phase EXCEPT ![t] = "loop"]
                 /\ stepNo' = [stepNo EXCEPT ![t] = @ + 1]
                 /\ queue' = queue /\ running' = running /\ status' = status
-                /\ file' = IF status = "reset" THEN "ghost" ELSE file
+                /\ file' = IF GhostSave THEN "ghost" ELSE file
                 /\ Out(<<TEv("step.completed", t, "tool-calls")>>, 0)
                 /\ UNCHANGED <<sent, aborted, abortedBy, active, turnSeq, tid, answers, rdLo,
                                sendIdx, quiet, bg, restarts, resets, cancels, dead, resetPending>>
@@ -330,7 +339,7 @@ BgDone ==
   /\ bg # 0
   /\ bg' = 0
   /\ queue' = queue /\ running' = running /\ status' = status
-  /\ file' = IF status = "reset" /\ ~("deferReset" \in Fix) THEN "ghost" ELSE file
+  /\ file' = IF GhostSave /\ ~("deferReset" \in Fix) THEN "ghost" ELSE file
   /\ Out(<<TEv("compaction.completed", bg, "background")>>, 0)
   /\ UNCHANGED <<sent, phase, stepNo, aborted, abortedBy, active, turnSeq, tid, answers, rdLo,
                  sendIdx, quiet, restarts, resets, cancels, dead, resetPending>>
@@ -482,6 +491,14 @@ StreamOnlyItsTurn ==
 \* (helper-tick.ts:131-133, telegram-cancel-client.ts:48-54; eve protocol/cancel-turn.ts:7-9).
 CancelAnswerUnderstood == answers \subseteq {"accepted", "no_active_turn"}
 
-\* F13. После сброса запись сессии не возвращается на диск (ENGINE.md P2, вход 5).
+\* F12/F13 (вернули в T2439, I-78 и I-08). После сброса запись сессии не возвращается на диск
+\* (ENGINE.md P2, вход 5): держит код (SessionTurn.cfg), ловит мутант resetRace.
 NoFileAfterReset == file # "ghost"
+
+\* I-78 (вернули в T2439). Ход, ждавший в очереди сессии за /new, не пропадает молча в журнал:
+\* кончается session.completed, как сессия eve после reset по порядку SessionCommandInbox
+\* (execution/parked-delivery-wait.ts:113-115, workflow-entry-finalization.ts:26-29). Держит
+\* код (SessionTurn.cfg), ловит мутант resetRace.
+QueuedTurnEndsVisibly ==
+  \A t \in Turns : phase[t] = "dropped" => Idx(t, {"session.completed"}) # {}
 ====

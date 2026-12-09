@@ -28,7 +28,7 @@
 | F9  | поток `send()` несёт только свой ход                  | `StreamOnlyItsTurn`                                                       | 3      | `SessionTurn-find-F9-stream-replay.cfg`                             |
 | F10 | ответ на отмену — `accepted` или `no_active_turn`     | `CancelAnswerUnderstood`                                                  | 5      | `SessionTurn-find-F10-cancel-answer.cfg`                            |
 | F11 | каждый начатый ход кончается границей `session.*`     | `BoundaryEndsEveryTurn`, `NoHangAfterBoundary`, `StreamEndsAtOwnBoundary` | 4      | `SessionTurn-find-F11-start-throws.cfg`, `-hang.cfg`, `-stream.cfg` |
-| F12 | после сброса запись сессии не возвращается            | `NoFileAfterReset`                                                        | 2      | `SessionTurn-find-F12-ghost-file.cfg`                               |
+| F12 | после сброса запись сессии не возвращается            | `NoFileAfterReset`                                                        | 2      | вернули в T2439; мутант `SessionTurn-mut-save-after-reset.cfg`      |
 
 F1–F10 и F12 уже названы в `docs/state-machines/ENGINE.md` (вход 1, 2, 5, P2); модель их
 подтвердила и дала путь. F11 — новая: опись её не знала.
@@ -313,8 +313,11 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 сессий (каждый `/new` посреди хода в Telegram). У HTTP-сессии путь `catch` записи не пишет —
 призрак там бывает только от шага или фоновой свёртки.
 
-**Оценка 2.** **Воспроизвести.** `ONLY=SessionTurn-find-F12-ghost-file sh specs/session-turn-check.sh`;
-тест «F12» (роут канала `/repro/reset` посреди хода).
+**Оценка 2.** **Воспроизвести.** `ONLY=SessionTurn-mut-save-after-reset sh specs/session-turn-check.sh`
+(откат правки T2439); тест `scripts/core-reset-queue.test.ts`.
+
+**Вернули в T2439** (вместе с I-78): `sessions.save` сброшенную запись не пишет, `NoFileAfterReset`
+держит код (`SessionTurn.cfg`).
 
 ## Чтение `/statechart`
 
