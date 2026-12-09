@@ -40,7 +40,11 @@ const STYLE = `<style>
 const text = readFileSync(mmd, "utf8");
 let svg;
 try {
-  ({ svg } = render(text, { limit: 1_000_000, outputLimit: 8_000_000, maxEdges: 10_000 }));
+  ({ svg } = render(text, {
+    limit: 1_000_000,
+    outputLimit: 8_000_000,
+    maxEdges: 10_000,
+  }));
 } catch (error) {
   if (error instanceof PeleError) {
     console.error(`Pele could not render ${mmd}: ${error.message}\n${text}`);

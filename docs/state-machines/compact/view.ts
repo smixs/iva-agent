@@ -26,7 +26,8 @@ const place = (v: Vars): string => {
     case "overlap":
       return "Две свёртки одной сессии идут разом";
     default:
-      if (v.two) return "В чате «было → стало», а ACP может взять фоновый пересказ";
+      if (v.two)
+        return "В чате «было → стало», а ACP может взять фоновый пересказ";
       if (v.summary === "noTail")
         return "В чате «было → стало», а новейшая часть старой истории пропала";
       if (v.summary === "noPrior")

@@ -23,7 +23,8 @@ const place = (v: Vars): string => {
     return "Ход кончился без ответа";
   }
   if (v.chat === "free") return "Ход идёт, а чат считается свободным";
-  if (v.turn === "thinking") return "Чат занят, Ива печатает и зовёт инструменты";
+  if (v.turn === "thinking")
+    return "Чат занят, Ива печатает и зовёт инструменты";
   return v.reply === "delivered"
     ? "Ответ в чате, ход закрывается"
     : "Ответ написан и уходит в Telegram";

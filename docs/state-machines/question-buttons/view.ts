@@ -21,7 +21,8 @@ const PLACES: Record<string, string> = {
   lost: "Нажатие принято и пропало, ход стоит",
 };
 
-export const title = "Ива спрашивает с кнопками, Сергей жмёт, работа продолжается";
+export const title =
+  "Ива спрашивает с кнопками, Сергей жмёт, работа продолжается";
 
 export const state = (v: Vars): string[] => [LANES[v.engine], PLACES[v.phase]];
 
@@ -43,7 +44,8 @@ const STEPS: Record<string, string> = {
   TapBecomesMessage: "нажатие становится сообщением",
   FinishResumed: "Ива пишет итог с ответом",
   FinishNewTurn: "Ива пишет итог с выбором",
-  TapOldQuestion: "Сергей жмёт, ядро отвечает «принято» и выбрасывает (input-question F2)",
+  TapOldQuestion:
+    "Сергей жмёт, ядро отвечает «принято» и выбрасывает (input-question F2)",
 };
 
 export const step = (action: string): string | null => STEPS[action] ?? null;

@@ -2,7 +2,15 @@
 // на ядро. Двоеточий в подписях нет: Mermaid.js обрывает на нём подпись состояния.
 type Vars = {
   engine: "eve" | "iva";
-  phase: "asked" | "running" | "hung" | "finished" | "woken" | "told" | "unmarked" | "retold";
+  phase:
+    | "asked"
+    | "running"
+    | "hung"
+    | "finished"
+    | "woken"
+    | "told"
+    | "unmarked"
+    | "retold";
   result: "none" | "text" | "empty" | "deadline";
 };
 
