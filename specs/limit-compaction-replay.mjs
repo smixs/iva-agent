@@ -138,7 +138,7 @@ async function promptOf(messages) {
   report(ok, "PriorCheckpointWhole",
     `prior checkpoint ${prior.length} chars; summarizer saw head=${seen.includes("PRIOR-HEAD")}, ` +
     `middle fact=${seen.includes("PRIOR-MIDDLE-FACT")}, tail=${seen.includes("PRIOR-TAIL")}; ` +
-    `<previous-checkpoint> block=${JSON.stringify((seen.match(/<previous-checkpoint>\n([^\n]*)/u) ?? [])[1] ?? "")}`);
+    `<previous-checkpoint> block=${JSON.stringify(((seen.match(/<previous-checkpoint>\n([^\n]*)/u) ?? [])[1] ?? "").slice(0, 24))}`);
 }
 
 // ── EveryOlderMessageSummarized: каждое сообщение старой части доходит до пересказчика

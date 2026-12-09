@@ -28,7 +28,8 @@ Java 11+ и Node 23.6+ (снимает типы `.ts` сам, `node_modules` н�
 
 Модели: `specs/AcpCompactionRotation.tla` (свёртка, предел шагов, `/compact`, ротация ACP,
 падение и холодная загрузка) и `specs/TurnLimitCompaction.tla` (лимит сессии eve и режим
-iva-core без лимита). Повтор на коде: `specs/limit-compaction-replay.mjs` гоняет настоящие
+iva-core без лимита), `specs/CompactionTranscript.tla` (что видит пересказчик: стенограмма старой
+части и прошлый пересказ; вернули в T2383). Повтор на коде: `specs/limit-compaction-replay.mjs` гоняет настоящие
 `runToolLoop` и `compactMessages`, подменяя только пакет `ai` заглушкой
 `specs/limit-compaction-ai-stub.mjs`.
 
@@ -45,8 +46,9 @@ iva-core без лимита). Повтор на коде: `specs/limit-compacti
 | `LimitTurnEndsWithText` | ход на пределе шагов кончается итогом | владелец не получает ответа |
 | `TurnAlwaysCompletes`, `PostRestartTurnCompletes` | каждый ход доходит до конца, после рестарта ход идёт | чат завис |
 | `NeverParkedOnSessionLimit`, `HiddenUsageIsRecorded`, `HiddenBulkIsCompacted` | лимита сессии нет; usage шага пишется и запускает свёртку | ход встал на лимите; скрытая ACP-история не сворачивается |
-| `PriorCheckpointWhole` (повтор) | прошлый пересказ доходит до пересказчика целым | факты старше двух свёрток тают |
-| `EveryOlderMessageSummarized` (повтор) | каждое убираемое сообщение попадает в пересказ | середина беседы пропадает при свёртке |
+| `PriorCheckpointWhole` (модель + повтор, T2383) | прошлый пересказ доходит до пересказчика целым, блоком `<previous-checkpoint>` | факты старше двух свёрток тают |
+| `EveryOlderMessageSummarized` (модель + повтор, T2383) | каждое убираемое сообщение попадает в стенограмму пересказчика | середина беседы пропадает при свёртке |
+| `OldestFirst`, `FitsWhenDegradable` (модель, T2383) | сверх бюджета сжимаются самые старые сообщения; бюджет держится, если стенограмма влезает сжатой | пересказчик теряет свежие факты или получает раздутую стенограмму |
 
 Пределы: одна сессия, `MaxTurns = 2` (3 в конфиге находки 2), `MaxSteps = 2`, `MaxRestarts = 1`,
 `MaxEpochs = 2`. Зелёное значит «держится в этих пределах», не больше.
@@ -64,7 +66,12 @@ iva-core без лимита). Повтор на коде: `specs/limit-compacti
   `-intervening-wipes-summary`, `-persist-bg-flag`, `-no-epoch-sync`, `-no-threshold-rotation`,
   `-stale-lock`, `TurnLimitCompaction-*-hide-usage`, `-lose-grant`, `-iva-core-session-cap`) —
   каждый ломает одну защиту кода и обязан дать названное правило красным.
-- Повтор: четыре `FINDING` и контроль `HOLDS ShortConversationControl`.
+- `CompactionTranscript.cfg` (правка T2383) — без ошибок; мутанты `-cut-at-budget` (откат D2) и
+  `-prior-in-transcript` (откат D4) — красные по `EveryOlderMessageSummarized` и
+  `PriorCheckpointWhole`.
+- Повтор: два `FINDING` (`CoreKeepsNewestCheckpoint`, `LimitTurnEndsWithText`) и три `HOLDS`
+  (`PriorCheckpointWhole`, `EveryOlderMessageSummarized` — вернули в T2383, контроль
+  `ShortConversationControl`); `FINDING` вместо `HOLDS` — находка вернулась, `FAIL`.
 
 Любое нарушение и любой зелёный конфиг читайте скиллом `/statechart` на модели и её `.cfg`:
 он рассказывает кратчайший путь к нарушению словами, а при зелёном рисует, как система ходит
@@ -95,7 +102,7 @@ iva-core без лимита). Повтор на коде: `specs/limit-compacti
 | Файл | Что покрыто |
 |---|---|
 | `packages/iva-core/src/tool-loop.ts` | `applyPendingBackgroundCheckpoint` (29-64), `waitForInFlightBackgroundCompaction` (66-84, вне модели), `SessionCompactionState` (86-96), `runToolLoop`: 222-316 (применение, свёртка перед шагом), 435-452 (usage шага), 480-536 (конец хода, фоновая свёртка), 230 (предел шагов) |
-| `packages/iva-core/src/compaction.ts` | `shouldCompact` (164-171), `getInputTokenCount` (106-123), `splitOlderAndTail` (199-245), `formatTranscriptForSummary` (247-263), `compactMessages` (300-523) |
+| `packages/iva-core/src/compaction.ts` | `shouldCompact` (164-171), `getInputTokenCount` (106-123), `splitOlderAndTail` (199-245), `formatTranscriptForSummary` (247-263), `compactMessages` (300-523); после T2383 `formatTranscriptForSummary` и `splitPreviousCheckpoint` — в `CompactionTranscript.tla` (ссылки по именам функций) |
 | `packages/iva-core/src/sessions.ts` | `get` (76-99, холодная загрузка), `save` (148-159), `beginTurn`/`endTurn` (196-220), `requestCompaction` (235-241, не вызывается) |
 | `packages/iva-core/src/server.ts` | `resolveModelForSession` (414-452, порог), `runSessionTurn` (454-662: 470, 552-556, 583-584, 656-658), `enqueueSessionOp` (664-679), `compactSessionNow` (703-860) |
 | `packages/iva-core/src/types.ts` | `limits.maxInputTokensPerSession` (589, не читается) |

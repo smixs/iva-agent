@@ -583,7 +583,7 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 
 | Обещание eve | Вердикт |
 |---|---|
-| Прошлый пересказ идёт отдельным блоком (`harness/compaction.ts:370-391`) | изменено: блок всегда `(none)` (`compaction.ts:436-438`), прошлый пересказ попадает в стенограмму как обычное сообщение и режется до 3 800 знаков (`compaction.ts:253`). Следствие: каждая свёртка теряет хвост прошлого пересказа — факты старше двух свёрток тают. |
+| Прошлый пересказ идёт отдельным блоком (`harness/compaction.ts:370-391`) | изменено: блок всегда `(none)` (`compaction.ts:436-438`), прошлый пересказ попадает в стенограмму как обычное сообщение и режется до 3 800 знаков (`compaction.ts:253`). Следствие: каждая свёртка теряет хвост прошлого пересказа — факты старше двух свёрток тают. Вернули в T2383: прошлый пересказ — блоком целиком, инвариант `PriorCheckpointWhole` (`specs/CompactionTranscript.tla`). |
 | Хвост без следов инструментов (`harness/compaction.ts:398-420`) | изменено: хвост хранит `tool`-сообщения, режется только по границе `tool` (`compaction.ts:217-225`). Следствие: держит пары вызов/результат, хвост тяжелее. |
 | Фоновый пересказ сверяется отпечатком истории (`harness/background-compaction.ts:63-67`) | изменено: сверка по эпохе и числу сообщений (`tool-loop.ts:29-64`, `:508`). Следствие: покрыто `specs/AcpCompactionRotation.tla`. |
 | Описание в `CONTEXT.md`: «`/compact` ставит пометку, своей свёртки между ходами у Ивы нет» | изменено: `/compact` сворачивает сразу (`server.ts:703-860`), фоновая свёртка идёт между ходами (`tool-loop.ts:481-535`). Следствие: глоссарий отстал от кода. |
@@ -758,6 +758,7 @@ redirect, 5 МБ, 30/120 с (`agent/tools/web_fetch.ts:11-15`); HTTP-ошибк�
 | Вопрос владельцу (HITL) | нет в iva-core; Ива — `agent/lib/telegram-question.ts`, `agent/channels/telegram.ts:616-655` | `ButtonTap.tla` (кнопки Bridge), `TelegramProgress.tla` (`input.requested`) — расходятся | Решить: вернуть HITL или снять мёртвый код; модель после решения |
 | Предел хода и последний шаг | `server.ts:552-556`, `tool-loop.ts:230` | `TurnLimitCompaction.tla` (режим iva-core), `AcpCompactionRotation.tla` (`LimitTurnEndsWithText`); `HelperRun.tla` | Сверено в T2340: нет итога на пределе — находка 4 в `findings/limit-compaction.md`; `step-limit` — T2337 |
 | Свёртка и ротация ACP | `tool-loop.ts:23-96`, `:259-316`, `:481-535`, `compaction.ts`, `server.ts:703-860` | `AcpCompactionRotation.tla` (расширена в T2340), `AcpSessionLifecycle.tla` | Сверено в T2340: находки 1–3 и 5 в `findings/limit-compaction.md`; скилл `specs/skills/iva-verify-limit-compaction` |
+| Стенограмма пересказчика и прошлый пересказ | `compaction.ts`: `formatTranscriptForSummary`, `splitPreviousCheckpoint`, `compactMessages` | `CompactionTranscript.tla` (T2383) | вернули в T2383, инварианты `EveryOlderMessageSummarized` (D2), `PriorCheckpointWhole` (D4) |
 | Гранты брокера | `tool-broker.ts:246-281` | нет | Новая модель: срок 30 минут против долгого хода ACP, отзыв и `abort` |
 | Токены продолжения | `sessions.ts:131-146`, `telegram.ts:771-780` | `GroupAndAssignments.tla` (группы со стороны Ивы) | Новая модель: рост карты, сброс, `rekey` в группах |
 | Расписания | `server.ts:1176-1193` | `JobRun.tla`, `ScheduleTool.tla`, `Proactive.tla`, `ReminderLifecycle.tla` | Сверить, что каждое расписание держит свой замок без защиты Nitro |
@@ -912,7 +913,7 @@ E этих обещаний не называл. Каждое проверено
 | 13 | Телеметрия вызова модели | изменено | `experimental_telemetry` в `packages/iva-core/src` нет; `streamText` — `tool-loop.ts:355-361` |
 | 14–15 | Песочница | изменено | `getSandbox` всегда отказывает (`server.ts:494`) |
 | 17 | Тело динамических скиллов | ВЫКИНУТО | `load_skill` отдаёт `skill.content` (`tool-broker.ts:445-450`), у скилла владельца поле `markdown` (`agent/lib/custom-skills.ts:29-34`), динамические скиллы кладутся как есть (`server.ts:513-523`) |
-| 19 | Прошлый пересказ отдельным блоком | изменено | блок всегда `(none)` (`compaction.ts:436-438`), прошлый пересказ режется как сообщение (`compaction.ts:253`) |
+| 19 | Прошлый пересказ отдельным блоком | изменено → вернули в T2383 | было: блок всегда `(none)` (`compaction.ts:436-438`), прошлый пересказ резался как сообщение (`compaction.ts:253`); инвариант `PriorCheckpointWhole` |
 | 19 | Хвост без следов инструментов | изменено | граница хвоста сдвигается только мимо `tool` (`compaction.ts:217-219`) |
 | 19 | Описание свёртки в `CONTEXT.md` | изменено | `CONTEXT.md:133-137` против `/compact` сразу (`server.ts:703-860`) и фоновой свёртки (`tool-loop.ts:481-535`) |
 | T2334 | `session.failed` после `turn.failed` | изменено | `server.ts:645-654` |
