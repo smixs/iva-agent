@@ -1,6 +1,6 @@
 #!/bin/sh
 # Лимит сессии, свёртка и ротация в iva-core (скилл specs/skills/iva-verify-limit-compaction).
-# Одна команда: AcpCompactionRotation.tla и TurnLimitCompaction.tla под TLC с ожиданием
+# Одна команда: AcpCompactionRotation.tla, TurnLimitCompaction.tla и CompactionTranscript.tla под TLC с ожиданием
 # по каждому конфигу и повтор находок на настоящем коде iva-core (limit-compaction-replay.mjs).
 # OK — итог совпал с ожиданием (зелёное или ожидаемое красное). FAIL — не совпал.
 # FIXED — находка больше не воспроизводится: перенесите инвариант в рабочий конфиг и обновите скилл.
@@ -66,6 +66,11 @@ check TurnLimitCompaction-iva-core none -deadlock
 check TurnLimitCompaction-iva-core-hide-usage HiddenUsageIsRecorded -deadlock
 check TurnLimitCompaction-iva-core-session-cap NeverParkedOnSessionLimit -deadlock
 
+# Стенограмма пересказчика (вернули в T2383, D2 и D4): правка держит, мутанты — код до правки.
+check CompactionTranscript none
+check CompactionTranscript-cut-at-budget EveryOlderMessageSummarized
+check CompactionTranscript-prior-in-transcript PriorCheckpointWhole
+
 # Повтор на настоящем коде iva-core.
 if ! command -v node >/dev/null 2>&1; then
   echo "FAIL replay: node not found (нужен Node 23.6+)"; failed=1
@@ -73,7 +78,7 @@ else
   out="$META/replay.out"
   if node limit-compaction-replay.mjs >"$out" 2>&1; then
     for want in "FINDING CoreKeepsNewestCheckpoint" "FINDING LimitTurnEndsWithText" \
-                "FINDING PriorCheckpointWhole" "FINDING EveryOlderMessageSummarized" \
+                "HOLDS PriorCheckpointWhole" "HOLDS EveryOlderMessageSummarized" \
                 "HOLDS ShortConversationControl"; do
       id=${want#* }
       line=$(grep -E "^(FINDING|HOLDS) $id:" "$out" | head -1)

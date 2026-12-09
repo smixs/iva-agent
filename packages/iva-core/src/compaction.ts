@@ -16,6 +16,7 @@ const COMPACTION_SYSTEM_PROMPT = [
 
 const TAIL_TARGET_TOKENS = 20_000;
 const MAX_TRANSCRIPT_CHARS = 180_000;
+const DEGRADED_TEXT_CHARS = 2_000;
 const PRUNED_TOOL_OUTPUT = "[tool output pruned during compaction]";
 
 export interface CompactionConfig {
@@ -244,22 +245,45 @@ function splitOlderAndTail(
   };
 }
 
+const clipText = (raw: string, max: number): string =>
+  raw.length > max ? `${raw.slice(0, max * 0.8)}\n…[truncated]…\n${raw.slice(-max * 0.15)}` : raw;
+
+// Over MAX_TRANSCRIPT_CHARS the oldest messages are clipped first; none is dropped,
+// and the budget is soft (eve compaction-prompt.ts degradeOversizedTranscript).
 function formatTranscriptForSummary(messages: readonly ModelMessage[]): string {
-  const lines: string[] = [];
-  let total = 0;
-  for (const msg of messages) {
-    const raw = estimateMessageText(msg).trim();
-    if (!raw) continue;
-    const clipped = raw.length > 4_000 ? `${raw.slice(0, 3_200)}\n…[truncated]…\n${raw.slice(-600)}` : raw;
-    const line = `${msg.role.toUpperCase()}: ${clipped}`;
-    if (total + line.length > MAX_TRANSCRIPT_CHARS) {
-      lines.push("…[earlier transcript truncated to fit compaction budget]…");
-      break;
-    }
-    lines.push(line);
-    total += line.length;
+  const entries = messages
+    .map((msg) => ({ role: msg.role.toUpperCase(), raw: estimateMessageText(msg).trim() }))
+    .filter((entry) => entry.raw)
+    .map((entry) => ({ ...entry, line: `${entry.role}: ${clipText(entry.raw, 4_000)}` }));
+  let excess = entries.reduce((sum, entry) => sum + entry.line.length, 0) - MAX_TRANSCRIPT_CHARS;
+  for (const entry of entries) {
+    if (excess <= 0) break;
+    const degraded = `${entry.role}: ${clipText(entry.raw, DEGRADED_TEXT_CHARS)}`;
+    excess -= entry.line.length - degraded.length;
+    entry.line = degraded;
   }
-  return lines.join("\n\n");
+  return entries.map((entry) => entry.line).join("\n\n");
+}
+
+const BACKGROUND_CHECKPOINT =
+  /^<!-- eve:compaction-checkpoint -->\n<compacted_conversation_checkpoint>\n([\s\S]*)\n<\/compacted_conversation_checkpoint>/u;
+
+// The prior checkpoint goes whole into its own block (eve compaction.ts extractPreviousCheckpoint).
+// It heads the history as marker + answer (pre-step, /compact) or as one background message
+// (tool-loop.ts applyPendingBackgroundCheckpoint).
+function splitPreviousCheckpoint(older: readonly ModelMessage[]): {
+  readonly previousCheckpoint?: string;
+  readonly conversation: readonly ModelMessage[];
+} {
+  const [first, second] = older;
+  if (first?.role !== "user" || typeof first.content !== "string") return { conversation: older };
+  if (first.content.trim() === COMPACTION_CHECKPOINT_MARKER && second?.role === "assistant") {
+    return { previousCheckpoint: estimateMessageText(second).trim(), conversation: older.slice(2) };
+  }
+  const background = BACKGROUND_CHECKPOINT.exec(first.content)?.[1];
+  return background === undefined
+    ? { conversation: older }
+    : { previousCheckpoint: background.trim(), conversation: older.slice(1) };
 }
 
 function deterministicFallbackSummary(messages: readonly ModelMessage[]): string {
@@ -422,7 +446,8 @@ export async function compactMessages(
     };
   }
 
-  const transcript = formatTranscriptForSummary(older);
+  const { previousCheckpoint, conversation } = splitPreviousCheckpoint(older);
+  const transcript = formatTranscriptForSummary(conversation);
   let summary = "";
   let usedFallback = false;
 
@@ -434,7 +459,7 @@ export async function compactMessages(
         system: COMPACTION_SYSTEM_PROMPT,
         prompt: [
           "<previous-checkpoint>",
-          "(none)",
+          previousCheckpoint || "(none)",
           "</previous-checkpoint>",
           "<conversation>",
           transcript,

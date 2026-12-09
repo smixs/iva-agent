@@ -935,10 +935,12 @@ what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every i
 | `-persist-bg-flag` / `-no-epoch-sync` / `-no-threshold-rotation` / `-stale-lock` | `NoZombieBgInFlight` / `RotationAfterCompactionOrThreshold` ×2 / `PostRestartTurnCompletes` |
 | `TurnLimitCompaction`, `TurnLimitCompaction-iva-core` | no error (eve session limit; iva-core without one) |
 | `TurnLimitCompaction-hide-usage`, `-iva-core-hide-usage` / `-lose-grant` / `-iva-core-session-cap` | `HiddenUsageIsRecorded` / `GrantSurvivesCancel` / `NeverParkedOnSessionLimit` |
+| `CompactionTranscript` | no error (T2383: the summarizer sees every older message, oldest compressed first, and the prior checkpoint whole) |
+| `CompactionTranscript-cut-at-budget` / `-prior-in-transcript` | `EveryOlderMessageSummarized` / `PriorCheckpointWhole` (code before T2383) |
 
 `limit-compaction-replay.mjs` replays the findings on the real `runToolLoop` and `compactMessages`, with only the
-`ai` package stubbed (`limit-compaction-ai-stub.mjs`), and checks two summary properties the models do not cover
-(`PriorCheckpointWhole`, `EveryOlderMessageSummarized`). Conformance tests for the ACP side live in
+`ai` package stubbed (`limit-compaction-ai-stub.mjs`), and checks the two summary properties of `CompactionTranscript.tla`
+(`PriorCheckpointWhole`, `EveryOlderMessageSummarized`; both hold since T2383). Conformance tests for the ACP side live in
 `agent/lib/antigravity-acp.test.ts` (`AcpCompactionRotation …`).
 
 ```sh
