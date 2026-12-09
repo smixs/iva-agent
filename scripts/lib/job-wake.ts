@@ -16,8 +16,10 @@ export type Translate = (english: string, russian: string) => string;
 
 export type WakeTurnResult = {
   readonly status: "completed" | "failed" | "waiting";
-  readonly message?: string;
-  readonly failure?: string;
+  readonly outcome:
+    | { readonly kind: "text"; readonly text: string }
+    | { readonly kind: "none"; readonly note: string }
+    | { readonly kind: "failed"; readonly reason: string; readonly cancelled?: boolean };
 };
 
 export interface JobWakeDeps {
@@ -46,8 +48,8 @@ export function jobWakePrompt(fact: JobFact, tr: Translate): string {
   const reason = fact.error ?? tr("no reason recorded", "причина не записана");
   const instruction = fact.ok
     ? tr(
-        "Nothing is broken: do nothing and answer with an empty message, without thinking.",
-        "Всё в порядке: ничего не делай и ответь пустым, без размышлений.",
+        "Nothing is broken: do nothing and end with <!-- iva:none --> on the first line and one short outcome after it, without thinking.",
+        "Всё в порядке: ничего не делай и закончи строкой <!-- iva:none --> и одним коротким итогом после неё, без размышлений.",
       )
     : tr(
         "Do not fix or change anything yet — read only: no restarts, no reset-failed, no edits, no trial runs. Find the cause (the log tail below, more with your tools if needed), tell the owner briefly what broke and why, and end with one button (see rich-replies): " +
@@ -94,11 +96,10 @@ async function agentAnswer(
     // (прод c1 13.09: каждое пробуждение падало как «turn waiting»).
     // Причина провала хода (в том числе упор в лимит токенов сессии eve) остаётся в строке
     // факта: по ней сторож объясняет владельцу, почему агент не ответил.
-    if (turn.status === "failed")
-      return {
-        failure: turn.failure ? `turn failed: ${turn.failure}` : turn.message ? `turn failed: ${turn.message}` : "turn failed",
-      };
-    return { message: (turn.message ?? "").trim() };
+    if (turn.outcome.kind === "failed")
+      return { failure: `turn failed: ${turn.outcome.reason}` };
+    if (turn.outcome.kind === "none") return { message: "" };
+    return { message: turn.outcome.text.trim() };
   } catch (error) {
     return { failure: reasonOf(error) };
   }

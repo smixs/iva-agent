@@ -24,6 +24,7 @@ import type { ReminderTurn } from "../lib/reminder-turn.ts";
 import type { Source, SourceResult, Systemctl } from "./precheck.ts";
 import type { ProactiveState } from "./state.ts";
 import type { TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -50,6 +51,7 @@ type Harness = {
 
 function turn(message: string): ReminderTurn {
   return {
+      outcome: outcomeForDouble("completed", message, undefined, undefined),
     status: "completed",
     message,
     feedback: () => Promise.resolve(),

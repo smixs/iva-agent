@@ -1,4 +1,5 @@
 import type { LanguageModel, ModelMessage } from "ai";
+import type { TurnOutcome } from "./turn-outcome.ts";
 
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
@@ -315,12 +316,14 @@ export interface ChannelEventMap {
     readonly finishReason?: string;
     readonly steps?: number;
     readonly output?: string;
+    readonly outcome?: TurnOutcome;
   };
   readonly "turn.cancelled": {
     readonly turnId: string;
     readonly sequence?: number;
     readonly sessionId?: string;
     readonly reason?: string;
+    readonly outcome?: TurnOutcome;
   };
   readonly "turn.failed": {
     readonly turnId: string;
@@ -329,6 +332,7 @@ export interface ChannelEventMap {
     readonly message: string;
     readonly error?: string | { readonly code?: string; readonly message?: string; readonly retryable?: boolean };
     readonly recoverable?: boolean;
+    readonly outcome?: TurnOutcome;
   };
   readonly "session.started": {
     readonly sessionId: string;

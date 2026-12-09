@@ -38,6 +38,7 @@ import type { ReminderTurn } from "../lib/reminder-turn.ts";
 import type { Source, SourceResult, WatchItem } from "./precheck.ts";
 import type { ProactiveState } from "./state.ts";
 import type { TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -148,6 +149,7 @@ function turn(
   status: ReminderTurn["status"] = "completed",
 ): ReminderTurn {
   return {
+      outcome: outcomeForDouble(status, message, undefined, undefined),
     status,
     ...(message === undefined ? {} : { message }),
     feedback: () => Promise.resolve(),
@@ -929,6 +931,7 @@ const hangsUntil = (signal: AbortSignal | undefined): Promise<ReminderTurn> =>
   new Promise((resolve) => {
     signal?.addEventListener("abort", () =>
       resolve({
+      outcome: outcomeForDouble("failed", DEADLINE, undefined, undefined),
         status: "failed",
         message: DEADLINE,
         feedback: () => Promise.resolve(),

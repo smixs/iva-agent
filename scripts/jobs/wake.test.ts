@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const ROOT = mkdtempSync(join(tmpdir(), "iva-jobs-wake-"));
 after(() => rmSync(ROOT, { recursive: true, force: true }));
@@ -55,7 +56,8 @@ async function run(settings: unknown) {
     {
       now: () => NIGHT,
       runTurn: () =>
-        Promise.resolve({ status: "completed", message: "ночь упала" }),
+        Promise.resolve({
+      outcome: outcomeForDouble("completed", "ночь упала", undefined, undefined), status: "completed", message: "ночь упала" }),
       sendHtml: (_token, chat, text) => {
         sent.push({ chat, text: String(text) });
         return Promise.resolve({ ok: true, fellBack: false, error: "" });

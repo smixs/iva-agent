@@ -38,6 +38,10 @@ const { chatKeyOf, getChatStatus, isRunning, setChatStatus, setChatStatusIf } =
   await import("#lib/run-status.ts");
 import type { CreateClient } from "../lib/reminder-turn.ts";
 import type { ReminderFireDependencies } from "./fire.ts";
+import {
+  eventsWithCoreOutcomes,
+  outcomeForDouble,
+} from "../fixtures/turn-outcome.test-fixture.ts";
 
 let caseDir = "";
 beforeEach(() => {
@@ -198,7 +202,7 @@ void test("turn.failed after empty responses delivers the reminder and records f
   assert.equal(row?.error, `agent turn failed: ${cause}`);
 });
 
-void test("поток кончился после turn.completed без границы: готовый ответ доходит, причина записана", async () => {
+void test("поток кончился после turn.completed без границы: итог ядра доходит без второго разбора", async () => {
   await firedRow();
   const { calls, send } = makeSend();
   const runTurn = realTurn(
@@ -214,10 +218,10 @@ void test("поток кончился после turn.completed без гран
   assert.deepEqual(calls.map((c) => c.text), ["Договорённости: новых нет"]);
   const [row] = await list();
   assert.equal(row?.delivered, true);
-  assert.equal(row?.error, "agent turn failed: stream ended without a session boundary");
+  assert.equal(row?.error, null);
 });
 
-void test("iva:none после turn.completed без границы остаётся молчанием, причина записана", async () => {
+void test("iva:none после turn.completed без границы остаётся молчанием по итогу ядра", async () => {
   await firedRow();
   const { calls, send } = makeSend();
   const runTurn = realTurn(
@@ -236,7 +240,7 @@ void test("iva:none после turn.completed без границы остаёт
   assert.deepEqual(calls, [], "явное молчание не превращается в сообщение");
   const [row] = await list();
   assert.equal(row?.quietNote, "Договорённости: новых нет");
-  assert.equal(row?.error, "agent turn failed: stream ended without a session boundary");
+  assert.equal(row?.error, null);
 });
 
 /**
@@ -316,6 +320,7 @@ const turn = (
   const runTurn = (prompt: string) => {
     prompts.push(prompt);
     return Promise.resolve({
+      outcome: outcomeForDouble(status, message, undefined, cancelled),
       status,
       ...(message === undefined ? {} : { message }),
       ...(cancelled ? { cancelled: true } : {}),
@@ -363,7 +368,7 @@ function realTurn(
     (async function* () {
       before?.();
       await Promise.resolve();
-      for (const event of events) yield event;
+      for (const event of eventsWithCoreOutcomes(events)) yield event;
       if (fail !== undefined) throw new Error(fail);
     })(),
     { cancel: () => Promise.resolve(), sessionId },
@@ -490,7 +495,7 @@ void test("ход вернул пустой текст: уходит текст 
   assert.equal(calls[0].text, "позвонить в клинику\n\nNot done: the model returned an empty reply.");
   const [row] = await list();
   assert.equal(row?.delivered, true);
-  assert.match(String(row?.error), /no text/u);
+  assert.match(String(row?.error), /the model returned an empty reply/u);
 });
 
 void test("ход явно промолчал: в чат ничего, итог в журнале и в факте строки", async () => {
@@ -560,7 +565,7 @@ void test("голое QUIET молчанием не считается: уход
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].text, "позвонить в клинику\n\nNot done: the model answered with bare QUIET instead of the result.");
+  assert.equal(calls[0].text, "позвонить в клинику\n\nNot done: the model answered with the service silence word instead of the result.");
   const [row] = await list();
   assert.match(String(row?.error), /QUIET/u);
   assert.equal(row?.quietNote ?? null, null);
@@ -1048,6 +1053,7 @@ void test("T2304 (D4491): вход хода агента (prompt и опции �
       bearer: auth?.bearer ? await auth.bearer() : undefined,
     });
     return {
+      outcome: outcomeForDouble("completed", "<!-- iva:none -->\nНичего срочного", undefined, undefined),
       status: "completed",
       message: "<!-- iva:none -->\nНичего срочного",
       feedback: () => Promise.resolve(undefined),
@@ -1188,6 +1194,7 @@ void test("T2304: повторяющаяся строка повторяется
         runTurn: () => {
           hourlyTurns += 1;
           return Promise.resolve({
+      outcome: outcomeForDouble("completed" as const, "не должно запускаться", undefined, undefined),
             status: "completed" as const,
             message: "не должно запускаться",
             feedback: () => Promise.resolve(undefined),
@@ -1332,6 +1339,7 @@ void test("T2304: 3 неудачи повтора логируются без с
         runTurn: () => {
           fourthTurns += 1;
           return Promise.resolve({
+      outcome: outcomeForDouble("completed" as const, "x", undefined, undefined),
             status: "completed" as const,
             message: "x",
             feedback: () => Promise.resolve(undefined),
@@ -1372,6 +1380,7 @@ void test("T2304: 3 жёстких обрыва процесса повтора 
         runTurn: () => {
           turns += 1;
           return Promise.resolve({
+      outcome: outcomeForDouble("completed" as const, "x", undefined, undefined),
             status: "completed" as const,
             message: "x",
             feedback: () => Promise.resolve(undefined),
@@ -1406,6 +1415,7 @@ void test("T2307 P2: если Telegram принял повтор, а recordFact 
   const runTurn: ReminderFireDependencies["runTurn"] = () => {
     turns += 1;
     return Promise.resolve({
+      outcome: outcomeForDouble("completed" as const, "Пора выпить воду!", undefined, undefined),
       status: "completed" as const,
       message: "Пора выпить воду!",
       feedback: () => Promise.resolve(undefined),
