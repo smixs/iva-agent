@@ -114,6 +114,11 @@ export function defineMcpClientConnection(config: {
     readonly headers?: Readonly<Record<string, string>>;
   };
   readonly headers?: Readonly<Record<string, McpHeaderValue>>;
+  readonly unconfiguredReason?: () =>
+    | string
+    | null
+    | undefined
+    | Promise<string | null | undefined>;
 }): McpConnectionDefinition {
   return { __eveKind: "mcp-connection", ...config };
 }

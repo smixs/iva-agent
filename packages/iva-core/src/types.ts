@@ -623,4 +623,13 @@ export interface McpConnectionDefinition {
   };
   /** Sent with every request; plugin connections built by scripts/lib/plugin-build.ts carry their keys here. */
   readonly headers?: Readonly<Record<string, McpHeaderValue>>;
+  /**
+   * Optional opt-in gate: when returning a non-empty hint, the client skips network calls and logs
+   * a single warning without 10-minute repeats until the connection becomes configured.
+   */
+  readonly unconfiguredReason?: () =>
+    | string
+    | null
+    | undefined
+    | Promise<string | null | undefined>;
 }
