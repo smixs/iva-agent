@@ -60,6 +60,7 @@ check AcpCompactionRotation-no-threshold-rotation RotationAfterCompactionOrThres
 check AcpCompactionRotation-stale-lock PostRestartTurnCompletes -deadlock
 check AcpCompactionRotation-prestep-keeps-pending CoreKeepsNewestCheckpoint -deadlock
 check AcpCompactionRotation-limit-tools-last-step LimitTurnEndsWithText -deadlock
+check AcpCompactionRotation-split-checkpoint-marker UnifiedCheckpointMarker -deadlock
 
 # Обещание eve (лимит сессии с паузой и грантом) и режим iva-core (лимита нет).
 check TurnLimitCompaction none -deadlock
@@ -88,7 +89,7 @@ else
   if node limit-compaction-replay.ts >"$out" 2>&1; then
     for want in "HOLDS CoreKeepsNewestCheckpoint" "HOLDS LimitTurnEndsWithText" \
                 "HOLDS PriorCheckpointWhole" "HOLDS EveryOlderMessageSummarized" \
-                "HOLDS ShortConversationControl"; do
+                "HOLDS ShortConversationControl" "HOLDS UnifiedCheckpointMarker"; do
       id=${want#* }
       line=$(grep -E "^(FINDING|HOLDS) $id:" "$out" | head -1)
       case "$line" in

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { jsonSchema, streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
 import {
+  buildCheckpointMessages,
   compactMessages,
   estimateTokens,
   getInputTokenCount,
@@ -43,21 +44,13 @@ function applyPendingBackgroundCheckpoint(
   }
   const tail = messages.slice(compaction.pendingCompactedCount);
   const nextMessages: ModelMessage[] = [
-    {
-      role: "user",
-      content: [
-        "<!-- eve:compaction-checkpoint -->",
-        "<compacted_conversation_checkpoint>",
-        compaction.pendingSummary,
-        "</compacted_conversation_checkpoint>",
-        "Continue the conversation naturally from the compacted checkpoint above.",
-      ].join("\n"),
-    },
+    ...buildCheckpointMessages(compaction.pendingSummary),
     ...tail,
   ];
   compaction.compactionEpoch += 1;
   compaction.pendingSummary = undefined;
   compaction.pendingCompactedCount = undefined;
+  compaction.pendingAtMessageCount = undefined;
   compaction.manualRequested = false;
   compaction.failedAttemptInputTokens = undefined;
   compaction.lastKnownInputTokens = estimateTokens(nextMessages);

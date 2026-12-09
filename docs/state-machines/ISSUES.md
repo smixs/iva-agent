@@ -329,6 +329,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   (`harness/compaction-prompt.ts:5-27`).
 - **Повтор.** `sed -n 43,56p packages/iva-core/src/tool-loop.ts; sed -n 776,782p packages/iva-core/src/server.ts; sed -n 527,535p packages/iva-core/src/compaction.ts; sed -n 1833,1851p agent/lib/antigravity-acp.ts`.
 - **Источник.** сверка T2377 (источник: Neon, SM-12, NEW-05); ENGINE P2 «Свёртка».
+- **Статус.** вернули в T2434: `applyPendingBackgroundCheckpoint` пишет `buildCheckpointMessages` (`COMPACTION_CHECKPOINT_MARKER`), `withResumptionGuard` и `isSingleCheckpointHistory` узнают и старый фоновый формат; инвариант `UnifiedCheckpointMarker` (`specs/AcpCompactionRotation.tla`, мутант `-split-checkpoint-marker`), тест `scripts/core-checkpoint-marker.test.ts`.
 
 ### I-21. Предел входных токенов хода `iva_max_input_tokens` не действует — 5
 

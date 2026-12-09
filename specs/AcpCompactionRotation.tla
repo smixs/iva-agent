@@ -1,7 +1,8 @@
 ---- MODULE AcpCompactionRotation ----
 \* Свёртка, предел шагов и ротация ACP-сессии: iva-core (`packages/iva-core/src/`)
 \* и Antigravity ACP (`agent/lib/antigravity-acp.ts`, `agent/provider.ts`).
-\* Код сверен на коммите 75548b70 (origin/beta), сброс пересказа свёрткой перед шагом — T2384;
+\* Код сверен на коммите 75548b70 (origin/beta), сброс пересказа свёрткой перед шагом — T2384,
+\* единый маркер чекпоинта фонового и ручного путей — T2434 (I-72);
 \* обещания eve — на 951deb0c.
 \* Скилл проверки: specs/skills/iva-verify-limit-compaction/SKILL.md.
 \*
@@ -88,6 +89,9 @@
 \*   MutPreStepKeepsPending      свёртка перед шагом не сбрасывает готовый фоновый пересказ
 \*                               (код до T2384, tool-loop.ts:294-300 на 1769793c)
 \*                               -> CoreKeepsNewestCheckpoint
+\*   MutSplitCheckpointMarker    фоновый пересказ пишется с маркером <!-- eve:compaction-checkpoint -->
+\*                               вместо COMPACTION_CHECKPOINT_MARKER (код до T2434, I-72)
+\*                               -> UnifiedCheckpointMarker
 
 EXTENDS Naturals
 
@@ -107,7 +111,8 @@ CONSTANTS
   MutNoEpochSync,
   MutNoThresholdRotation,
   MutStaleLockAfterRestart,
-  MutPreStepKeepsPending
+  MutPreStepKeepsPending,
+  MutSplitCheckpointMarker
 
 ASSUME MaxTurns \in Nat /\ MaxTurns >= 1
 ASSUME MaxRestarts \in Nat
@@ -125,7 +130,8 @@ ASSUME {
   MutNoEpochSync,
   MutNoThresholdRotation,
   MutStaleLockAfterRestart,
-  MutPreStepKeepsPending
+  MutPreStepKeepsPending,
+  MutSplitCheckpointMarker
 } \subseteq BOOLEAN
 
 MaxAcpSessions == MaxTurns * MaxSteps + MaxRestarts + 3
@@ -141,6 +147,7 @@ VARIABLES
   sessEpoch,            \* compaction.compactionEpoch
   sessHistory,          \* "full" | "compacted"
   sessHistorySum,       \* поколение пересказа, вшитого в messages
+  sessMarker,           \* "none" | "unified" | "legacy" — формат маркера чекпоинта в messages
   sessPendingSum,       \* compaction.pendingSummary (0 = нет)
   sessPendingBase,      \* эпоха истории, с которой снят снимок для pendingSummary
   sessDiskBgFlag,       \* TRUE только под MutPersistBgFlag
@@ -167,10 +174,11 @@ VARIABLES
 
   \* Призраки обещаний eve
   coreCtxLost,          \* применён пересказ старой истории поверх более новой свёртки
-  turnEndedAtLimit      \* ход кончился на пределе шагов с finishReason tool-calls
+  turnEndedAtLimit,     \* ход кончился на пределе шагов с finishReason tool-calls
+  checkpointMismatch    \* потребитель (ACP rotation / /compact) не узнал маркер чекпоинта
 
 procVars  == <<proc, restarts, turnsCompleted, postRestartPending>>
-sessVars  == <<sessEpoch, sessHistory, sessHistorySum, sessPendingSum, sessPendingBase,
+sessVars  == <<sessEpoch, sessHistory, sessHistorySum, sessMarker, sessPendingSum, sessPendingBase,
                sessDiskBgFlag, sessStatus>>
 acpVars   == <<acpSess, acpEpoch, acpPendingSum, acpPeakOver, acpPromptHash, acpCorrupt,
                acpGeneratedSum, acpDeliveredSum>>
@@ -178,7 +186,7 @@ stepVars  == <<turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnDidN
                turnDeliveredCtx, turnPromptHash, turnFreshCtxSent, turnObservedPeakOver,
                acpServerValid>>
 bgVars    == <<bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, memPendingSum, activeCompactions>>
-ghostVars == <<coreCtxLost, turnEndedAtLimit>>
+ghostVars == <<coreCtxLost, turnEndedAtLimit, checkpointMismatch>>
 
 vars == <<procVars, sessVars, acpVars, turnPhase, stepIdx, stepFinish, stepVars, bgVars, ghostVars>>
 
@@ -186,7 +194,7 @@ NextEpoch == IF sessEpoch < MaxEpochs THEN sessEpoch + 1 ELSE MaxEpochs
 
 Init ==
   /\ proc = "up" /\ restarts = 0 /\ turnsCompleted = 0 /\ postRestartPending = FALSE
-  /\ sessEpoch = 0 /\ sessHistory = "full" /\ sessHistorySum = 0
+  /\ sessEpoch = 0 /\ sessHistory = "full" /\ sessHistorySum = 0 /\ sessMarker = "none"
   /\ sessPendingSum = 0 /\ sessPendingBase = 0 /\ sessDiskBgFlag = FALSE /\ sessStatus = "idle"
   /\ acpSess = 0 /\ acpEpoch = 0 /\ acpPendingSum = 0 /\ acpPeakOver = FALSE
   /\ acpPromptHash = "h1" /\ acpCorrupt = FALSE /\ acpGeneratedSum = 0 /\ acpDeliveredSum = 0
@@ -196,7 +204,7 @@ Init ==
   /\ turnFreshCtxSent = TRUE /\ turnObservedPeakOver = FALSE /\ acpServerValid = FALSE
   /\ bgPhase = "idle" /\ bgStartedEpoch = 0 /\ bgSumGen = 0 /\ bgInFlight = FALSE
   /\ memPendingSum = 0 /\ activeCompactions = 0
-  /\ coreCtxLost = FALSE /\ turnEndedAtLimit = FALSE
+  /\ coreCtxLost = FALSE /\ turnEndedAtLimit = FALSE /\ checkpointMismatch = FALSE
 
 \* Новый шаг: призраки шага ACP в исходное (tool-loop.ts:230, :327-336).
 FreshStep ==
@@ -221,7 +229,7 @@ StartTurn ==
   /\ stepIdx' = 0
   /\ stepFinish' = "none"
   /\ FreshStep
-  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessPendingSum,
+  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessMarker, sessPendingSum,
                  sessPendingBase, sessDiskBgFlag, acpVars, turnLock, acpServerValid,
                  bgVars, ghostVars>>
 
@@ -240,12 +248,13 @@ ApplyPendingSummary ==
   /\ sessEpoch' = NextEpoch
   /\ sessHistory' = "compacted"
   /\ sessHistorySum' = sessPendingSum
+  /\ sessMarker' = IF MutSplitCheckpointMarker THEN "legacy" ELSE "unified"
   /\ sessPendingSum' = 0
   /\ sessPendingBase' = 0
   /\ coreCtxLost' = (coreCtxLost \/ ~PendingFresh)
   /\ turnPhase' = "pre_check"
   /\ UNCHANGED <<procVars, sessDiskBgFlag, sessStatus, acpVars, stepIdx, stepFinish,
-                 stepVars, bgVars, turnEndedAtLimit>>
+                 stepVars, bgVars, turnEndedAtLimit, checkpointMismatch>>
 
 \* tool-loop.ts:34-41: пересказа нет, или устаревший пересказ длиннее истории — остаётся.
 \* Под EvePrefixCheck несовпавший пересказ выбрасывается (eve tool-loop.ts:3608-3610).
@@ -259,7 +268,7 @@ ApplyPendingSkip ==
            THEN sessPendingSum' = 0 /\ sessPendingBase' = 0
            ELSE UNCHANGED <<sessPendingSum, sessPendingBase>>
   /\ turnPhase' = "pre_check"
-  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessDiskBgFlag, sessStatus,
+  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessMarker, sessDiskBgFlag, sessStatus,
                  acpVars, stepIdx, stepFinish, stepVars, bgVars, ghostVars>>
 
 \* tool-loop.ts:270-293. Guard кода: !bgActive (:271-275). pendingSummary guard не смотрит.
@@ -297,6 +306,7 @@ PreStepCompactDoneAcp ==
      /\ sessEpoch' = g
      /\ sessHistory' = "compacted"
      /\ sessHistorySum' = g
+     /\ sessMarker' = "unified"
      /\ activeCompactions' = activeCompactions - 1
      /\ turnPhase' = "acp_lock"
      /\ IF acpSess > 0 /\ ~acpCorrupt
@@ -319,6 +329,7 @@ PreStepCompactDoneFallback ==
      /\ sessEpoch' = g
      /\ sessHistory' = "compacted"
      /\ sessHistorySum' = g
+     /\ sessMarker' = "unified"
      /\ activeCompactions' = activeCompactions - 1
      /\ turnPhase' = "acp_lock"
   /\ DropPendingOnPreStep
@@ -388,10 +399,14 @@ AcpSessionNew ==
                  THEN "lost"
                  ELSE "summary"
             ELSE "full"
+  /\ checkpointMismatch' =
+       (checkpointMismatch \/
+        (turnRotating /\ turnConsumedSum > 0 /\ sessHistory = "compacted"
+         /\ sessHistorySum = turnConsumedSum /\ sessMarker # "unified"))
   /\ turnPhase' = "acp_prompt"
   /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish,
                  turnLock, turnRotating, turnConsumedSum, turnMustRotate, turnPromptHash,
-                 turnObservedPeakOver, acpServerValid, bgVars, ghostVars>>
+                 turnObservedPeakOver, acpServerValid, bgVars, coreCtxLost, turnEndedAtLimit>>
 
 \* antigravity-acp.ts:2276-2296 (session/resume), :2401-2405 (saveDurableRecord без ротации),
 \* :2428-2440 (<updated_turn_context>).
@@ -521,10 +536,11 @@ FinishTurn ==
             /\ activeCompactions' = activeCompactions + 1
        ELSE UNCHANGED <<bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, sessDiskBgFlag,
                         activeCompactions>>
-  /\ UNCHANGED <<proc, restarts, sessEpoch, sessHistory, sessHistorySum, sessPendingSum,
+  /\ UNCHANGED <<proc, restarts, sessEpoch, sessHistory, sessHistorySum, sessMarker, sessPendingSum,
                  sessPendingBase, acpVars, turnRotating, turnConsumedSum, turnMustRotate,
                  turnDidNew, turnDeliveredCtx, turnPromptHash, turnFreshCtxSent,
-                 turnObservedPeakOver, acpServerValid, memPendingSum, coreCtxLost>>
+                 turnObservedPeakOver, acpServerValid, memPendingSum, coreCtxLost,
+                 checkpointMismatch>>
 
 \* server.ts:703-712, :783-790: /compact в очереди сессии (после хода), но фоновую свёртку
 \* не ждёт. Под CompactNowWaitsBg — ждёт, как обещает tool-loop.ts:256-258.
@@ -551,8 +567,11 @@ CompactNowDone ==
      /\ sessEpoch' = g
      /\ sessHistory' = "compacted"
      /\ sessHistorySum' = g
+     /\ sessMarker' = "unified"
      /\ sessPendingSum' = 0
      /\ sessPendingBase' = 0
+     /\ checkpointMismatch' =
+          (checkpointMismatch \/ (sessHistory = "compacted" /\ sessMarker # "unified"))
      /\ IF acpSess > 0 /\ ~acpCorrupt
         THEN /\ acpPendingSum' = g
              /\ memPendingSum' = g
@@ -562,7 +581,7 @@ CompactNowDone ==
   /\ turnPhase' = "idle"
   /\ UNCHANGED <<procVars, sessDiskBgFlag, sessStatus, acpSess, acpEpoch, acpPeakOver,
                  acpPromptHash, acpCorrupt, acpDeliveredSum, stepIdx, stepFinish, stepVars,
-                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, ghostVars>>
+                 bgPhase, bgStartedEpoch, bgSumGen, bgInFlight, coreCtxLost, turnEndedAtLimit>>
 
 \* server.ts:718-732, :791-798, :812-825: nothing_to_compact или failed, история как была.
 CompactNowNothing ==
@@ -607,7 +626,7 @@ BgCompactionFail ==
   /\ bgInFlight' = FALSE
   /\ sessDiskBgFlag' = FALSE
   /\ activeCompactions' = activeCompactions - 1
-  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessPendingSum,
+  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessMarker, sessPendingSum,
                  sessPendingBase, sessStatus, acpVars, turnPhase, stepIdx, stepFinish, stepVars,
                  bgStartedEpoch, memPendingSum, ghostVars>>
 
@@ -624,7 +643,7 @@ BgRecordSession ==
      THEN /\ sessPendingSum' = bgSumGen
           /\ sessPendingBase' = bgStartedEpoch
      ELSE UNCHANGED <<sessPendingSum, sessPendingBase>>
-  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessStatus, acpVars,
+  /\ UNCHANGED <<procVars, sessEpoch, sessHistory, sessHistorySum, sessMarker, sessStatus, acpVars,
                  turnPhase, stepIdx, stepFinish, stepVars, bgStartedEpoch, bgSumGen,
                  memPendingSum, ghostVars>>
 
@@ -676,7 +695,7 @@ Restart ==
   /\ IF MutStaleLockAfterRestart
      THEN UNCHANGED sessStatus
      ELSE sessStatus' = "idle"
-  /\ UNCHANGED <<restarts, turnsCompleted, sessEpoch, sessHistory, sessHistorySum,
+  /\ UNCHANGED <<restarts, turnsCompleted, sessEpoch, sessHistory, sessHistorySum, sessMarker,
                  sessPendingSum, sessPendingBase, acpVars, turnPhase, stepIdx, stepFinish,
                  stepVars, bgPhase, bgStartedEpoch, bgSumGen, memPendingSum, activeCompactions,
                  ghostVars>>
@@ -753,6 +772,7 @@ TypeOK ==
   /\ sessEpoch \in 0..MaxEpochs
   /\ sessHistory \in {"full", "compacted"}
   /\ sessHistorySum \in 0..MaxEpochs
+  /\ sessMarker \in {"none", "unified", "legacy"}
   /\ sessPendingSum \in 0..MaxEpochs
   /\ sessPendingBase \in 0..MaxEpochs
   /\ sessDiskBgFlag \in BOOLEAN
@@ -789,6 +809,7 @@ TypeOK ==
   /\ activeCompactions \in 0..2
   /\ coreCtxLost \in BOOLEAN
   /\ turnEndedAtLimit \in BOOLEAN
+  /\ checkpointMismatch \in BOOLEAN
 
 \* 1. По сессии идёт не больше одной свёртки (обещание tool-loop.ts:256-258).
 SingleCompactionPerSession ==
@@ -838,6 +859,13 @@ CoreKeepsNewestCheckpoint ==
 \*    (eve tool-loop.ts:1361-1363, :1371, :1429; определение Ceiling в CONTEXT.md).
 LimitTurnEndsWithText ==
   ~turnEndedAtLimit
+
+\* 10. Обещание eve (harness/compaction-prompt.ts:5-27, I-72, вернули в T2434):
+\*     фоновый и ручной чекпоинты используют один маркер COMPACTION_CHECKPOINT_MARKER —
+\*     ротация ACP вырезает чекпоинт из history (пересказ не уходит дважды), а /compact
+\*     узнаёт чекпоинт после фоновой свёртки.
+UnifiedCheckpointMarker ==
+  ~checkpointMismatch
 
 \* ─── Живость ────────────────────────────────────────────────────────────────
 

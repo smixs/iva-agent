@@ -26,7 +26,7 @@ registerHooks({
 });
 // Импорт после хука: tool-loop.ts и compaction.ts должны получить заглушку `ai`.
 const { runToolLoop } = await import("../packages/iva-core/src/tool-loop.ts");
-const { compactMessages, COMPACTION_CHECKPOINT_MARKER } =
+const { compactMessages, COMPACTION_CHECKPOINT_MARKER, COMPACTION_RESUMPTION_MESSAGE } =
   await import("../packages/iva-core/src/compaction.ts");
 
 const report = (ok: boolean, id: string, words: string) =>
@@ -291,5 +291,49 @@ async function promptOf(messages: ModelMessage[]) {
     ok,
     "ShortConversationControl",
     `older=${String(res.compactedMessageCount)}, summarizer saw prior=${String(seen.includes(prior))} and all older messages=${String(ok)}`,
+  );
+}
+
+// ── UnifiedCheckpointMarker (I-72, вернули в T2434): фоновый чекпоинт пишется тем же
+//    маркером COMPACTION_CHECKPOINT_MARKER, что и ручной; withResumptionGuard не путает его
+//    с сообщением пользователя.
+{
+  const s = session("replay_unified_marker");
+  for (let i = 0; i < 6; i++)
+    s.messages.push({
+      role: i % 2 ? "assistant" : "user",
+      content: big(`U${String(i)}`),
+    });
+  summaries.push(() => Promise.resolve({ text: "BG-UNIFIED-SUMMARY" }));
+  replies.push({ text: "ok1", finishReason: "stop" });
+  await s.turn(big("UT1"));
+  for (let i = 0; i < 50 && (s.compaction.backgroundInFlight || !s.compaction.pendingSummary); i++) {
+    await tick();
+  }
+  replies.push({ text: "ok2", finishReason: "stop" });
+  await s.turn("UT2 short");
+  const headOk =
+    s.messages[0]?.role === "user" &&
+    s.messages[0]?.content === COMPACTION_CHECKPOINT_MARKER &&
+    s.messages[1]?.role === "assistant" &&
+    s.messages[1]?.content === "BG-UNIFIED-SUMMARY";
+  summaries.push(() => Promise.resolve({ text: "NEXT-SHORT-SUMMARY" }));
+  const guardRes = await compactMessages({
+    messages: [
+      ...s.messages.slice(0, headOk ? 2 : 1),
+      { role: "assistant", content: big("FOLLOWUP") },
+    ],
+    model: fake({}),
+    tailBudgetTokens: 100,
+    appendResumptionGuard: true,
+  });
+  const guardLast = guardRes.messages.at(-1);
+  const guardOk =
+    guardLast?.role === "user" &&
+    guardLast.content === COMPACTION_RESUMPTION_MESSAGE;
+  report(
+    headOk && guardOk,
+    "UnifiedCheckpointMarker",
+    `headOk=${String(headOk)}, guardOk=${String(guardOk)}, firstRole=${String(s.messages[0]?.role)}, firstHead=${JSON.stringify(textOf(s.messages[0] ?? { role: "user", content: "" }).slice(0, 42))}`,
   );
 }

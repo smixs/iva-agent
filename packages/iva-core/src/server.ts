@@ -47,6 +47,7 @@ import {
   COMPACTION_CHECKPOINT_MARKER,
   compactMessages,
   estimateTokens,
+  isLegacyBackgroundCheckpoint,
   measureContextTokensAfterCompaction,
   measureContextTokensBeforeCompaction,
 } from "./compaction.ts";
@@ -774,11 +775,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   };
 
   const isSingleCheckpointHistory = (messages: readonly ModelMessage[]): boolean =>
-    messages.length === 2 &&
-    messages[0]?.role === "user" &&
-    typeof messages[0].content === "string" &&
-    messages[0].content.trim() === COMPACTION_CHECKPOINT_MARKER &&
-    messages[1]?.role === "assistant";
+    (messages.length === 2 &&
+      messages[0]?.role === "user" &&
+      typeof messages[0].content === "string" &&
+      messages[0].content.trim() === COMPACTION_CHECKPOINT_MARKER &&
+      messages[1]?.role === "assistant") ||
+    (messages.length === 1 && isLegacyBackgroundCheckpoint(messages[0]));
 
   const compactSessionNow = (sessionId: string): Promise<CompactSessionResult> => {
     const existing = sessions.get(sessionId);
