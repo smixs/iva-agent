@@ -152,6 +152,7 @@ export interface ModelFailurePayload {
 interface ModelCallAttemptMeta {
   readonly attempts: number;
   readonly answerStarted: boolean;
+  readonly toolExecuted: boolean;
 }
 
 const modelCallAttemptMeta = new WeakMap<object, ModelCallAttemptMeta>();
@@ -312,6 +313,7 @@ export function buildModelFailurePayload(error: unknown): ModelFailurePayload {
   if (attemptMeta !== undefined) {
     details.attempts = attemptMeta.attempts;
     if (attemptMeta.answerStarted) details.answerStarted = true;
+    if (attemptMeta.toolExecuted) details.toolExecuted = true;
   }
 
   return {
@@ -560,6 +562,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     // Last allowed step: no tools, and a call-only note asks for the summary that names the ceiling.
     const lastStep = stepIndex + 1 >= maxSteps;
     const toolSpecs = lastStep ? [] : await broker.listTools({ compact: false });
+    let toolExecuted = false;
     const aiTools = buildAiSdkToolSet(broker, grant, toolSpecs);
     const callMessages: ModelMessage[] = lastStep
       ? [...messages, { role: "user", content: stepLimitNote(stepIndex + 1) }]
@@ -600,6 +603,9 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               messages: callMessages,
               tools: aiTools,
               abortSignal: grant.abortController.signal,
+              onToolExecutionStart: () => {
+                toolExecuted = true;
+              },
             });
             for await (const part of stream.fullStream) {
               if (grant.abortController.signal.aborted) break;
@@ -677,9 +683,10 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         modelCallAttemptMeta.set(normalized, {
           attempts: attempt + 1,
           answerStarted,
+          toolExecuted,
         });
         attemptError = normalized;
-        if (grant.abortController.signal.aborted || attempt === 2 || !isRetryableError(normalized)) {
+        if (grant.abortController.signal.aborted || attempt === 2 || toolExecuted || !isRetryableError(normalized)) {
           throw normalized;
         }
         // «Стоп» или steer в паузе между повторами завершают ход сразу, таймер снимается (I-76).
