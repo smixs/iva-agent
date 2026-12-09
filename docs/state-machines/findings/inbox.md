@@ -77,6 +77,8 @@ ledger и отвечает Bridge 204 «turn» (`agent/lib/telegram-acceptance.t
 `record.messages` (или в отдельный журнал ящика) до ответа `accepted`, а на холодной загрузке
 доигрывать сообщения без ответа; или не отвечать Bridge 204, пока ход с сообщением не начался.
 
+**Статус.** Починено в T2468 (оценка I-11 поднята с 5 до 6): `enqueueSessionTurn` сохраняет принятое за идущим ходом или `/compact` сообщение в `StoredSessionRecord.pendingTurns` до ответа `accepted`, `runSessionTurn` снимает его атомарно с записью в `record.messages`, а `startIvaServer` (`resumePendingTurns`) после холодной загрузки подаёт невыполненные в ход по FIFO; модель `specs/SessionInbox.tla` дополнена `DurableInbox` и конфигом `SessionInbox-durable-inbox.cfg` (`no error`), `SessionInbox-crash.cfg` остаётся контрпримером старого поведения (`NoLoss violated`), `node specs/repro/session-inbox-repro.ts F1` даёт `NOT REPRODUCED`, тест — `scripts/core-restart-inbox.test.ts`.
+
 ## F2. Склейки нет: два сообщения за ход — два хода — 3/10
 
 **Обещание.** После хода все накопленные доставки склеиваются в один следующий ход
