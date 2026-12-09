@@ -28,7 +28,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   `agent/lib/helper-snapshot.ts:44`, а `failureInfo.code` смотрят `agent/lib/helper-tick.ts:48-49`,
   `scripts/proactive/tick.ts:917-922`, `scripts/reminders/fire.ts:446`.
 - **Повтор.** `ONLY=SessionTurn-find-F1-step-failed sh specs/session-turn-check.sh`;
-  `node --test docs/state-machines/findings/session-turn.repro.test.mjs` (тест «F1 F3»).
+  `node --test docs/state-machines/findings/session-turn.repro.test.ts` (тест «F1 F3»).
 - **Источник.** session-turn F1; ENGINE вход 1 «`step.failed` и восстановимый провал» (вместе с D7); **подтверждено Neon** (SM-02).
 - **Закрыто в T2391** как мёртвая цепочка: отправителя `step.failed` в iva-core нет, поэтому
   `failureInfo`, `stepLimitNotice` и `isEmptyModelResponse` сняты; причина идёт из `turn.failed`.
@@ -196,7 +196,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   Bridge не перешлёт — `update_id` в ledger. eve: durable-ящик
   (`execution/durable-session-store.ts:1-17`, `session-command-inbox.ts:81-88`).
 - **Повтор.** `bash specs/session-inbox-check.sh` → `SessionInbox-crash: NoLoss violated`;
-  `node specs/repro/session-inbox-repro.mjs F1` → `REPRODUCED F1`.
+  `node specs/repro/session-inbox-repro.ts F1` → `REPRODUCED F1`.
 - **Источник.** inbox F1; ENGINE вход 5 «Durable-ящик и водитель сессии»; **подтверждено Neon** (NEW-01).
 
 ### I-12. Склейки нет: два сообщения за ход — два хода — 3
@@ -205,7 +205,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   получают каждое свой ход и ответ; лишний ответ, без потери.
 - **Код.** Каждое `send()` — отдельный ход в цепочке (`packages/iva-core/src/server.ts:704-717`);
   eve склеивал буфер (`execution/parked-delivery-wait.ts:163-171`, `:270-298`).
-- **Повтор.** `SessionInbox-coalesce: Coalesced violated`; `node specs/repro/session-inbox-repro.mjs F2`.
+- **Повтор.** `SessionInbox-coalesce: Coalesced violated`; `node specs/repro/session-inbox-repro.ts F2`.
 - **Источник.** inbox F2; ENGINE вход 5 «Склейка сообщений во время хода»; **подтверждено Neon** (SM-05).
 
 ### I-13. `steer` не перебивает ход, ждущий в цепочке — 3
@@ -216,7 +216,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `sessions.ts:222-233`); пока отменённый ход не дошёл до `endTurn` (`sessions.ts:210-214`),
   abort уходит ему же. eve — `turn-control-receiver.ts:140-148`. Заодно `cancel` и `steer`
   неразличимы (ENGINE вход 5 «`steer`»).
-- **Повтор.** `SessionInbox-steer: SteerPreempts violated`; `node specs/repro/session-inbox-repro.mjs F3`.
+- **Повтор.** `SessionInbox-steer: SteerPreempts violated`; `node specs/repro/session-inbox-repro.ts F3`.
 - **Источник.** inbox F3; ENGINE вход 5 «`steer`»; **подтверждено Neon** (SM-05).
 
 ### I-14. Без `turnPolicy` ход не перебивается — 2
@@ -226,7 +226,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Код.** Без политики — очередь (`server.ts:709`); eve по умолчанию `steer`
   (`channel/types.ts:197-200`). Без политики шлют прямой webhook
   (`packages/iva-core/src/telegram.ts:975-981`) и `POST /eve/v1/session/:id` (`server.ts:1051-1052`).
-- **Повтор.** `SessionInbox-nopolicy: SteerCancelsActive violated`; `node specs/repro/session-inbox-repro.mjs F4`.
+- **Повтор.** `SessionInbox-nopolicy: SteerCancelsActive violated`; `node specs/repro/session-inbox-repro.ts F4`.
 - **Источник.** inbox F4; ENGINE вход 5 «Политика по умолчанию»; **подтверждено Neon** (SM-05).
 
 ## Вопрос владельцу (HITL)
@@ -246,7 +246,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `:526`); `input.requested`/`input.resolved` есть только в типах (`types.ts:434-445`). eve —
   `harness/tools.ts:61-70`, `harness/tool-loop.ts:2840-2892`.
 - **Повтор.** `sh specs/input-question-check.sh` → `FINDING F1 InputQuestion: NoGuessWhenAsking violated`;
-  `node specs/input-question-replay.mjs` → `REPRODUCED F1`.
+  `node specs/input-question-replay.ts` → `REPRODUCED F1`.
 - **Источник.** input-question F1; ENGINE вход 3 «`ask_question`», вход 8
   «`input.requested`/`input.resolved`», класс T2334 «`input.requested` / `input.resolved`»; **подтверждено Neon** (SM-01).
 
@@ -279,7 +279,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   следующее сообщение идёт в неё. Вреда данным нет.
 - **Код.** `respond()` для токена без сессии создаёт новую (`packages/iva-core/src/server.ts:924-932`);
   eve бросал «target session was not found» (`channel/channel-address.ts:124-127`).
-- **Повтор.** `node specs/input-question-replay.mjs` → `REPRODUCED F4`.
+- **Повтор.** `node specs/input-question-replay.ts` → `REPRODUCED F4`.
 - **Источник.** input-question F4 (вне описи T2336); **подтверждено Neon** (SM-01, внесено T2377 в ENGINE вход 5 «`respond()`»).
 
 ## Предел, свёртка, модель
@@ -679,7 +679,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `after-failure` пишет успех (`agent/lib/job-facts.ts:258-262`). Nitro сливал срабатывание в
   живую задачу (`node_modules/nitro/dist/runtime/internal/task.mjs:16-18`, вне git).
 - **Повтор.** `specs/schedule-host-check.sh` → `FINDING ScheduleHost-core-falseclose`;
-  `node docs/state-machines/findings/schedules/repro-falseclose.mjs` → «РЕЗУЛЬТАТ: провал A
+  `node docs/state-machines/findings/schedules/repro-falseclose.ts` → «РЕЗУЛЬТАТ: провал A
   закрыт «успехом» B…».
 - **Источник.** schedules S2; ENGINE вход 16 (вердикт входа); **подтверждено Neon** (SM-29, NEW-10 — в т.ч. `close()` не ждёт запущенные `waitUntil`-задачи, `server.ts:1258-1275`).
 
@@ -693,7 +693,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `agent/schedules/reminders.ts:25` — обслуживание раз в минуту, у тика доставки (`:22`)
   сериализации нет.
 - **Повтор.** `specs/schedule-host-check.sh` → `FINDING ScheduleHost-core-twotexts`;
-  `node docs/state-machines/findings/schedules/repro-closelive.mjs`.
+  `node docs/state-machines/findings/schedules/repro-closelive.ts`.
 - **Источник.** schedules S1; ENGINE вход 16 (вердикт входа); **подтверждено Neon** (SM-29, NEW-10).
 
 ### I-66. Повтор шага после сбоя потока повторяет вызов инструмента и текст — 3

@@ -15,7 +15,7 @@
 \*            только на session.* (packages/iva-core/src/server.ts:1091-1092, 1113-1114).
 \* Находки R280-B в дорожке ivaFixed (модель, конфиг и повтор на коде - там):
 \*   LimitTurnEndsWithText  limit-compaction 4 и session-turn F4: specs/AcpCompactionRotation-limit-tools-last-step.cfg,
-\*            specs/SessionTurn-mut-no-limit-summary.cfg (вернули в T2385); node specs/limit-compaction-replay.mjs.
+\*            specs/SessionTurn-mut-no-limit-summary.cfg (вернули в T2385); node specs/limit-compaction-replay.ts.
 \*            Цикл кончается на maxSteps (packages/iva-core/src/tool-loop.ts:230) без итога;
 \*            step.failed нет (session-turn F1), stepLimitNotice молчит
 \*            (agent/lib/model-response.ts:10-21), пустой ответ - failedText (fire.ts:351-358).

@@ -6,10 +6,13 @@ import { sweepFired as realSweepFired } from "../../../../agent/lib/reminder-sto
 
 export * from "../../../../agent/lib/reminder-store.ts";
 
-export async function sweepFired(...args) {
-  const gate = globalThis.__ivaPauseAfterClaim;
+export async function sweepFired(
+  ...args: Parameters<typeof realSweepFired>
+): ReturnType<typeof realSweepFired> {
+  const g = globalThis as { __ivaPauseAfterClaim?: Promise<void> | null };
+  const gate = g.__ivaPauseAfterClaim;
   if (gate) {
-    globalThis.__ivaPauseAfterClaim = null;
+    g.__ivaPauseAfterClaim = null;
     await gate;
   }
   return realSweepFired(...args);

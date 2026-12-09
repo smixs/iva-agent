@@ -10,7 +10,7 @@
 \*     (scripts/poller/control.ts:966-1008). Модель - specs/ButtonTap.tla, её правила
 \*     NoSwallow и OnePerProcess держатся; этот путь от ядра не зависит.
 \* Находки R280-B в дорожке iva-core (модель, конфиг и повтор на коде - там):
-\*   NoGuessWhenAsking  input-question F1 (5/10): specs/InputQuestion.cfg; node specs/input-question-replay.mjs F1.
+\*   NoGuessWhenAsking  input-question F1 (5/10): specs/InputQuestion.cfg; node specs/input-question-replay.ts F1.
 \*                      ask_question нет в списке инструментов хода
 \*                      (packages/iva-core/src/tool-broker.ts:301-338), грант без onAskQuestion
 \*                      (packages/iva-core/src/server.ts:564-572): ход не может ждать ответа.

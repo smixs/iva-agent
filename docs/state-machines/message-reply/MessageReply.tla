@@ -7,7 +7,7 @@
 \* Каждая развилка, где iva-core расходится с eve, - находка R280-B; модель, конфиг и повтор
 \* на коде - там, здесь не повторяются:
 \*   NoLoss                 inbox F1 (5/10): specs/SessionInbox.tla, SessionInbox-crash.cfg;
-\*                          node specs/repro/session-inbox-repro.mjs F1. Ждущее за ходом
+\*                          node specs/repro/session-inbox-repro.ts F1. Ждущее за ходом
 \*                          сообщение живёт в цепочке sessionQueues в памяти
 \*                          (packages/iva-core/src/server.ts:687-716), а Bridge уже снял его
 \*                          со своего хранения (agent/lib/telegram-acceptance.ts:792-828).
@@ -18,7 +18,7 @@
 \*                          ставит чату idle поверх заявки нового (agent/lib/telegram-draft.ts:820-831).
 \*   LimitTurnEndsWithText  limit-compaction 4 (6/10) и session-turn F4 (7/10):
 \*                          specs/AcpCompactionRotation-limit-tools-last-step.cfg,
-\*                          specs/SessionTurn-mut-no-limit-summary.cfg (вернули в T2385); node specs/limit-compaction-replay.mjs.
+\*                          specs/SessionTurn-mut-no-limit-summary.cfg (вернули в T2385); node specs/limit-compaction-replay.ts.
 \*                          Цикл кончается на maxSteps (packages/iva-core/src/tool-loop.ts:230),
 \*                          последний шаг с инструментами, итога нет (server.ts:575-579 - 60 шагов).
 \*   ReplyBeforeIdle        delivery F4 (4/10): ChannelDelivery-reply-before-idle.cfg;

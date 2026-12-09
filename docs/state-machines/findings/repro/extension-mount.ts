@@ -7,26 +7,24 @@
 // loadAgentApp (packages/iva-core/src/server.ts:189-305) — тот, что грузит версию на бою —
 // и печатает, какие инструменты он нашёл. Код iva-core не меняется.
 //
-// Запуск: node docs/state-machines/findings/repro/extension-mount.mjs  (Node 23.6+)
+// Запуск: node docs/state-machines/findings/repro/extension-mount.ts  (Node 23.6+)
 // Выход 1 — находка есть (инструмента extension нет), 0 — нет.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { loadAgentApp } from "../../../../packages/iva-core/src/server.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
 const core = path.join(repo, "packages/iva-core/src");
-const { loadAgentApp } = await import(
-  pathToFileURL(path.join(core, "server.ts")).href
-);
 
 const scratch = mkdtempSync(path.join(tmpdir(), "iva-extension-mount-"));
 try {
   const agent = path.join(scratch, "agent");
   mkdirSync(path.join(agent, "tools"), { recursive: true });
   mkdirSync(path.join(agent, "extensions"), { recursive: true });
-  const imp = (file) => JSON.stringify(path.join(core, file));
+  const imp = (file: string) => JSON.stringify(path.join(core, file));
   writeFileSync(
     path.join(agent, "agent.ts"),
     `import { defineAgent } from ${imp("index.ts")};\nexport default defineAgent({ model: {} as never });\n`,
