@@ -74,12 +74,11 @@ export interface TurnBrokerGrant {
 const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   memory_search:
     "Search Iva Vault cards and summaries (put spelling variants in one query; history=true for past facts).",
-  write_card:
-    "Write or update a Vault Card: fact (add fact), truth (replace Compiled Truth with reason), merge (confirmed_by_owner=true).",
+  write_card: "Update Vault Card (fact, truth, merge).",
   remind:
     "Manage reminders: add (content text|task, text, at or cron), list, remove (id).",
   schedule:
-    "Manage scheduled jobs: add, move, remove, list, run_now (content text|task or command, at or cron).",
+    "Manage scheduled jobs: add, move, remove, list, run_now (text|task or command, at or cron).",
   send_file:
     "Send a file or image from Vault or tmp to the current Telegram chat (optional caption, as='document').",
   web_search: "Search the web (query, optional count 1..10).",
@@ -88,9 +87,9 @@ const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Hand long work (>3 steps or >60s) to a background helper: start (task, may), list, close (id), outcome (id).",
   load_skill:
     "Load the full instructions of an available skill by exact name before executing a matching task.",
-  tasks: "List, create, update, or complete user tasks in Vault.",
-  goal: "Manage long-running autonomous goals (add, list, pause, resume, remove, check_now).",
-  colleague: "Manage or message configured Telegram colleague bots.",
+  tasks: "Manage user tasks in Vault.",
+  goal: "Manage autonomous goals (start, list, update, resume, close, verdict).",
+  colleague: "Manage or delegate to Telegram colleague bots.",
   todo: "Maintain a session checklist surviving compaction (list, set, add, done).",
   connection_search:
     "Search connected MCP integrations (like telegram-userbot or plugins) by query to discover available tools.",
@@ -103,6 +102,20 @@ const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   grep: "Search text across files with regex.",
 };
 
+const COMPACT_STRIP_SCHEMA_KEYS = new Set([
+  "$schema",
+  "description",
+  "pattern",
+  "format",
+  "minLength",
+  "maxLength",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "additionalProperties",
+]);
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -110,9 +123,22 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 function compactSchemaNode(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(compactSchemaNode);
   if (!isRecord(node)) return node;
+  // Collapse Zod nullable unions (`anyOf: [{ type: "string", ... }, { type: "null" }]`)
+  // into compact JSON Schema `type: ["string", "null"]`; full Zod validation still runs
+  // in `executeTool` (`validateToolInput`).
+  if (Array.isArray(node.anyOf) && node.anyOf.length === 2) {
+    const a = compactSchemaNode(node.anyOf[0]);
+    const b = compactSchemaNode(node.anyOf[1]);
+    const isPureNull = (v: unknown): boolean =>
+      isRecord(v) && v.type === "null" && Object.keys(v).length === 1;
+    const nonNull = isPureNull(a) ? b : isPureNull(b) ? a : null;
+    if (isRecord(nonNull) && typeof nonNull.type === "string") {
+      return { ...nonNull, type: [nonNull.type, "null"] };
+    }
+  }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(node)) {
-    if (k === "$schema" || k === "description") continue;
+    if (COMPACT_STRIP_SCHEMA_KEYS.has(k)) continue;
     out[k] = compactSchemaNode(v);
   }
   return out;
@@ -322,15 +348,33 @@ export class ToolBroker {
     return null;
   }
 
-  async listTools(options: { readonly compact?: boolean; readonly excludeNativeHostTools?: boolean } = {}): Promise<CompactToolSpec[]> {
+  async listTools(
+    options: {
+      readonly compact?: boolean;
+      readonly excludeNativeHostTools?: boolean;
+      readonly excludeConnections?: readonly string[];
+      readonly maxToolNameLength?: number;
+    } = {},
+  ): Promise<CompactToolSpec[]> {
     const compact = options.compact === true;
     const nativeSkip = options.excludeNativeHostTools
       ? new Set(["bash", "read_file", "write_file", "glob", "grep"])
       : new Set<string>();
+    const excludedConnections = new Set(
+      (options.excludeConnections ?? []).map((name) => name.trim()).filter(Boolean),
+    );
+    const maxNameLen =
+      typeof options.maxToolNameLength === "number" &&
+      Number.isFinite(options.maxToolNameLength) &&
+      options.maxToolNameLength > 0
+        ? Math.floor(options.maxToolNameLength)
+        : undefined;
+    const fitsNameLimit = (name: string): boolean =>
+      maxNameLen === undefined || name.length <= maxNameLen;
     const specs: CompactToolSpec[] = [];
 
     for (const [name, tool] of this.tools.entries()) {
-      if (nativeSkip.has(name)) continue;
+      if (nativeSkip.has(name) || !fitsNameLimit(name)) continue;
       specs.push({
         name,
         description: compact
@@ -341,7 +385,7 @@ export class ToolBroker {
     }
 
     // Built-in universal Iva tools always available on ALL providers (including agy!)
-    specs.push(
+    const builtIns: CompactToolSpec[] = [
       {
         name: "load_skill",
         description: COMPACT_DESCRIPTIONS.load_skill,
@@ -377,12 +421,19 @@ export class ToolBroker {
           required: ["query"],
         },
       },
-    );
+    ];
+    for (const spec of builtIns) {
+      if (fitsNameLimit(spec.name)) specs.push(spec);
+    }
 
-    // Connected MCP tools (telegram-userbot, remote HTTP plugins, etc.)
+    // Connected MCP tools (telegram-userbot, remote HTTP plugins, etc.).
+    // Connections already declared directly to ACP (`excludeConnections`) are omitted
+    // to prevent duplicate tool catalogs and eviction of core Iva tools.
     for (const server of this.mcpServers.values()) {
+      if (excludedConnections.has(server.name)) continue;
       const mcpTools = await server.listTools();
       for (const mt of mcpTools) {
+        if (!fitsNameLimit(mt.qualifiedName)) continue;
         specs.push({
           name: mt.qualifiedName,
           description: compact ? mt.description.slice(0, 180) : mt.description,

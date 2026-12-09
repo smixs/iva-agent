@@ -27,7 +27,7 @@ import {
   type AcpPermissionProfile,
   type AcpThinkingEffort,
 } from "./lib/antigravity-acp.ts";
-import { dataDir } from "./lib/data-dir.ts";
+import { dataDir, resolveDataDir } from "./lib/data-dir.ts";
 import { readPluginEnv } from "./lib/plugin-config.ts";
 import { expandPluginPlaceholders, readPlugin } from "./lib/plugin-reader.ts";
 import {
@@ -976,40 +976,24 @@ function antigravityPermissions(env: NodeJS.ProcessEnv): AcpPermissionProfile {
   return "autonomous";
 }
 
-async function resolveAntigravityMcpServers(
+function foldConnectionPart(part: string): string {
+  return part
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+}
+
+export async function resolveAntigravityMcpServers(
   env: NodeJS.ProcessEnv,
 ): Promise<AcpMcpServer[]> {
   const specs: AcpMcpServer[] = [];
+  const pluginSpecs: AcpMcpServer[] = [];
+  const excludedBrokerConnections: string[] = [];
   const root = process.cwd();
-  const data = resolve(root, dataDir());
+  const data = resolve(root, resolveDataDir(root, env.ASSISTANT_DATA_DIR));
   const rawVault = (env.ASSISTANT_VAULT_DIR ?? "").trim();
   const vault = resolve(root, rawVault || "vault");
-  const bridgeScript = join(
-    root,
-    "scripts",
-    ["iva-acp-tools-mcp", "ts"].join("."),
-  );
-  if (existsSync(bridgeScript)) {
-    const activeBroker = getActiveBrokerEnv();
-    const bridgeEnv: Array<{ name: string; value: string }> = [
-      { name: "IVA_ROOT", value: root },
-      { name: "ASSISTANT_DATA_DIR", value: data },
-      { name: "ASSISTANT_VAULT_DIR", value: vault },
-    ];
-    if (activeBroker !== undefined) {
-      // Server-owned Tool Broker: short-lived per-turn capability token, zero auth secrets in agy env.
-      bridgeEnv.push(
-        { name: "IVA_BROKER_URL", value: activeBroker.brokerUrl },
-        { name: "IVA_BROKER_TOKEN", value: activeBroker.brokerToken },
-      );
-    }
-    specs.push({
-      name: "iva-tools",
-      command: process.execPath,
-      args: [bridgeScript],
-      env: bridgeEnv,
-    });
-  }
+
   try {
     const state = await readPluginsState(data);
     for (const entry of state.plugins) {
@@ -1039,7 +1023,7 @@ async function resolveAntigravityMcpServers(
             data: pData,
           });
         }
-        specs.push({
+        pluginSpecs.push({
           name: `plugin-${entry.name}-${serverName}`,
           command,
           args,
@@ -1048,11 +1032,53 @@ async function resolveAntigravityMcpServers(
             value,
           })),
         });
+        // This stdio MCP plugin is already exposed directly to ACP; tell the broker
+        // bridge to omit its generated HTTP-proxy twin (`mcp-<plugin>--<server>`).
+        const pluginPart = foldConnectionPart(entry.name);
+        const serverPart = foldConnectionPart(serverName);
+        if (pluginPart && serverPart) {
+          excludedBrokerConnections.push(`mcp-${pluginPart}--${serverPart}`);
+        }
       }
     }
   } catch {
     // Ошибка чтения стороннего плагина не мешает основному ходу ACP.
   }
+
+  const bridgeScript = join(
+    root,
+    "scripts",
+    ["iva-acp-tools-mcp", "ts"].join("."),
+  );
+  if (existsSync(bridgeScript)) {
+    const activeBroker = getActiveBrokerEnv();
+    const bridgeEnv: Array<{ name: string; value: string }> = [
+      { name: "IVA_ROOT", value: root },
+      { name: "ASSISTANT_DATA_DIR", value: data },
+      { name: "ASSISTANT_VAULT_DIR", value: vault },
+    ];
+    if (activeBroker !== undefined) {
+      // Server-owned Tool Broker: short-lived per-turn capability token, zero auth secrets in agy env.
+      bridgeEnv.push(
+        { name: "IVA_BROKER_URL", value: activeBroker.brokerUrl },
+        { name: "IVA_BROKER_TOKEN", value: activeBroker.brokerToken },
+      );
+      if (excludedBrokerConnections.length > 0) {
+        bridgeEnv.push({
+          name: "IVA_BROKER_EXCLUDE_CONNECTIONS",
+          value: [...new Set(excludedBrokerConnections)].join(","),
+        });
+      }
+    }
+    specs.push({
+      name: "iva-tools",
+      command: process.execPath,
+      args: [bridgeScript],
+      env: bridgeEnv,
+    });
+  }
+
+  specs.push(...pluginSpecs);
   return specs;
 }
 
