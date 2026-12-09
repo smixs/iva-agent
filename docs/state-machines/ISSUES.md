@@ -372,6 +372,18 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 - **Повтор.** `sed -n 365,371p packages/iva-core/src/tool-broker.ts` (`stepIndex: 0`).
 - **Источник.** delivery F8; ENGINE вход 3 «`stepIndex` и `sequence` действий».
 
+### I-68. Сообщение о ходе не правится по ходу работы — 4
+
+- **Для Сергея.** Пока Ива работает над ответом (медиана хода в Telegram — 87 с), сообщение о
+  ходе не обновляется: не видно, что она делает.
+- **Код.** Причина не разобрана. Живой след: правок `status edit` в Trace у eve — 26, у iva-core —
+  0 на 22 хода Telegram (c1, 07–09.12); сообщение-статус правит `agent/lib/telegram-draft.ts:393`
+  («post once, edit in place»). Соседи — I-29, I-34.
+- **Повтор.** `ssh c1 python3 - < docs/state-machines/reconcile/live-c1.py` → раздел `[T1]`,
+  строка `status edit: eve=26 core=0`.
+- **Источник.** Сверка T2381 (`RECONCILE.md`), только живая Ива; то же, что L2 в замере живой Ивы
+  T2389 — при переносе L2 не дублировать.
+
 ## web_fetch
 
 ### I-40. Страница за редиректом не открывается — 4
@@ -556,6 +568,7 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 | I-60 | ничего: `setup()` Ивы ловит ошибки сам                               | ошибка `setup()` пишется в журнал, сервер стартует (`server.ts:365-369`)                                                                                                                                                                 | `sed -n 365,369p packages/iva-core/src/server.ts`                                                                     | вход 13                                        |
 | I-61 | ничего сейчас; OTel к ходам модели подключить нечем                  | `experimental_telemetry` нет (`tool-loop.ts:355-361`)                                                                                                                                                                                    | `git grep -n experimental_telemetry 1769793c -- packages/iva-core/src` — пусто                                        | вход 13                                        |
 | I-65 | ничего: все четыре расписания Ивы — `run({ waitUntil })`             | тип знает только `cron` и `run` (`types.ts:604-608`); eve — `channel/schedule.ts:42-48`, `:82-90`                                                                                                                                        | `sed -n 604,608p packages/iva-core/src/types.ts`                                                                      | вход 16                                        |
+| I-67 | ничего: `reasoning.completed` читает только Trace                    | iva-core шлёт только дельты `reasoning.appended` (`packages/iva-core/src/tool-loop.ts:392`), журнал сессии их не хранит (`sessions.ts:166`), итогового `reasoning.completed` нет; на c1 у eve 142 события, у iva-core 0                  | `ssh c1 python3 - < docs/state-machines/reconcile/live-c1.py` → `[T1]` `reasoning.completed: eve=142 core=0`          | сверка T2381, живая Ива                        |
 
 Номера I-01…I-66 сквозные с `FINDINGS.md`, I-67 добавлен в T2388; пропусков нет: I-09 и I-10 — в таблице оценки 1,
-остальные — блоками выше.
+остальные — блоками выше. I-67 и I-68 добавила сверка T2381 (`RECONCILE.md`) по живой Иве.
