@@ -6,8 +6,8 @@ stateDiagram-v2
     lg0: eve #8212; работало
     lg1: iva-core до T2334 #8212; сломано, починено
     lg2: iva-core сейчас, после T2334
-    lg3: Breaks AnswerReachesChat or LimitTurnEndsWithText or OneTextPerFiring or StreamWaitsForBoundary
-    lg4: Path to the AnswerReachesChat or LimitTurnEndsWithText or OneTextPerFiring or StreamWaitsForBoundary bug
+    lg3: Breaks AnswerReachesChat or OneTextPerFiring or StreamWaitsForBoundary
+    lg4: Path to the AnswerReachesChat or OneTextPerFiring or StreamWaitsForBoundary bug
   }
   class lg0 teal
   class lg1 orange
@@ -33,34 +33,29 @@ stateDiagram-v2
     s14: Срабатывание взяли два тика
     s15: Ход идёт, модель думает и зовёт инструменты
     s16: Модель ответила, сервер пишет #171;ход закончен#187;
-    s17: Ход кончился на пределе шагов без итога
-    s18: Граница хода #171;жду следующего#187; дошла до читателя
-    s19: В чат уходит ответ Ивы
-    s20: В чат уходит #171;Не выполнено#187; #8212; ход не дал ответа
-    s21: В чат ушли два текста на одно напоминание
+    s17: Граница хода #171;жду следующего#187; дошла до читателя
+    s18: В чат уходит ответ Ивы
+    s19: В чат ушли два текста на одно напоминание
   }
   [*] --> s1
   [*] --> s7
   [*] --> s13
   s1 --> s2: Ива создаёт ход
   s7 --> s8: Ива создаёт ход
-  s13 --> s14: процесс стоял дольше 30 минут, следующий тик взял то же срабатывание (schedules S1)
+  s13 --> s14: процесс стоял дольше 30 минут, следующий тик взял то же срабатывание (schedules S1, I-64)
   s13 --> s15: Ива создаёт ход
   s14 --> s15: Ива создаёт ход
   s2 --> s3: модель ответила or упёрлась в предел шагов, последний шаг пишет итог
   s8 --> s9: модель ответила, сервер сразу закрыл поток
-  s15 --> s15: модель зовёт инструмент
-  s15 --> s16: модель ответила
-  s15 --> s17: упёрлась в предел шагов (limit 4)
+  s15 --> s16: модель ответила or упёрлась в предел шагов, последний шаг пишет итог
   s9 --> s10: сервер пишет #171;жду следующего#187;
   s9 --> s11: поток кончился без границы хода
   s3 --> s4: сервер пишет #171;жду следующего#187;
-  s16 --> s18: сервер пишет #171;жду следующего#187;
+  s16 --> s17: сервер пишет #171;жду следующего#187;
   s10 --> s11: поток кончился без границы хода
   s4 --> s5: читатель дождался границы хода
-  s18 --> s19: читатель дождался границы хода
-  s17 --> s20: граница дошла, а итога нет
-  s19 --> s21: ход повтора шлёт второй текст
+  s17 --> s18: читатель дождался границы хода
+  s18 --> s19: ход повтора шлёт второй текст
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
   class s1 teal
   class s2 teal
@@ -88,14 +83,9 @@ stateDiagram-v2
   class s16 blue
   class s16 bugPath
   class s17 blue
-  class s17 breaks
   class s17 bugPath
   class s18 blue
   class s18 bugPath
   class s19 blue
+  class s19 breaks
   class s19 bugPath
-  class s20 blue
-  class s20 breaks
-  class s21 blue
-  class s21 breaks
-  class s21 bugPath

@@ -57,18 +57,12 @@ export const step = (action: string, _from: Vars, to: Vars): string | null => {
       return "Сергей пишет, свёртка перед шагом ждёт фоновую";
     case "CompactNow":
       return to.two
-        ? "ядро сворачивает сразу, фоновую не видит (limit-compaction 5)"
+        ? "ядро сворачивает сразу, фоновую не видит (limit-compaction 5, I-20)"
         : "ядро сворачивает сразу";
     case "BothFinish":
       return "обе пишут пересказ, поздний побеждает";
     case "Summarize":
-      if (to.engine === "eve")
-        return "стенограмма ужата со старых, прошлый пересказ целым блоком";
-      if (to.summary === "noTail")
-        return "история длиннее 180 000 знаков (limit-compaction 1)";
-      if (to.summary === "noPrior")
-        return "прошлый пересказ длиннее 4 000 знаков (limit-compaction 3)";
-      return "история и прошлый пересказ короткие";
+      return "стенограмма ужата со старых, прошлый пересказ целым блоком";
     default:
       return null;
   }

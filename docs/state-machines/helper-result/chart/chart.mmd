@@ -5,8 +5,8 @@ stateDiagram-v2
   state "Legend" as legend {
     lg0: eve #8212; работало
     lg1: iva-core сейчас
-    lg2: Breaks BoundaryEndsEveryTurn or HelperMarkedAfterReply or LimitTurnEndsWithText
-    lg3: Path to the BoundaryEndsEveryTurn or HelperMarkedAfterReply or LimitTurnEndsWithText bug
+    lg2: Breaks BoundaryEndsEveryTurn
+    lg3: Path to the BoundaryEndsEveryTurn bug
   }
   class lg0 teal
   class lg1 blue
@@ -22,31 +22,25 @@ stateDiagram-v2
   state "iva-core сейчас" as s6 {
     s7: Ива поручила работу помощнику
     s8: Помощник работает в своей сессии
-    s9: Помощник закончил, итог пустой
-    s10: Ход помощника завис без конца
-    s11: Итог помощника записан
-    s12: Помощник закрыт по сроку, итога нет
-    s13: Bridge будит Иву #171;помощник закончил#187;
-    s14: Итог рассказан, но не отмечен
-    s15: Сергей пишет о другом, Ива снова пересказывает тот же итог
+    s9: Ход помощника завис без конца
+    s10: Итог помощника записан
+    s11: Помощник закрыт по сроку, итога нет
+    s12: Bridge будит Иву #171;помощник закончил#187;
+    s13: Итог рассказан Сергею и отмечен
   }
   [*] --> s1
   [*] --> s7
   s1 --> s2: тик помощника берёт строку
   s7 --> s8: тик помощника берёт строку
   s2 --> s3: упёрся в предел шагов, последний шаг пишет итог or помощник пишет итог
-  s8 --> s9: упёрся в предел шагов (limit 4)
-  s8 --> s10: бросок до начала хода (session-turn F11)
-  s8 --> s11: помощник пишет итог
-  s9 --> s13: Bridge видит конец помощника
-  s10 --> s12: истёк срок помощника
+  s8 --> s9: бросок до начала хода (session-turn F11, I-05)
+  s8 --> s10: упёрся в предел шагов, последний шаг пишет итог or помощник пишет итог
+  s9 --> s11: истёк срок помощника
   s3 --> s4: Bridge видит конец помощника
-  s11 --> s13: Bridge видит конец помощника
-  s12 --> s13: Bridge видит конец помощника
-  s13 --> s14: Ива рассказала, конец хода снял чтение раньше ответа (delivery F1)
+  s10 --> s12: Bridge видит конец помощника
+  s11 --> s12: Bridge видит конец помощника
   s4 --> s5: Ива рассказала, ответ ушёл, итог отмечен
-  s14 --> s15: следующий ход, инструкция снова просит рассказать
-  s15 --> s14: ход кончился, отметки опять нет
+  s12 --> s13: Ива рассказала, ответ ушёл, итог отмечен
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
   class s1 teal
   class s2 teal
@@ -61,15 +55,6 @@ stateDiagram-v2
   class s9 breaks
   class s9 bugPath
   class s10 blue
-  class s10 breaks
-  class s10 bugPath
   class s11 blue
-  class s11 bugPath
   class s12 blue
   class s13 blue
-  class s13 bugPath
-  class s14 blue
-  class s14 breaks
-  class s14 bugPath
-  class s15 blue
-  class s15 breaks

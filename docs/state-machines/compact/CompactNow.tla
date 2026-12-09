@@ -2,27 +2,29 @@
 \* Сценарий 4: Сергей шлёт /compact -> разговор свёрнут. Путь словами владельца:
 \* Bridge отдаёт /compact (scripts/poller/control.ts:1388-1420) роуту Ивы
 \* (agent/lib/telegram-compact-route.ts), тот - ядру.
-\* engine "eve" - eve на 951deb0c; "iva" - iva-core на 1769793c (база T2343).
+\* engine "eve" - eve на 951deb0c; "iva" - iva-core на origin/beta (0a433f65, после R286 и R290).
 \*   eve: /compact ставит пометку (sessions.requestCompaction), Ива отвечает «Сожму разговор
 \*     перед следующим ответом» (telegram-compact-route.ts, статус accepted); свёртка идёт
 \*     перед первым шагом следующего хода и ждёт фоновую, если та ещё идёт
-\*     (packages/iva-core/src/tool-loop.ts:255-267 - этот код из eve остался, но пометку
+\*     (packages/iva-core/src/tool-loop.ts:480-489 - этот код из eve остался, но пометку
 \*     никто не ставит). Стенограмма ужимается с самых старых сообщений
 \*     (eve/packages/eve/src/harness/compaction-prompt.ts:85-126), прошлый пересказ идёт
 \*     целым блоком <previous-checkpoint> (eve harness/compaction.ts:370-388).
 \*   iva-core: compactSessionNow сворачивает сразу в очереди сессии
-\*     (packages/iva-core/src/server.ts:726-883), ответ - «Сжала разговор: было -> стало».
-\* Находки R280-B (docs/state-machines/findings/limit-compaction.md, T2340; модель
-\* specs/AcpCompactionRotation.tla, повтор node specs/limit-compaction-replay.ts):
-\*   EveryOlderMessageSummarized  находка 1 (8/10), повтор на коде: стенограмма обрывается на
-\*       180 000 знаках (packages/iva-core/src/compaction.ts:18, :247-263); выпадают поздние
-\*       сообщения старой части - их нет ни в пересказе, ни в хвосте.
-\*   PriorCheckpointWhole  находка 3 (7/10), повтор на коде: <previous-checkpoint> всегда
-\*       (none) (compaction.ts:436-438), прошлый пересказ - обычное сообщение, длиннее 4 000
-\*       знаков режется до 3 200 + 600 (compaction.ts:253).
-\*   SingleCompactionPerSession  находка 5 (3/10): specs/AcpCompactionRotation-finding-compact-overlap.cfg.
-\*       compactSessionNow не видит фоновую свёртку (tool-loop.ts:23); у Antigravity ACP обе
-\*       пишут pendingCheckpointSummary, побеждает поздняя (agent/lib/antigravity-acp.ts:2480-2508).
+\*     (packages/iva-core/src/server.ts:875-1027), ответ - «Сжала разговор: было -> стало».
+\* Сверка находок (docs/state-machines/findings/limit-compaction.md, T2340;
+\* specs/AcpCompactionRotation.tla, specs/CompactionTranscript.tla):
+\*   EveryOlderMessageSummarized  limit-compaction 1 / D2 (8/10): починено в T2383 (745f6770).
+\*       formatTranscriptForSummary (packages/iva-core/src/compaction.ts:259-274) ужимает
+\*       старейшие сообщения сверх 180 000 знаков, ни одно не выпадает.
+\*   PriorCheckpointWhole  limit-compaction 3 / D4 (7/10; единый маркер - T2434, I-72):
+\*       починено в T2383 (745f6770). splitPreviousCheckpoint (compaction.ts:292-305) вынимает
+\*       прошлый пересказ и отдаёт его целиком в блок <previous-checkpoint> (compaction.ts:467-492).
+\*   SingleCompactionPerSession  limit-compaction 5 / I-20 (3/10, открыто в ISSUES.md):
+\*       specs/AcpCompactionRotation-finding-compact-overlap.cfg. compactSessionNow
+\*       (packages/iva-core/src/server.ts:875-964) не видит activeBackgroundCompactions
+\*       (packages/iva-core/src/tool-loop.ts:28) и не ждёт фоновую свёртку; у Antigravity ACP
+\*       обе пишут pendingCheckpointSummary (agent/lib/antigravity-acp.ts:2364-2399, :2535).
 \* Вне модели: /compact во время хода (обе стороны ставят его после хода), «сжимать нечего»,
 \* сбой пересказчика, сброс сессии посреди свёртки, фоновый пересказ поверх новой свёртки
 \* (находка 2, путь без /compact).
@@ -66,11 +68,11 @@ BothFinish == /\ phase = "overlap"
               /\ phase' = "done" /\ bg' = FALSE /\ summary' = "whole"
               /\ UNCHANGED <<engine, two>>
 
-\* Пересказ готов. eve: всё старое доходит до пересказчика. iva-core: длинная история или
-\* длинный прошлый пересказ теряют часть (находки 1 и 3).
+\* Пересказ готов. У eve и у iva-core после T2383 (D2, D4): всё старое доходит до
+\* пересказчика (старейшие ужимаются), прошлый пересказ идёт целым блоком <previous-checkpoint>.
 Summarize == /\ phase = "summarizing"
              /\ phase' = "done"
-             /\ summary' \in IF engine = "eve" THEN {"whole"} ELSE {"whole", "noTail", "noPrior"}
+             /\ summary' = "whole"
              /\ UNCHANGED <<engine, bg, two>>
 
 Done == phase = "done" /\ UNCHANGED vars

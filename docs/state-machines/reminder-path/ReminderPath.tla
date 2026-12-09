@@ -11,21 +11,23 @@
 \* "ivaBefore" - iva-core на af63e4d7: поток закрывается уже на «ход закончен»
 \*            (packages/iva-core/src/server.ts:1035-1036, 1048-1050), а «жду следующего»
 \*            (:597) уходит в закрытый поток.
-\* "ivaFixed" - iva-core после cc10e9d8 (T2334) и сейчас, на 1769793c: поток закрывается
-\*            только на session.* (packages/iva-core/src/server.ts:1091-1092, 1113-1114).
-\* Находки R280-B в дорожке ivaFixed (модель, конфиг и повтор на коде - там):
-\*   LimitTurnEndsWithText  limit-compaction 4 и session-turn F4: specs/AcpCompactionRotation-limit-tools-last-step.cfg,
-\*            specs/SessionTurn-mut-no-limit-summary.cfg (вернули в T2385); node specs/limit-compaction-replay.ts.
-\*            Цикл кончается на maxSteps (packages/iva-core/src/tool-loop.ts:230) без итога;
-\*            step.failed нет (session-turn F1), stepLimitNotice молчит
-\*            (agent/lib/model-response.ts:10-21), пустой ответ - failedText (fire.ts:351-358).
-\*            eve: последний шаг без инструментов, модель пишет итог (Ивин патч
-\*            eve harness/tool-loop.ts:1361-1363).
-\*   OneTextPerFiring  schedules S1 (2/10): specs/ScheduleHost.tla, ScheduleHost-core-twotexts.cfg;
-\*            повтор - docs/state-machines/findings/schedules.md, S1. Процесс стоял дольше
-\*            30 минут между взятием строки (agent/lib/reminder-tick.ts:383) и запуском хода
-\*            (:426-428); следующий тик закрывает взятое срабатывание (agent/lib/reminder-store.ts:1203-1222)
-\*            и запускает ход повтора рядом с обычным; оба шлют текст (scripts/reminders/fire.ts:587, :718-737).
+\* "ivaFixed" - iva-core на origin/beta (0a433f65, после T2334, T2385, T2392, T2455, T2487):
+\*            поток закрывается только на session.* (packages/iva-core/src/server.ts:1235-1260);
+\*            терминальное событие хода несёт единый итог outcome (server.ts:685-698,
+\*            scripts/lib/reminder-turn.ts:267-280, :492-511, scripts/reminders/fire.ts:372-385);
+\*            сторож тишины I-93 снят в T2455 (scripts/lib/reminder-turn.ts:300-319), начатый
+\*            ответ при обрыве сохраняется в T2487 (scripts/reminders/fire.ts:400-408).
+\* Сверка находок в дорожке ivaFixed на origin/beta:
+\*   LimitTurnEndsWithText  limit-compaction 4 / D5 / I-03: починено в T2385 (50227d34).
+\*            Последний шаг идёт без инструментов с stepLimitNote (packages/iva-core/src/tool-loop.ts:571-577,
+\*            :850-859), turn.completed несёт reason: "step-limit" и outcome (server.ts:685-698).
+\*   OneTextPerFiring  schedules S1 / I-64 (2/10, открыто в ISSUES.md): specs/ScheduleHost.tla,
+\*            ScheduleHost-core-twotexts.cfg; повтор - docs/state-machines/findings/schedules.md, S1.
+\*            croner запускает sched.run на каждом тике без слияния (packages/iva-core/src/server.ts:1347-1359,
+\*            agent/schedules/reminders.ts:22); если процесс стоял дольше 30 минут между взятием
+\*            строки (agent/lib/reminder-tick.ts:383) и запуском хода (:426-429), следующий тик
+\*            закрывает взятое срабатывание (agent/lib/reminder-store.ts:1203-1221) и запускает ход
+\*            повтора рядом с обычным; оба шлют текст (scripts/reminders/fire.ts:595, :740-755).
 \*            eve: тик не начинался, пока прошлый не вернулся (Nitro task.mjs:16-18).
 \* Предел шагов не рисуется в дорожке до T2334: там любой ход и так кончался «Не выполнено».
 \* Вне модели: отказ модели и пустой ответ, отмена /stop, лимит сессии, сторож тишины,
@@ -79,10 +81,10 @@ Answer == /\ server = "thinking" /\ server' = "turnDone" /\ text' = TRUE
           /\ stream' = IF engine = "ivaBefore" THEN "closed" ELSE stream
           /\ UNCHANGED <<engine, heard, chat, dup>>
 
-\* Модель зовёт инструменты до предела шагов. eve: последний шаг без инструментов, итог есть.
-\* iva-core сейчас: ход кончается «ход закончен» без итога (limit-compaction 4).
+\* Модель зовёт инструменты до предела шагов. У eve и у iva-core сейчас (T2385, D5):
+\* последний шаг без инструментов, модель пишет итог.
 HitLimit == /\ engine # "ivaBefore" /\ server = "tool"
-            /\ server' = "turnDone" /\ text' = (engine = "eve")
+            /\ server' = "turnDone" /\ text' = TRUE
             /\ UNCHANGED <<engine, stream, heard, chat, dup>>
 
 \* Сервер пишет «жду следующего». Читатель его слышит, только если поток ещё открыт;

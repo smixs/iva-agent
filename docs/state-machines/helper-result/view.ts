@@ -58,30 +58,22 @@ export const colors: Record<string, string> = {
   [LANES.iva]: "blue",
 };
 
-export const step = (action: string, _from: Vars, to: Vars): string | null => {
+export const step = (action: string): string | null => {
   switch (action) {
     case "Claim":
       return "тик помощника берёт строку";
     case "Work":
       return "помощник пишет итог";
     case "HitLimit":
-      return to.result === "text"
-        ? "упёрся в предел шагов, последний шаг пишет итог"
-        : "упёрся в предел шагов (limit 4)";
+      return "упёрся в предел шагов, последний шаг пишет итог";
     case "Hang":
-      return "бросок до начала хода (session-turn F11)";
+      return "бросок до начала хода (session-turn F11, I-05)";
     case "Deadline":
       return "истёк срок помощника";
     case "Wake":
       return "Bridge видит конец помощника";
     case "Tell":
-      return to.phase === "told"
-        ? "Ива рассказала, ответ ушёл, итог отмечен"
-        : "Ива рассказала, конец хода снял чтение раньше ответа (delivery F1)";
-    case "Retell":
-      return "следующий ход, инструкция снова просит рассказать";
-    case "RetoldEnds":
-      return "ход кончился, отметки опять нет";
+      return "Ива рассказала, ответ ушёл, итог отмечен";
     default:
       return null;
   }
