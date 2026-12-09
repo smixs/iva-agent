@@ -26,7 +26,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   `agent/lib/helper-snapshot.ts:44`, а `failureInfo.code` смотрят `agent/lib/helper-tick.ts:48-49`,
   `scripts/proactive/tick.ts:917-922`, `scripts/reminders/fire.ts:446`.
 - **Повтор.** `ONLY=SessionTurn-find-F1-step-failed sh specs/session-turn-check.sh`;
-  `node --test docs/state-machines/findings/session-turn.repro.test.mjs` (тест «F1 F2 F3»).
+  `node --test docs/state-machines/findings/session-turn.repro.test.mjs` (тест «F1 F3»).
 - **Источник.** session-turn F1; ENGINE вход 1 «`step.failed` и восстановимый провал» (вместе с D7).
 
 ### I-02. Сессия живёт после `session.failed` — 5
@@ -37,7 +37,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   токен продолжения на месте (`sessions.ts:131-141`); ход 2, вставший в `sessionQueues`
   (`server.ts:687-702`), стартует после провала хода 1 и шлёт `turn.started` той же сессии.
   eve: `session.failed` терминален (`harness/emission.ts:162-170`).
-- **Повтор.** `ONLY=SessionTurn-find-F3-failed-final sh specs/session-turn-check.sh`; тест «F1 F2 F3».
+- **Повтор.** `ONLY=SessionTurn-find-F3-failed-final sh specs/session-turn-check.sh`; тест «F1 F3».
 - **Источник.** session-turn F3; ENGINE вход 1 «`step.failed` и восстановимый провал».
 
 ### I-03. Предел не назван: нет `reason: "step-limit"` — 5
@@ -51,7 +51,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
 - **Источник.** session-turn F5; ENGINE вход 1 «`turn.completed.reason = "step-limit"`». Чинить
   вместе с D5.
 - **Закрыто в T2385** (`50227d34`) вместе с D5: `turn.completed` хода на пределе несёт
-  `reason: "step-limit"` (`packages/iva-core/src/server.ts:629`); инвариант `LimitNamed` в
+  `reason: "step-limit"` (`packages/iva-core/src/server.ts:655`); инвариант `LimitNamed` в
   `specs/SessionTurn.cfg`, мутант `SessionTurn-mut-no-limit-reason`. Остаток (3): пустой итог
   последнего шага не даёт сообщения «остановилась на N шагах» — eve слал `STEP_LIMIT_REACHED`
   (`harness/tool-loop.ts:1755-1756`), его читает `agent/lib/model-response.ts:10-21` через
@@ -115,6 +115,19 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   хода (`execution/turn-control-receiver.ts:129-136`).
 - **Повтор.** `ONLY=SessionTurn-find-F12-ghost-file sh specs/session-turn-check.sh`; тест «F12».
 - **Источник.** session-turn F12; ENGINE вход 5 «Сброс посреди хода».
+
+### I-67. Отказ провайдера 401, 403, 404 паркует сессию, eve её хоронил — 2
+
+- **Для Сергея.** После T2387 неверный или протухший ключ модели кончает ход ошибкой, но
+  сессия ждёт следующего сообщения, а не умирает; после `iva login` беседа продолжается.
+- **Код.** `catch` хода хоронит сессию только на `terminal` (`packages/iva-core/src/server.ts:670`);
+  классификатор iva-core даёт 401/402/403/404 `recoverable` (`tool-loop.ts:170`), так же
+  намеренно помечены протухшие ключи провайдеров Ивы (`agent/provider.test.ts:171`). eve
+  делал любой не повторяемый 4xx, кроме 402, терминальным
+  (`harness/model-call-error.ts:366-375`).
+- **Повтор.** `sed -n 165,172p packages/iva-core/src/tool-loop.ts`;
+  `git show 951deb0c:eve/packages/eve/src/harness/model-call-error.ts | sed -n 366,375p`.
+- **Источник.** T2387 (D7): разница классификаторов, не чинилось.
 
 I-09 и I-10 (оценка 1) — в таблице в конце файла.
 
@@ -496,6 +509,21 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 - **Повтор.** `sed -n 338,346p packages/iva-core/src/tool-loop.ts; sed -n 414,427p packages/iva-core/src/tool-loop.ts`.
 - **Источник.** ENGINE P2 «Цикл шагов».
 
+### I-67. Настройки кодового плагина не доходят до его инструментов — 4
+
+Найдено в T2388 (D9 вернули: инструменты extension грузятся); не чинилось.
+
+- **Для Сергея.** Инструмент кодового плагина теперь виден модели, но настройки владельца
+  (`<name>.config.json`) он не получает: плагин, которому нужен ключ или город, работает
+  с пустыми настройками.
+- **Код.** Mount зовёт `extension(readPluginConfig("<name>"))` (`scripts/lib/plugin-build.ts:465-468`),
+  а собранный вход — `function extension()` без параметра; `extension/extension.ts` автора он
+  не импортирует (`packages/iva-core/bin/eve.js:181-191`); `defineExtension` iva-core — простой
+  объект (`packages/iva-core/src/definitions.ts:244-247`). У eve вызов mount связывал настройки,
+  инструменты читали их из `handle.config` (`eve/packages/eve/src/public/definitions/extension.ts:45-53`).
+- **Повтор.** `sed -n 181,191p packages/iva-core/bin/eve.js; sed -n 244,247p packages/iva-core/src/definitions.ts`.
+- **Источник.** ENGINE вход 10; D9.
+
 ## Оценка 1: не задето или мёртвый хвост
 
 Все — поведение, которого Ива сейчас не видит. Повтор — команда чтения кода на `1769793c`.
@@ -528,5 +556,5 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 | I-61 | ничего сейчас; OTel к ходам модели подключить нечем                  | `experimental_telemetry` нет (`tool-loop.ts:355-361`)                                                                                                                                                                                    | `git grep -n experimental_telemetry 1769793c -- packages/iva-core/src` — пусто                                        | вход 13                                        |
 | I-65 | ничего: все четыре расписания Ивы — `run({ waitUntil })`             | тип знает только `cron` и `run` (`types.ts:604-608`); eve — `channel/schedule.ts:42-48`, `:82-90`                                                                                                                                        | `sed -n 604,608p packages/iva-core/src/types.ts`                                                                      | вход 16                                        |
 
-Номера I-01…I-66 сквозные с `FINDINGS.md`; пропусков нет: I-09 и I-10 — в таблице оценки 1,
+Номера I-01…I-66 сквозные с `FINDINGS.md`, I-67 добавлен в T2388; пропусков нет: I-09 и I-10 — в таблице оценки 1,
 остальные — блоками выше.

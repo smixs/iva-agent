@@ -19,7 +19,9 @@
 \*               :481-536 (не tool-calls -> выход и фоновая свёртка), :230 (выход на maxSteps);
 \*               последний шаг без инструментов и reason "step-limit" — T2385 (LastStep ниже)
 \*   End*        server.ts:583-612 (save, turn.completed|turn.cancelled + session.waiting),
-\*               :614-655 (catch: turn.cancelled + session.waiting | turn.failed + session.failed),
+\*               :614-655 (catch: turn.cancelled + session.waiting | turn.failed + session.failed);
+\*               с T2387 провал по classifyModelCallError (tool-loop.ts:142-181): terminal ->
+\*               session.failed, иначе session.waiting (server.ts:656-683 после правки)
 \*               :656-659 (finally: revokeGrant, endTurn sessions.ts:210-220)
 \*   Cancel      sessions.ts:222-233 через server.ts:871, :920-923, :1125-1129
 \*   Reset       sessions.ts:243-259 (cancelTurn, status reset, unlink, токены) через :873, :1130-1133
@@ -40,11 +42,12 @@ EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS N, MaxSteps, MaxCancels, StartThrows, AllowRestart, AllowReset, Fix, Mutant
 
-AllFixes == {"stepFailed", "recoverable", "terminalFailed",
+AllFixes == {"stepFailed", "terminalFailed",
              "sessionStarted", "messageReceived", "seqFromZero", "streamIndex",
              "cancelAnswer", "tryCoversStart", "deferReset"}
 Mutants == {"none", "noQueue", "cancelNoBoundary", "closeOnTurnEvent", "noReplayClose",
-            "noColdIdle", "noTurnIdCheck", "noAbortCheck", "noLimitSummary", "noLimitReason"}
+            "noColdIdle", "noTurnIdCheck", "noAbortCheck", "recoverableFails",
+            "noLimitSummary", "noLimitReason"}
 ASSUME /\ N \in 1..3 /\ MaxSteps \in 1..3 /\ MaxCancels \in 0..3
        /\ {StartThrows, AllowRestart, AllowReset} \subseteq BOOLEAN
        /\ Fix \subseteq AllFixes /\ Mutant \in Mutants
@@ -175,11 +178,13 @@ EndCancelled(t) ==
            ELSE <<TEv("turn.cancelled", t, ""), TEv("session.waiting", t, "")>>,
       FALSE, {bg})
 
-\* server.ts:633-655: всегда turn.failed + session.failed. eve: step.failed -> turn.failed ->
-\* session.failed (терминально) или session.waiting (восстановимо), emission.ts:140-198.
+\* server.ts:656-683 (T2387): turn.failed, затем session.failed на терминальном провале и
+\* session.waiting на восстановимом, как eve: step.failed -> turn.failed -> session.failed |
+\* session.waiting, emission.ts:140-198. Мутант recoverableFails — код до T2387 (всегда
+\* session.failed, server.ts:668-677 на c3835f97).
 EndFailed(t, k) ==
   LET pre == IF "stepFailed" \in Fix THEN <<TEv("step.failed", t, k)>> ELSE <<>>
-      waits == "recoverable" \in Fix /\ k = "recoverable"
+      waits == k = "recoverable" /\ Mutant # "recoverableFails"
       tail == IF waits THEN TEv("session.waiting", t, "") ELSE TEv("session.failed", t, "")
   IN End(t, pre \o <<TEv("turn.failed", t, k), tail>>,
          "terminalFailed" \in Fix /\ ~waits, {bg})
@@ -254,7 +259,7 @@ StepStart(t) ==
                            rdLo, sendIdx, quiet, bg, restarts, resets, cancels, dead, resetPending>>
 
 \* Последний шаг без инструментов кончается текстом (tool-loop.ts:327-332), ход на нём называет
-\* предел (tool-loop.ts:547, server.ts:629); вернули в T2385, мутанты возвращают старый код.
+\* предел (tool-loop.ts:547, server.ts:655); вернули в T2385, мутанты возвращают старый код.
 LastStep(t) == stepNo[t] + 1 = MaxSteps
 Outcomes(t) == IF Mutant # "noLimitSummary" /\ LastStep(t)
                THEN {"stop", "recoverable", "fatal"}
@@ -422,16 +427,17 @@ StaleCancelSparesCurrent == \A t \in Turns : abortedBy[t] \in {-1, 0, t}
 AbortedEndsCancelled ==
   \A t \in Turns : phase[t] = "done" /\ aborted[t] => Idx(t, {"turn.cancelled"}) # {}
 
+\* H8 (была находка F2, вернули в T2387). Восстановимый провал кончается session.waiting
+\* (emission.ts:180-198).
+RecoverableFailureWaits ==
+  \A i \in 1..Len(log) : log[i].ty = "turn.failed" /\ log[i].x = "recoverable" =>
+     \A j \in Idx(log[i].t, Boundaries) : log[j].ty = "session.waiting"
+
 \* ---------------------------------------------------------------- обещания eve, которых нет
 \* F1. Провал хода начинается с step.failed (emission.ts:140-160).
 StepFailedFirst ==
   \A i \in 1..Len(log) : log[i].ty = "turn.failed" =>
      \E j \in 1..(i - 1) : log[j].ty = "step.failed" /\ log[j].t = log[i].t
-
-\* F2. Восстановимый провал кончается session.waiting (emission.ts:180-198).
-RecoverableFailureWaits ==
-  \A i \in 1..Len(log) : log[i].ty = "turn.failed" /\ log[i].x = "recoverable" =>
-     \A j \in Idx(log[i].t, Boundaries) : log[j].ty = "session.waiting"
 
 \* F3. session.failed терминален: в той же сессии ходов больше нет (emission.ts:162-170).
 FailedSessionIsFinal ==

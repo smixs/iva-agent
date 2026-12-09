@@ -265,6 +265,12 @@ CONTROL summarizer ok: deterministic summary=false, prior fact in summary=true
 **Направление починки.** Различать восстановимый провал (классификатор уже есть,
 `tool-loop.ts:142-181`) и слать `session.waiting`; `step.failed` с кодом — I-01.
 
+**Исправлено в T2387.** `server.ts:656-683`: после `turn.failed` терминальный провал по
+`classifyModelCallError` — `session.failed`, иначе `session.waiting`. Модель: инвариант
+`RecoverableFailureWaits` держит `SessionTurn.cfg`, конфиг находки стал мутантом
+`SessionTurn-mut-recoverable-fails` (прежний код); тесты `scripts/iva-core-stream-boundary.test.ts`
+P2 (терминальный) и P5 (временный); F1 и F3 теперь воспроизводит тест «F1 F3» терминальным провалом.
+
 ### D8. Конец прошлого хода снимает заявку следующего — 6
 
 **Для Сергея.** Если второе сообщение встало в очередь iva-core во время хода (reply на
@@ -338,18 +344,19 @@ D3 7 фоновый пересказ ложится поверх более но
 D4 7 прошлый пересказ режется до 3 800 знаков, блок <previous-checkpoint> пуст — packages/iva-core/src/compaction.ts:253, :436-438 — node specs/limit-compaction-replay.mjs ("FINDING PriorCheckpointWhole")
 D5 7 ход на пределе шагов (60/80) кончается без итога и слов о пределе — packages/iva-core/src/tool-loop.ts:230, :324-325; server.ts:575-579 — ONLY=SessionTurn-find-F4-dangling-tools sh specs/session-turn-check.sh; node specs/limit-compaction-replay.mjs ("FINDING LimitTurnEndsWithText")
 D6 6 сбой или «Стоп» пересказчика молча заменяет историю выжимкой 260 знаков/сообщение — packages/iva-core/src/compaction.ts:374, :448-457; tool-loop.ts:288-300 — node docs/state-machines/findings/repro/compaction-fallback.mjs (выход 1, 2 × FINDING)
-D7 6 временный сбой модели = session.failed, канал стирает итоги помощников сессии — packages/iva-core/src/server.ts:637-678; agent/channels/telegram.ts:932-967 — ONLY=SessionTurn-find-F2-recoverable sh specs/session-turn-check.sh; node --test docs/state-machines/findings/session-turn.repro.test.mjs
+D7 6 временный сбой модели = session.failed, канал стирает итоги помощников сессии — packages/iva-core/src/server.ts:637-678; agent/channels/telegram.ts:932-967 — ONLY=SessionTurn-find-F2-recoverable sh specs/session-turn-check.sh; node --test docs/state-machines/findings/session-turn.repro.test.mjs — исправлено в T2387 (мутант SessionTurn-mut-recoverable-fails)
 D8 6 «жду следующего» прошлого хода снимает заявку и черновик следующего — packages/iva-core/src/server.ts:687-717; agent/lib/telegram-draft.ts:771-784, :820-831 — node docs/state-machines/delivery-auth-hooks/replay-next-turn-claim.ts (выход 1, "F2 reproduced")
 D9 6 инструменты кодовых плагинов (agent/extensions) не грузятся — packages/iva-core/src/server.ts:189-306; scripts/lib/plugin-build.ts:455-470 — node docs/state-machines/findings/repro/extension-mount.mjs (выход 1, "FINDING ExtensionToolsLoaded")
 ```
 
 ## Починено после описи
 
-| ID  | Строка ENGINE                                       | Было                                                                            | Починка на базе                                                                                             | Проверка                                             |
-| --- | --------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| X1  | вход 17 «Тело динамических скиллов» (ВЫКИНУТО)      | `load_skill` отдавал `content`, у живых скиллов — `markdown`: пустая инструкция | `cd23e7e0` (T2368): `normalizeSkillDefinition`, `packages/iva-core/src/server.ts:142-162`, вызов `:540-544` | `node --test scripts/iva-core-skill-load.test.ts`    |
-| X2  | вход 9 «Рукопожатие MCP» (ВЫКИНУТО)                 | `tools/list` без `initialize`, прокси плагинов — 400, ошибка проглочена         | `5f64fd4a` (T2369): `packages/iva-core/src/mcp-client.ts`                                                   | `node --test scripts/iva-core-mcp-handshake.test.ts` |
-| X3  | вход 9 «Верхнеуровневые `headers` связи» (ВЫКИНУТО) | ключи плагинов не доходили до сервера                                           | `5f64fd4a` (T2369): `packages/iva-core/src/types.ts:624-625`, `definitions.ts:116`                          | тот же тест                                          |
+| ID  | Строка ENGINE                                       | Было                                                                            | Починка на базе                                                                                             | Проверка                                                                                                                    |
+| --- | --------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| X1  | вход 17 «Тело динамических скиллов» (ВЫКИНУТО)      | `load_skill` отдавал `content`, у живых скиллов — `markdown`: пустая инструкция | `cd23e7e0` (T2368): `normalizeSkillDefinition`, `packages/iva-core/src/server.ts:142-162`, вызов `:540-544` | `node --test scripts/iva-core-skill-load.test.ts`                                                                           |
+| X2  | вход 9 «Рукопожатие MCP» (ВЫКИНУТО)                 | `tools/list` без `initialize`, прокси плагинов — 400, ошибка проглочена         | `5f64fd4a` (T2369): `packages/iva-core/src/mcp-client.ts`                                                   | `node --test scripts/iva-core-mcp-handshake.test.ts`                                                                        |
+| X3  | вход 9 «Верхнеуровневые `headers` связи» (ВЫКИНУТО) | ключи плагинов не доходили до сервера                                           | `5f64fd4a` (T2369): `packages/iva-core/src/types.ts:624-625`, `definitions.ts:116`                          | тот же тест                                                                                                                 |
+| D9  | вход 10 «Extension-монтаж» (ВЫКИНУТО)               | инструменты кодовых плагинов были только в сводке сборки                        | T2388: `packages/iva-core/src/server.ts:234-248`, `:28-36`; `packages/iva-core/bin/eve.js:180-191`          | `node --test scripts/lib/plugin-build-eve.test.ts`; `node docs/state-machines/findings/repro/extension-mount.mjs` (выход 0) |
 
 Остаток X1: файлы пакета живого скилла модель получает только именами — I-62.
 Прогон на `1769793c`: `node --test scripts/iva-core-skill-load.test.ts scripts/iva-core-mcp-handshake.test.ts` — `pass 5, fail 0`.

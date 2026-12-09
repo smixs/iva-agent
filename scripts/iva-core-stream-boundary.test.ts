@@ -17,17 +17,19 @@ import { Client, type MessageStreamEvent } from "eve/client";
 import { startIvaServer } from "eve/core/server";
 import { runReminderTurn } from "./lib/reminder-turn.ts";
 
-type Mode = "ok" | "fail" | "cancel";
+type Mode = "ok" | "fail" | "transient" | "cancel";
 const BEARER = "boundary-test-bearer";
 const ANSWER = "Договорённости проверены.";
 const REASON = "prompt rejected by provider";
+const TRANSIENT = "model quota exceeded";
 const LIMIT = { timeout: 10_000 };
 
 // Данные сессий — в папке временного приложения, а не в общей.
 delete process.env.ASSISTANT_DATA_DIR;
 
 // Пауза держит ход живым, пока стрим подключается. fail — терминальный отказ провайдера
-// (400): временный сбой по T2387 уйдёт в session.waiting. cancel ждёт отмены.
+// (400); transient — временный сбой без повторов, по T2387 он уходит в session.waiting.
+// cancel ждёт отмены.
 const agentSource = (mode: Mode) => `
 const sleep = (ms, signal) => new Promise((resolve, reject) => {
   const abort = () => reject(new Error("aborted"));
@@ -46,6 +48,7 @@ export default {
       await sleep(${mode === "cancel" ? 10_000 : 150}, abortSignal);
       if (${JSON.stringify(mode)} === "fail")
         throw Object.assign(new Error(${JSON.stringify(REASON)}), { statusCode: 400 });
+      if (${JSON.stringify(mode)} === "transient") throw new Error(${JSON.stringify(TRANSIENT)});
       return { stream: new ReadableStream({ start(c) {
         c.enqueue({ type: "text-start", id: "t" });
         c.enqueue({ type: "text-delta", id: "t", delta: ${JSON.stringify(ANSWER)} });
@@ -155,4 +158,23 @@ test("P4: стрим закрывается на session.*, а не на turn.co
   withServer("ok", async (host) => {
     assertClosedOn(await liveTurn(host), "turn.completed", "session.waiting");
   }),
+);
+
+// D7 (T2387): временный сбой модели паркует сессию, как eve (harness/emission.ts:180-198);
+// читатель напоминания берёт причину из turn.failed до границы session.waiting.
+test(
+  "P5: временный сбой модели → turn.failed, затем session.waiting; runReminderTurn отдаёт причину",
+  LIMIT,
+  () =>
+    withServer("transient", async (host) => {
+      assertClosedOn(await liveTurn(host), "turn.failed", "session.waiting");
+      const auth = { bearer: () => Promise.resolve(BEARER) };
+      const turn = await runReminderTurn("Проверь договорённости", {
+        host,
+        auth,
+      });
+      assert.equal(turn.status, "failed");
+      assert.equal(turn.cancelled, false);
+      assert.match(turn.message ?? "", new RegExp(TRANSIENT, "u"));
+    }),
 );
