@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 
 const args = process.argv.slice(2);
 const command = args[0] ?? "--help";
@@ -166,12 +166,12 @@ function runExtension(rootDir) {
       join(rootDir, "tools"),
       join(rootDir, "src", "tools"),
     ].find((d) => existsSync(d)) ?? null;
-    const extTools = foundToolsDir
+    const toolFiles = foundToolsDir
       ? readdirSync(foundToolsDir)
           .filter((f) => /\.(?:ts|js|mjs)$/u.test(f) && !f.endsWith(".test.ts"))
           .sort()
-          .map((f) => f.replace(/\.(?:ts|js|mjs)$/u, ""))
       : [];
+    const extTools = toolFiles.map((f) => f.replace(/\.(?:ts|js|mjs)$/u, ""));
     const manifest = {
       formatVersion: 1,
       builtAt: new Date().toISOString(),
@@ -180,7 +180,14 @@ function runExtension(rootDir) {
     writeFileSync(join(distExtDir, "_manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     writeFileSync(
       join(distDir, "index.mjs"),
-      `export const manifest = ${JSON.stringify(manifest)};\nexport default function extension() { return { __eveKind: "extension", manifest }; }\n`,
+      [
+        // The extension carries its tools: the server registers them as <ns>__<tool>.
+        ...toolFiles.map((f, i) => `import t${i} from ${JSON.stringify(relative(distDir, join(foundToolsDir, f)).split("\\").join("/"))};`),
+        `export const manifest = ${JSON.stringify(manifest)};`,
+        `const tools = { ${extTools.map((name, i) => `${JSON.stringify(name)}: t${i}`).join(", ")} };`,
+        `export default function extension() { return { __eveKind: "extension", manifest, tools }; }`,
+        "",
+      ].join("\n"),
       "utf8",
     );
     const pkgPath = join(rootDir, "package.json");

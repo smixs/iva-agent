@@ -25,6 +25,16 @@ function ensureTsResolveHook(): void {
             // fall through to original error
           }
         }
+        // A plugin mount imports its package folder (`../../plugins/<name>/sh.iva/.`): its `main`.
+        if ((err as { code?: string }).code === "ERR_UNSUPPORTED_DIR_IMPORT" && context.parentURL?.startsWith("file:")) {
+          try {
+            const dir = resolve(fileURLToPath(context.parentURL), "..", specifier);
+            const { main } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { main?: unknown };
+            if (typeof main === "string") return nextResolve(pathToFileURL(join(dir, main)).href, context);
+          } catch {
+            // fall through to original error
+          }
+        }
         throw err;
       }
     },
@@ -218,6 +228,22 @@ export async function loadAgentApp(rootDir: string): Promise<LoadedAgentApp> {
     const val = await importDefault(file);
     if (val && typeof val === "object" && (val as { __eveKind?: string }).__eveKind === "tool") {
       tools.set(basename(file, extname(file)), val as ToolDefinition);
+    }
+  }
+
+  // Plugin mounts (scripts/lib/plugin-build.ts): each tool an extension carries is `<ns>__<tool>`.
+  // A mount that does not load costs its plugin, not the agent.
+  for (const file of listCodeFiles(join(agentDir, "extensions"))) {
+    const ns = basename(file, extname(file));
+    const val = await importDefault(file).catch((err: unknown) => {
+      console.error(`[iva-core] extension ${ns} not loaded:`, err);
+      return null;
+    });
+    if (!val || typeof val !== "object" || (val as { __eveKind?: string }).__eveKind !== "extension") continue;
+    for (const [name, tool] of Object.entries((val as { tools?: Record<string, unknown> }).tools ?? {})) {
+      if (tool && typeof tool === "object" && (tool as { __eveKind?: string }).__eveKind === "tool") {
+        tools.set(`${ns}__${name}`, tool as ToolDefinition);
+      }
     }
   }
 

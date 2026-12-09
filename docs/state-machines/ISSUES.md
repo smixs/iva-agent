@@ -503,6 +503,21 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 - **Повтор.** `sed -n 338,346p packages/iva-core/src/tool-loop.ts; sed -n 414,427p packages/iva-core/src/tool-loop.ts`.
 - **Источник.** ENGINE P2 «Цикл шагов».
 
+### I-67. Настройки кодового плагина не доходят до его инструментов — 4
+
+Найдено в T2388 (D9 вернули: инструменты extension грузятся); не чинилось.
+
+- **Для Сергея.** Инструмент кодового плагина теперь виден модели, но настройки владельца
+  (`<name>.config.json`) он не получает: плагин, которому нужен ключ или город, работает
+  с пустыми настройками.
+- **Код.** Mount зовёт `extension(readPluginConfig("<name>"))` (`scripts/lib/plugin-build.ts:465-468`),
+  а собранный вход — `function extension()` без параметра; `extension/extension.ts` автора он
+  не импортирует (`packages/iva-core/bin/eve.js:181-191`); `defineExtension` iva-core — простой
+  объект (`packages/iva-core/src/definitions.ts:244-247`). У eve вызов mount связывал настройки,
+  инструменты читали их из `handle.config` (`eve/packages/eve/src/public/definitions/extension.ts:45-53`).
+- **Повтор.** `sed -n 181,191p packages/iva-core/bin/eve.js; sed -n 244,247p packages/iva-core/src/definitions.ts`.
+- **Источник.** ENGINE вход 10; D9.
+
 ## Оценка 1: не задето или мёртвый хвост
 
 Все — поведение, которого Ива сейчас не видит. Повтор — команда чтения кода на `1769793c`.
@@ -535,5 +550,5 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 | I-61 | ничего сейчас; OTel к ходам модели подключить нечем                  | `experimental_telemetry` нет (`tool-loop.ts:355-361`)                                                                                                                                                                                    | `git grep -n experimental_telemetry 1769793c -- packages/iva-core/src` — пусто                                        | вход 13                                        |
 | I-65 | ничего: все четыре расписания Ивы — `run({ waitUntil })`             | тип знает только `cron` и `run` (`types.ts:604-608`); eve — `channel/schedule.ts:42-48`, `:82-90`                                                                                                                                        | `sed -n 604,608p packages/iva-core/src/types.ts`                                                                      | вход 16                                        |
 
-Номера I-01…I-66 сквозные с `FINDINGS.md`; пропусков нет: I-09 и I-10 — в таблице оценки 1,
+Номера I-01…I-66 сквозные с `FINDINGS.md`, I-67 добавлен в T2388; пропусков нет: I-09 и I-10 — в таблице оценки 1,
 остальные — блоками выше.
