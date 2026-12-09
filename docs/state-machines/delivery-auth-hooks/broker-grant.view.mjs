@@ -43,6 +43,8 @@ export const step = (action, from, to) => {
       return `брокер исполняет вызов хода ${i} или отказывает`;
     case "EndTurn":
       return `ход ${i} кончается`;
+    case "Done":
+      return "всё кончилось";
     default:
       return action;
   }

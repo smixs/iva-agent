@@ -72,6 +72,8 @@ export const step = (action, from, to) => {
       return to.rec.st !== from.rec.st
         ? `«жду следующего» хода ${t} освобождает чат`
         : `«жду следующего» хода ${t} закрывает черновик`;
+    case "Done":
+      return "всё кончилось";
     default:
       return action;
   }

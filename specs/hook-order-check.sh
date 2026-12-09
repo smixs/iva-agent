@@ -17,7 +17,7 @@ export JAVA_TOOL_OPTIONS=${JAVA_TOOL_OPTIONS:--Xmx2g}
 failed=0
 check() { # config expected: none | <Invariant>
   cfg=$1; expected=$2; code=0
-  "$TLC" -workers 1 -deadlock -metadir "$META/$cfg.states" \
+  "$TLC" -workers 1 -metadir "$META/$cfg.states" \
     -config "$cfg.cfg" HookOrder.tla >"$META/$cfg.log" 2>&1 || code=$?
   if tlc_expect "$META/$cfg.log" "$code" "$cfg.cfg" "$expected"; then
     echo "OK $cfg: $got (expected); exit=$code"

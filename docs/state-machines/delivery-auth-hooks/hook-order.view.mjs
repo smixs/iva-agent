@@ -14,4 +14,5 @@ export const step = (action) =>
     TurnFailed: "ход упал",
     EmitPending: "eve шлёт второе событие пары",
     Microtask: "хуки продолжают обход",
+    Done: "всё кончилось",
   })[action] ?? action;

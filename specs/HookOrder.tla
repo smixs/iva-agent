@@ -116,7 +116,11 @@ Microtask ==
   /\ LET c == Head(s.mq) IN s' = Run([s EXCEPT !.mq = Tail(s.mq)], c[1], c[2])
   /\ UNCHANGED <<pc, pend, steps>>
 
+\* The turn is over and the hooks drained: the run is over.
+Done == pc = "over" /\ s.mq = <<>> /\ pend = <<>> /\ UNCHANGED vars
+
 Next ==
+  \/ Done
   \/ TurnStarted \/ StepWithText \/ StepSilent \/ TurnCompleted \/ TurnFailed
   \/ EmitPending \/ Microtask
 

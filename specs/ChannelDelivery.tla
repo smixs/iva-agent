@@ -236,11 +236,18 @@ BoundaryNext(t) ==
   /\ BoundaryLoop(t, h, [draft EXCEPT ![bcur[t]] = "gone"])
   /\ UNCHANGED <<core, replied, entry, read, delivered, foreign>>
 
+\* Both turns ended and every handler returned: the run is over (keeps NoDeadlock for end states).
+Done ==
+  /\ \A t \in Turns : core[t] = "ended" /\ h["boundary"][t] # "off"
+  /\ Quiet
+  /\ UNCHANGED vars
+
 Next ==
-  \E t \in Turns :
-    \/ StartTurn(t) \/ ReadHelper(t) \/ Answer(t) \/ End(t) \/ EmitBoundary(t)
-    \/ StartedPublish(t) \/ MessageDeliver(t) \/ EndForget(t) \/ EndCas(t)
-    \/ BoundaryNext(t)
+  \/ \E t \in Turns :
+       \/ StartTurn(t) \/ ReadHelper(t) \/ Answer(t) \/ End(t) \/ EmitBoundary(t)
+       \/ StartedPublish(t) \/ MessageDeliver(t) \/ EndForget(t) \/ EndCas(t)
+       \/ BoundaryNext(t)
+  \/ Done
 
 Spec == Init /\ [][Next]_vars
 

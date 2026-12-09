@@ -139,7 +139,14 @@ EndTurn(i) ==
   /\ IF Mutant = "no-revoke" THEN UNCHANGED <<g, aborted>> ELSE Revoke(i)
   /\ UNCHANGED <<exp, clock, calls, todo, addedIn, refusedLive, lateRun>>
 
+\* Both turns ended, time ran out and no call is left to answer: the run is over.
+Done ==
+  /\ \A i \in T : ph[i] = "ended" /\ calls[i] # "verified" /\ (calls[i] = "done" \/ g[i] = "none")
+  /\ clock = MaxClock
+  /\ UNCHANGED vars
+
 Next ==
+  \/ Done
   \/ Tick
   \/ \E i \in T :
        \/ BeginTurn(i) \/ Issue(i) \/ Cancel(i) \/ TodoAdd(i)
