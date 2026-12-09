@@ -8,7 +8,7 @@ the nightly backup against an oversized vault file and the commit of the vault (
 the draft stop of a turn, the tap on a model's button and the drain of the Bridge
 queue in batches (`DraftStop`, `ButtonTap`, `QueueDrain`), the userbot login (`UserbotLogin`),
 the launchd unit (`LaunchdUnit`), the helper run, its outcome and the goal check (`Helpers`, `GoalCheck`), the chat
-record (`ChatRecord`), the status message of a long turn (`ProgressMessage`), the reminder row and its turn (`ReminderLifecycle`, `TurnLifecycle`), the reset intent of a
+record (`ChatRecord`), the status message of a long turn (`ProgressMessage`), the reminder row and its turn (`ReminderLifecycle`, `TurnLifecycle`), the session and turn lifecycle of iva-core with its event stream contract (`SessionTurn`), the reset intent of a
 private chat (`ResetEpoch`), the run of a schedule (`JobRun`), and Antigravity ACP lifecycle,
 auto-compaction and durable rotation across restarts (`AcpSessionLifecycle`, `AcpCompactionRotation`). Run them from a temporary directory because TLC writes state files beside the model. Every `*-check.sh` takes `tlc` from `PATH`, and `~/.local/bin/tlc` otherwise; `TLC=` names another path, `TLC_TIMEOUT` and `JAVA_TOOL_OPTIONS` set the time and the heap.
 
@@ -835,6 +835,16 @@ The tests named `TurnLifecycle …` in `scripts/lib/reminder-turn.test.ts` and `
 
 ```sh
 specs/turn-lifecycle-check.sh
+```
+
+## SessionTurn
+
+`SessionTurn.tla` models the session and turn lifecycle of iva-core and the event stream that Iva's consumers read: `send`, the per-session chain `sessionQueues`, `beginTurn`/`endTurn`, the step loop, cancel, reset, a background compaction, a process restart and `GET /stream` (`packages/iva-core/src/{sessions,server,tool-loop,client}.ts`). Every action names its code lines in the module header. The constant `Fix` switches on the behaviour of eve that iva-core dropped, `Mutant` breaks one line of the current code. The project-local skill `specs/skills/iva-verify-session-turn/SKILL.md` holds the coverage record and the sync commit.
+
+Invariants that hold on iva-core, each with the mutant that breaks it: `OneTurnAtATime` (`-mut-no-queue`), `BoundaryEndsEveryTurn` (`-mut-cancel-no-boundary`, the code of 03895940), `StreamEndsAtOwnBoundary` (`-mut-close-on-turn-event`), `NoHangAfterBoundary` (`-mut-no-replay-close`), `RunningHasActiveTurn` (`-mut-no-cold-idle`), `StaleCancelSparesCurrent` (`-mut-no-turn-id-check`), `AbortedEndsCancelled` (`-mut-no-abort-check`). `SessionTurn-eve.cfg` turns every `Fix` on and holds all invariants. The thirteen `SessionTurn-find-*` configurations fail on the current code; each is a finding with its counterexample, score and live repro in `docs/state-machines/findings/session-turn.md` and `docs/state-machines/findings/session-turn.repro.test.mjs`. `SessionTurn-statechart.cfg` and `session-turn-view.mjs` feed the `/statechart` skill.
+
+```sh
+sh specs/session-turn-check.sh
 ```
 
 ## ResetEpoch
