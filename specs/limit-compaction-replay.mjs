@@ -86,6 +86,7 @@ function session(id) {
   const step = { model: {}, contextWindowTokens: 200_000, compactionThresholdTokens: 8_000 };
   await s.turn(big("T2"), { resolve: async () => { releaseBg(); await tick(); return step; } });
   const epochAfterT2 = s.compaction.compactionEpoch;
+  const pendingAfterT2 = s.compaction.pendingSummary ?? "none";
   const staleAfterT2 = s.compaction.pendingSummary === "S1-BACKGROUND-SUMMARY" && epochAfterT2 === 1;
   // Ходы 3 и 4: ход 3 пересказ не применяет (pendingCompactedCount >= длины истории),
   // фоновой свёртки нет (tool-loop.ts:485); ход 4 применяет S1 поверх S2 (tool-loop.ts:29-64).
@@ -98,7 +99,7 @@ function session(id) {
   const lost = !all.includes("S2-PRESTEP-SUMMARY") && !all.includes("T2 ") && all.includes("S1-BACKGROUND-SUMMARY");
   const ok = !(bgStarted && staleAfterT2 && lost);
   report(ok, "CoreKeepsNewestCheckpoint",
-    `bg started=${bgStarted}; after T2 pendingSummary=S1 while epoch=${epochAfterT2} stale=${staleAfterT2}; ` +
+    `bg started=${bgStarted}; after T2 pendingSummary=${pendingAfterT2} while epoch=${epochAfterT2} stale=${staleAfterT2}; ` +
     `T3 left it pending=${stillPendingAfterT3}; after T4 history has S1=${all.includes("S1-BACKGROUND-SUMMARY")}, ` +
     `S2=${all.includes("S2-PRESTEP-SUMMARY")}, T2 message=${all.includes("T2 ")}, messages=${s.messages.length}`);
 }

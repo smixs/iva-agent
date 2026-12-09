@@ -876,50 +876,40 @@ Checked invariants:
 specs/job-run-check.sh
 ```
 
-## AcpCompactionRotation
+## AcpCompactionRotation and TurnLimitCompaction
 
-`AcpCompactionRotation.tla` sits beside `AcpSessionLifecycle.tla` and models auto-compaction, durable ACP session rotation (`data/acp-sessions.json`: `compactionEpoch`, `pendingCheckpointSummary`, `lastPeakInputTokens`, `systemPromptHash`), and crash/restart recovery across `packages/iva-core/src/{compaction,tool-loop,sessions}.ts`, `agent/lib/antigravity-acp.ts`, and `agent/provider.ts`.
+Session limit, history compaction and ACP rotation in iva-core. Skill (coverage, sync commit,
+how to read and update): `specs/skills/iva-verify-limit-compaction/SKILL.md`. Findings:
+`docs/state-machines/findings/limit-compaction.md`. Code verified at `75548b70`; each model action
+cites `file:line` at that commit in the header of `AcpCompactionRotation.tla`.
 
-One logical session runs bounded turns (`MaxTurns = 2`, plus a post-restart recovery turn) across a crash/restart (`MaxRestarts = 1`) that may strike at any step: before/after `AcpSessionStore` writes, mid-`session/new`, mid-`session/prompt`, mid-pre-step compaction, or mid-background compaction. Both pre-step compaction (ACP LLM summary or `deterministicFallbackSummary`) and post-turn background compaction (`backgroundInFlight`) are modeled, together with dynamic `systemPromptHash` changes and `session/resume` stale fallback.
+`AcpCompactionRotation.tla` models one session across `packages/iva-core/src/{tool-loop,compaction,sessions,server}.ts`,
+`agent/lib/antigravity-acp.ts` and `agent/provider.ts`: multi-step turns up to `MaxSteps`, applying a ready
+background summary at turn start, pre-step compaction, background compaction after a turn, `/compact` through
+`compactSessionNow` (queued with turns, not with background compaction), ACP `session/new`/`session/resume`
+rotation, crash and cold restart. Keys `EvePrefixCheck`, `CompactNowWaitsBg` and `EveLastStepNoTools` switch on
+what eve promised; `AcpCompactionRotation-eve.cfg` turns them all on and every invariant holds.
 
-Checked properties (main `AcpCompactionRotation.cfg` runs **without `-deadlock`** to prove genuine deadlock freedom across every active state):
-
-1. `SingleCompactionPerSession`: at most one compaction (`activeCompactions <= 1`) runs at any time per session (even when `/compact` arrives while background compaction is in flight).
-2. `NoZombieBgInFlight`: `backgroundInFlight` is never left `TRUE` without an active background compaction (cleared on cold restart and omitted from disk serialization in `SessionManager`).
-3. `StoreNeverCorrupt`: atomic writes (`writeFileAtomicSync`) keep `data/acp-sessions.json` intact across crashes.
-4. `PendingSummaryDurableUntilDelivered`: an ACP-generated `pendingCheckpointSummary` remains durable on disk until the turn that consumed it completes `session/new` + `session/prompt` (neither erased early, nor wiped by an intervening non-rotating turn, nor clobbered by a threshold-triggered rotation that ran concurrently with background compaction).
-5. `NoContextLoss`: every `session/prompt` runs on a non-corrupt session carrying either full history or the latest checkpoint summary.
-6. `RotationAfterCompactionOrThreshold`: after `compactionEpoch` advances, `lastPeakInputTokens >= compactionThresholdTokens`, or an applied checkpoint is pending, the turn always rotates via `session/new` (never resuming the bloated session).
-7. `FreshSystemPromptContext`: `session/new` receives the current `systemPrompt` and `session/resume` prepends `<updated_turn_context>` whenever `systemPromptHash` changes.
-8. `TurnAlwaysCompletes` and `PostRestartTurnCompletes` (temporal liveness, weak fairness on recovery/turn/background steps): every active turn completes and a post-restart turn always runs and settles.
-
-| Config | Mutation | Fails |
-| --- | --- | --- |
-| `AcpCompactionRotation-no-atomic-store` | non-atomic `AcpSessionStore` write torn by crash | `NoContextLoss` |
-| `AcpCompactionRotation-no-bg-guard` | bypass `backgroundInFlight` guard on `/compact` / bg schedule | `SingleCompactionPerSession` |
-| `AcpCompactionRotation-early-erase-summary` | erase `pendingCheckpointSummary` before `session/new`+`session/prompt` completes | `PendingSummaryDurableUntilDelivered` |
-| `AcpCompactionRotation-intervening-wipes-summary` | non-rotating `saveDurableRecord` (or concurrent threshold rotation) drops on-disk `pendingCheckpointSummary` | `PendingSummaryDurableUntilDelivered` |
-| `AcpCompactionRotation-persist-bg-flag` | persist `backgroundInFlight` to `sessions/<id>.json` and reload after restart | `NoZombieBgInFlight` |
-| `AcpCompactionRotation-no-epoch-sync` | `compactionEpoch` not propagated lazily from `activeBroker` to ACP | `RotationAfterCompactionOrThreshold` |
-| `AcpCompactionRotation-no-threshold-rotation` | ignore `lastPeakInputTokens >= compactionThresholdTokens` | `RotationAfterCompactionOrThreshold` |
-| `AcpCompactionRotation-stale-lock` | `status = "running"` not cleared on restart | `PostRestartTurnCompletes` |
-
-| Model action | Code (`file:function`) |
+| Config | Expected |
 | --- | --- |
-| `RequestManualCompact` | `packages/iva-core/src/sessions.ts:SessionManager.requestCompaction` |
-| `StartTurn` | `packages/iva-core/src/sessions.ts:SessionManager.beginTurn`, `packages/iva-core/src/server.ts:runSessionTurn` |
-| `ApplyPendingSummary` | `packages/iva-core/src/tool-loop.ts:applyPendingBackgroundCheckpoint` |
-| `PreStepStartCompact`, `PreStepSkipCompact` | `packages/iva-core/src/tool-loop.ts:runToolLoop`, `packages/iva-core/src/compaction.ts:shouldCompact` |
-| `PreStepCompactDoneAcp`, `PreStepCompactDoneFallback` | `packages/iva-core/src/compaction.ts:compactMessages`, `deterministicFallbackSummary`; `agent/lib/antigravity-acp.ts:runAcpTurn` |
-| `AcquireAcpLockAndDecide` | `agent/lib/antigravity-acp.ts:acquireSessionTurnLock`, `runAcpTurn`; `agent/provider.ts:makeAntigravityModel` |
-| `AcpSessionNew`, `AcpSessionResumeOk`, `AcpSessionResumeFallback`, `AcpSessionPromptComplete` | `agent/lib/antigravity-acp.ts:runAcpTurn` |
-| `AcpStoreWriteCommit` | `agent/lib/antigravity-acp.ts:AcpSessionStore.set`, `saveDurableRecord`; `agent/lib/fs-atomic.ts:writeFileAtomicSync` |
-| `FinishTurn` | `packages/iva-core/src/sessions.ts:SessionManager.endTurn`, `packages/iva-core/src/tool-loop.ts:runToolLoop` |
-| `BgAcpWriteStart`, `BgAcpWriteCommit`, `BgCompactionFail`, `BgRecordSession` | `packages/iva-core/src/tool-loop.ts:runToolLoop` (background compaction), `agent/lib/antigravity-acp.ts:runAcpTurn`, `packages/iva-core/src/sessions.ts:SessionManager.save` |
-| `Restart` | `packages/iva-core/src/sessions.ts:SessionManager.get`, `agent/lib/antigravity-acp.ts:AcpSessionStore.get` |
+| `AcpCompactionRotation` | no error, no deadlock (code as is; invariants it keeps, liveness) |
+| `AcpCompactionRotation-eve` | no error (all nine invariants) |
+| `AcpCompactionRotation-finding-stale-checkpoint` | `CoreKeepsNewestCheckpoint` (finding on current code) |
+| `AcpCompactionRotation-finding-compact-overlap` | `SingleCompactionPerSession` (finding on current code) |
+| `AcpCompactionRotation-finding-limit-no-text` | `LimitTurnEndsWithText` (finding on current code) |
+| `-no-atomic-store` / `-no-bg-guard` / `-early-erase-summary` / `-intervening-wipes-summary` | `NoContextLoss` / `SingleCompactionPerSession` / `PendingSummaryDurableUntilDelivered` ×2 |
+| `-persist-bg-flag` / `-no-epoch-sync` / `-no-threshold-rotation` / `-stale-lock` | `NoZombieBgInFlight` / `RotationAfterCompactionOrThreshold` ×2 / `PostRestartTurnCompletes` |
+| `TurnLimitCompaction`, `TurnLimitCompaction-iva-core` | no error (eve session limit; iva-core without one) |
+| `TurnLimitCompaction-hide-usage`, `-iva-core-hide-usage` / `-lose-grant` / `-iva-core-session-cap` | `HiddenUsageIsRecorded` / `GrantSurvivesCancel` / `NeverParkedOnSessionLimit` |
 
-Conformance tests replaying the counterexample traces live in `agent/lib/antigravity-acp.test.ts` and `scripts/iva-ambition-goals.test.ts` (`AcpCompactionRotation …`).
+`limit-compaction-replay.mjs` replays the findings on the real `runToolLoop` and `compactMessages`, with only the
+`ai` package stubbed (`limit-compaction-ai-stub.mjs`), and checks two summary properties the models do not cover
+(`PriorCheckpointWhole`, `EveryOlderMessageSummarized`). Conformance tests for the ACP side live in
+`agent/lib/antigravity-acp.test.ts` (`AcpCompactionRotation …`).
 
 ```sh
-specs/acp-compaction-rotation-check.sh
+specs/limit-compaction-check.sh
 ```
+
+`specs/acp-compaction-rotation-check.sh` runs the same command. `IdleCompaction.cfg` is an orphan: its model
+was removed with `agent/lib/idle-compaction.ts` in `e88681ff` (ADR 0028).
