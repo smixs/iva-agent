@@ -8,10 +8,16 @@
 // closeTelegramDraftTurn waiting on the draft's last edit (telegram-draft.ts:628-643, up to 10 s).
 // The owner's second message arrives while turn 1 runs and is queued by iva-core (policy queue).
 //
-// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-next-turn-claim.ts
+// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-next-turn-claim.mjs
 // Exit 0: the chat record claims turn 2 while it runs (eve's behaviour). Exit 1: it does not (F2).
 import "../../../scripts/lib/ts-esm-hooks.ts";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +29,7 @@ process.env.IVA_HEALTH_PROBE = "1";
 mkdirSync(join(appDir, "agent", "channels"), { recursive: true });
 mkdirSync(join(appDir, "data"), { recursive: true });
 symlinkSync(join(repo, "node_modules"), join(appDir, "node_modules"));
-const lib = (p: string) => JSON.stringify(join(repo, p));
+const lib = (p) => JSON.stringify(join(repo, p));
 
 writeFileSync(
   join(appDir, "agent", "agent.ts"),
@@ -89,29 +95,42 @@ export default defineChannel({
 `,
 );
 
-const replayLog: string[] = [];
-(globalThis as Record<string, unknown>).__replayLog = replayLog;
-const { startIvaServer } = await import(join(repo, "packages/iva-core/src/server.ts"));
-const srv = await startIvaServer({ rootDir: appDir, host: "127.0.0.1", port: 0 });
-const send = (message: string) =>
+const replayLog = [];
+globalThis.__replayLog = replayLog;
+const { startIvaServer } = await import(
+  join(repo, "packages/iva-core/src/server.ts")
+);
+const srv = await startIvaServer({
+  rootDir: appDir,
+  host: "127.0.0.1",
+  port: 0,
+});
+const send = (message) =>
   fetch(`http://127.0.0.1:${String(srv.port)}/replay/send`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ message }),
   });
-let code = 2;
+let code;
 try {
   await send("first message");
   await new Promise((r) => setTimeout(r, 40));
   await send("second message while turn 1 runs");
-  for (let i = 0; i < 60 && replayLog.filter((l) => l.startsWith("session.waiting")).length < 2; i++)
+  for (
+    let i = 0;
+    i < 60 &&
+    replayLog.filter((l) => l.startsWith("session.waiting")).length < 2;
+    i++
+  )
     await new Promise((r) => setTimeout(r, 50));
   replayLog.forEach((line, i) => console.log(`${String(i + 1)}. ${line}`));
   const turn2 = replayLog.find((l) => l.startsWith("model of turn 2"));
   code = turn2?.endsWith("running turn_1") ? 0 : 1;
-  console.log(code === 1
-    ? "F2 reproduced: turn 2 runs while the chat record does not claim it"
-    : "the chat record claims turn 2 while it runs");
+  console.log(
+    code === 1
+      ? "F2 reproduced: turn 2 runs while the chat record does not claim it"
+      : "the chat record claims turn 2 while it runs",
+  );
 } finally {
   await srv.close();
   rmSync(appDir, { recursive: true, force: true });

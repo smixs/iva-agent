@@ -23,7 +23,7 @@
 \*   started(t)  turn.started   :656-692  retire old status (await, :663-666), then
 \*               publishTelegramTurnStarted claims the chat record and telegramDraftTurn
 \*               registers the draft stream in one synchronous segment (:668-688;
-\*               agent/lib/telegram-turn-start.ts:350-396; agent/lib/telegram-draft.ts:694-748).
+\*               agent/lib/telegram-turn-start.ts:350-396; agent/lib/telegram-draft.ts:694-756).
 \*   message(t)  final message.completed :821-905  seg0 closes the draft
 \*               (:862, telegram-draft.ts:787-790, close sets #closed at :619-620), then the
 \*               Outbox send (await) and noteHelperReply (:879-902; agent/lib/helper-outcome.ts:15-18).

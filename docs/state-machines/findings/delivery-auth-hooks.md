@@ -11,7 +11,7 @@
 
 Проверить всё одной командой: `sh specs/delivery-auth-hooks-check.sh` (TLC и Java; на mini
 `JAVA_HOME=/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home`). Воспроизвести на коде:
-скрипты `docs/state-machines/delivery-auth-hooks/replay-*.ts` (нужен `node_modules`); выход 1 —
+скрипты `docs/state-machines/delivery-auth-hooks/replay-*.mjs` (нужен `node_modules`); выход 1 —
 находка есть на коде.
 
 ## Главное
@@ -24,16 +24,16 @@
 Ива это чувствует сильнее всего в двух местах: итог помощника не помечается доставленным (F1) и
 конец одного хода снимает заявку следующего (F2).
 
-| № | Оценка | Находка | Правило и конфиг | Воспроизведение на коде |
-|---|---|---|---|---|
-| F1 | 8 | Итог помощника, о котором Ива рассказала, не помечается доставленным: Ива пересказывает его каждый ход, строка помощника не уходит | `HelperMarkedAfterReply`, `ChannelDelivery-helper-mark.cfg` | `replay-helper-mark.ts` — да |
-| F2 | 6 | «Жду следующего» прошлого хода снимает заявку и черновик следующего хода: новый ход идёт при «свободном» чате | `LiveTurnClaimed`, `DraftOfLiveTurn`; `ChannelDelivery-live-claim.cfg`, `-live-draft.cfg` | `replay-next-turn-claim.ts` — да |
-| F3 | 5 | Начало хода публикуется после его конца: чат «занят» мёртвым ходом до 30 минут | `NothingLeftRunning`, `ChannelDelivery-left-running.cfg` | `replay-left-running.ts` — да |
-| F4 | 4 | Чат освобождается раньше, чем ушёл итоговый ответ | `ReplyBeforeIdle`, `ChannelDelivery-reply-before-idle.cfg` | порядок виден в `replay-helper-mark.ts` (строки 3–5) |
-| F5 | 5 | Ход ACP дольше 30 минут теряет инструменты брокера (401) | `LiveCallServed`, `BrokerGrant-live-ttl.cfg` | `replay-broker-grant.ts` — да |
-| F6 | 3 | Список дел `todo` живёт один ход | `TodoKept`, `BrokerGrant-todo.cfg` | `replay-broker-grant.ts` — да |
-| F7 | 2 | Хук Trace получает события хода не в том порядке | `PerHookOrder`, `HookOrder.cfg` | `replay-hook-order.ts` — да |
-| F8 | 2 | Подсказки инструментов в черновике пропадают после первого шага с текстом | без модели, контрпример ниже | чтение кода |
+| №   | Оценка | Находка                                                                                                                            | Правило и конфиг                                                                          | Воспроизведение на коде                               |
+| --- | ------ | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| F1  | 8      | Итог помощника, о котором Ива рассказала, не помечается доставленным: Ива пересказывает его каждый ход, строка помощника не уходит | `HelperMarkedAfterReply`, `ChannelDelivery-helper-mark.cfg`                               | `replay-helper-mark.mjs` — да                         |
+| F2  | 6      | «Жду следующего» прошлого хода снимает заявку и черновик следующего хода: новый ход идёт при «свободном» чате                      | `LiveTurnClaimed`, `DraftOfLiveTurn`; `ChannelDelivery-live-claim.cfg`, `-live-draft.cfg` | `replay-next-turn-claim.mjs` — да                     |
+| F3  | 5      | Начало хода публикуется после его конца: чат «занят» мёртвым ходом до 30 минут                                                     | `NothingLeftRunning`, `ChannelDelivery-left-running.cfg`                                  | `replay-left-running.mjs` — да                        |
+| F4  | 4      | Чат освобождается раньше, чем ушёл итоговый ответ                                                                                  | `ReplyBeforeIdle`, `ChannelDelivery-reply-before-idle.cfg`                                | порядок виден в `replay-helper-mark.mjs` (строки 3–5) |
+| F5  | 5      | Ход ACP дольше 30 минут теряет инструменты брокера (401)                                                                           | `LiveCallServed`, `BrokerGrant-live-ttl.cfg`                                              | `replay-broker-grant.mjs` — да                        |
+| F6  | 3      | Список дел `todo` живёт один ход                                                                                                   | `TodoKept`, `BrokerGrant-todo.cfg`                                                        | `replay-broker-grant.mjs` — да                        |
+| F7  | 2      | Хук Trace получает события хода не в том порядке                                                                                   | `PerHookOrder`, `HookOrder.cfg`                                                           | `replay-hook-order.mjs` — да                          |
+| F8  | 2      | Подсказки инструментов в черновике пропадают после первого шага с текстом                                                          | без модели, контрпример ниже                                                              | чтение кода                                           |
 
 Оценка: 10 — владелец теряет данные или Ива действует без спроса; 7–9 — видимая ошибка в
 каждом обычном ходе; 4–6 — видимая ошибка при обычном, но не каждом стечении; 1–3 — служебные
@@ -57,7 +57,7 @@
 `reply`, она удаляется, пометки нет. Обработчик `message.completed` в это время ждёт закрытия
 черновика и Outbox; его `noteHelperReply` находит пустое место.
 
-**Контрпример словами кода** (путь TLC и `replay-helper-mark.ts`): ход вызывает
+**Контрпример словами кода** (путь TLC и `replay-helper-mark.mjs`): ход вызывает
 `readHelperOutcome` (запись `reply: false`) → модель пишет итог, `emit("message.completed")`,
 обработчик закрывает черновик и ждёт → `emit("turn.completed")`, `finishHelperOutcomes` удаляет
 запись без пометки → `emit("session.waiting")` → Outbox отправил ответ, `noteHelperReply` записи
@@ -68,7 +68,7 @@
 итог. Строка не уходит: `sweepHelpers` убирает только закрытые и доставленные
 (`agent/lib/helper-store.ts:487-505`), и недоставленные копятся в лимите строк помощников.
 
-**Воспроизвести.** `node docs/state-machines/delivery-auth-hooks/replay-helper-mark.ts` — настоящий
+**Воспроизвести.** `node docs/state-machines/delivery-auth-hooks/replay-helper-mark.mjs` — настоящий
 сервер iva-core и настоящие `helper-store.ts`/`helper-outcome.ts`; вывод на `75548b70`:
 
 ```text
@@ -100,7 +100,7 @@ F1 reproduced: the reply went out, the outcome stays undelivered and is offered 
 `telegram-draft.ts:771-784`) и закрывает его, а CAS `{ sessionId }` (`telegram-draft.ts:820-831`)
 ставит `idle` поверх заявки нового хода.
 
-**Контрпример словами кода** (`replay-next-turn-claim.ts`, вывод на `75548b70`):
+**Контрпример словами кода** (`replay-next-turn-claim.mjs`, вывод на `75548b70`):
 
 ```text
 1. turn.started of turn_0 published; chat record: running turn_0
@@ -112,8 +112,8 @@ F1 reproduced: the reply went out, the outcome stays undelivered and is offered 
 ```
 
 **Когда бывает.** Второе сообщение встало в очередь iva-core во время хода: ответ на сообщение
-бота идёт мимо очереди Bridge, при настройке «Перебивать» (`turnPolicy: "steer"`) — каждое
-сообщение во время хода, прямой webhook — всегда.
+бота идёт мимо очереди Bridge (`agent/lib/telegram-turn-start.ts:305-309`); при настройке
+«Перебивать» (`turnPolicy: "steer"`) и на прямом webhook — каждое сообщение во время хода.
 
 **Что видит владелец.** Новый ход идёт, а запись чата «свободна»: Bridge не копит следующие
 сообщения (каждое — свой ход), «печатает» и черновик нового хода закрыты, статус долгого хода
@@ -131,7 +131,7 @@ F1 reproduced: the reply went out, the outcome stays undelivered and is offered 
 записи, а потом `publishTelegramTurnStarted` ставит `running` закончившегося хода и
 `telegramDraftTurn` открывает ему черновик.
 
-**Контрпример словами кода** (`replay-left-running.ts`, вывод на `75548b70`):
+**Контрпример словами кода** (`replay-left-running.mjs`, вывод на `75548b70`):
 
 ```text
 1. model of turn 1 answers; chat record: none -
@@ -169,7 +169,7 @@ F1 reproduced: the reply went out, the outcome stays undelivered and is offered 
 (`tool-broker.ts:266-281`, `server.ts:958-964`), хотя ход жив. Путь AI SDK идёт мимо проверки
 (`tool-loop.ts:197-199`): у не-ACP моделей срока нет.
 
-**Контрпример словами кода** (`replay-broker-grant.ts`): `issueGrant` для `turn_0` → ход идёт
+**Контрпример словами кода** (`replay-broker-grant.mjs`): `issueGrant` для `turn_0` → ход идёт
 31 минуту → `verifyGrant(token)` даёт `null` → ACP-агент получает 401 на каждый
 `/iva/v1/broker/tools/call`.
 
@@ -184,7 +184,7 @@ F1 reproduced: the reply went out, the outcome stays undelivered and is offered 
 
 **Что в iva-core.** Список лежит в гранте хода (`tool-broker.ts:45`, `:251`, `:453-477`).
 
-**Контрпример** (`replay-broker-grant.ts`): `todo add` в `turn_1` → `turn_2`, `todo list` → пусто.
+**Контрпример** (`replay-broker-grant.mjs`): `todo add` в `turn_1` → `turn_2`, `todo list` → пусто.
 
 **Что видит владелец.** План многоходовой работы модель теряет на границе хода.
 
@@ -198,7 +198,7 @@ F1 reproduced: the reply went out, the outcome stays undelivered and is offered 
 поэтому `trace` получает `step.completed` на микрозадачу позже, чем `message.completed`. То же у
 `turn.failed` и `session.failed` (`server.ts:634-654`).
 
-**Контрпример** (`replay-hook-order.ts`): `trace hook received: turn.started, step.started,
+**Контрпример** (`replay-hook-order.mjs`): `trace hook received: turn.started, step.started,
 message.appended, message.completed, step.completed, turn.completed, session.waiting`.
 
 **Что видит владелец.** Ничего; строки Trace одного хода лежат не в порядке событий.
@@ -215,31 +215,31 @@ message.appended, message.completed, step.completed, turn.completed, session.wai
 
 ## Покрытие обещаний описи
 
-| Вход | Обещание eve | Итог |
-|---|---|---|
-| 5 | Обработчик канала ждут, события по одному | проверено: `ChannelDelivery` (F1–F4) |
-| 5 | Ошибка обработчика логируется и глотается | держит, вне модели: `server.ts:409-411` ловит и пишет в журнал, как `eve/packages/eve/src/channel/adapter.ts:250-272`; состояния нет |
-| 5 | Состояние канала сохраняется после обработчика | держит, вне модели: `server.ts:408` сохраняет сессию после обработчика. `channel.state` меняют только помощники вопросов (`agent/lib/telegram-question.ts:208-219`, `:290`, `:412`), их зовут обработчики `input.*` и `turn.*` через `flushSettledTelegramQuestions`; без `input.requested` (iva-core его не шлёт, T2339) им нечего менять, и гонки записи нет |
-| 5 | Склейка, `steer`, политика по умолчанию, `reject` | вне охвата этой задачи: входящая очередь — INBOX (T2338), Bridge — `QueueDrain.tla` |
-| 5 | `respond()` | вне охвата: вопросы посреди хода — INPUT-QUESTION (T2339) |
-| 5 | `clear()` | вне охвата: нет состояния (ответ без действия), Ива не вызывает |
-| 5 | Отмена из `/stop`, сброс посреди хода | вне охвата: жизнь сессии и хода — SESSION-TURN (T2337); отзыв гранта при отмене — `BrokerGrant` |
-| 7 | `extractBearerToken`, обход стратегий, `UnauthenticatedError`, `localDev`, `placeholderAuth`, `vercelOidc` | вне охвата: нет состояния. `packages/iva-core/src/auth.ts:1-80` — чистые функции одного запроса: ни модульных переменных, ни записи между запросами; `routeAuth` (:61-80) — проход по списку. Отличия «изменено» из описи (голый 401 без JSON, `localDev` требует loopback в `Host`) — разница вывода одного вызова, не порядка; их держат тесты `agent/lib/eve-auth.test.ts` (`npm run test:security`) |
-| 8 | Webhook, секрет, разбор апдейта | держит, вне модели: нет состояния (`packages/iva-core/src/telegram.ts:887-904`) |
-| 8 | Якорь беседы в группах | держит (`telegram.ts:771-780`); карта токенов — `sessions.ts`, задача SESSION-TURN (T2337), сторона Ивы — `GroupAndAssignments.tla` |
-| 8 | Отбрасывание сообщений ботов | вне модели: фильтр без состояния, держит фильтр Ивы `agent/lib/telegram-inbound.ts:251` |
-| 8 | Reply на бота, кнопки HITL, `input.requested`/`input.resolved` | вне охвата: INPUT-QUESTION (T2339); сторона Ивы — `ButtonTap.tla`, `TelegramProgress.tla` |
-| 8 | Авторизация связей `authorization.*` | вне охвата: событий нет, состояния нет; связи — вход 9 |
-| 8 | Вложения `fetchFile`, `receive()` | вне охвата: Ива не использует (`uploadPolicy: "disabled"`, `agent/channels/telegram.ts:596`); отправка файлов — `SendFileFallback.tla` |
-| 8 | Сообщение о ходе и черновик под порядком событий | проверено: `ChannelDelivery` (заявка и черновик, F2, F3); само сообщение-статус — `ProgressMessage.tla`, `TelegramProgress.tla` при доставке по одному; стоп черновика — `DraftStop.tla` |
-| 11 | Хуки по типу и `*` | держит, вне модели: `server.ts:361-368` |
-| 11 | Ожидание и порядок хуков | проверено: `HookOrder` (F7) |
-| 11 | `meta` события | вне охвата: Ива `meta` не читает, состояния нет |
-| 11 | `subagent.event` | вне охвата: событие не шлётся, субагентов нет |
-| 20, P2 | Грант на ход: выдача, отзыв при отмене и в конце, срок 30 минут, `abort` | проверено: `BrokerGrant` (`NoToolAfterEnd`, `TokenDiesWithTurn` держат; F5) |
-| 3, P2 | `todo` сессии | проверено: `BrokerGrant` (F6) |
-| 3 | `stepIndex` у `actions.requested` | находка F8 без модели (постоянное значение, не машина) |
-| P2 | Состояние канала в сессии | см. строку входа 5 о сохранении: держит |
+| Вход   | Обещание eve                                                                                               | Итог                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5      | Обработчик канала ждут, события по одному                                                                  | проверено: `ChannelDelivery` (F1–F4)                                                                                                                                                                                                                                                                                                                                                                    |
+| 5      | Ошибка обработчика логируется и глотается                                                                  | держит, вне модели: `server.ts:409-411` ловит и пишет в журнал, как `eve/packages/eve/src/channel/adapter.ts:250-272`; состояния нет                                                                                                                                                                                                                                                                    |
+| 5      | Состояние канала сохраняется после обработчика                                                             | держит, вне модели: `server.ts:408` сохраняет сессию после обработчика. `channel.state` меняют только помощники вопросов (`agent/lib/telegram-question.ts:208-219`, `:290`, `:412`), их зовут обработчики `input.*` и `turn.*` через `flushSettledTelegramQuestions`; без `input.requested` (iva-core его не шлёт, T2339) им нечего менять, и гонки записи нет                                          |
+| 5      | Склейка, `steer`, политика по умолчанию, `reject`                                                          | вне охвата этой задачи: входящая очередь — INBOX (T2338), Bridge — `QueueDrain.tla`                                                                                                                                                                                                                                                                                                                     |
+| 5      | `respond()`                                                                                                | вне охвата: вопросы посреди хода — INPUT-QUESTION (T2339)                                                                                                                                                                                                                                                                                                                                               |
+| 5      | `clear()`                                                                                                  | вне охвата: нет состояния (ответ без действия), Ива не вызывает                                                                                                                                                                                                                                                                                                                                         |
+| 5      | Отмена из `/stop`, сброс посреди хода                                                                      | вне охвата: жизнь сессии и хода — SESSION-TURN (T2337); отзыв гранта при отмене — `BrokerGrant`                                                                                                                                                                                                                                                                                                         |
+| 7      | `extractBearerToken`, обход стратегий, `UnauthenticatedError`, `localDev`, `placeholderAuth`, `vercelOidc` | вне охвата: нет состояния. `packages/iva-core/src/auth.ts:1-80` — чистые функции одного запроса: ни модульных переменных, ни записи между запросами; `routeAuth` (:61-80) — проход по списку. Отличия «изменено» из описи (голый 401 без JSON, `localDev` требует loopback в `Host`) — разница вывода одного вызова, не порядка; их держат тесты `agent/lib/eve-auth.test.ts` (`npm run test:security`) |
+| 8      | Webhook, секрет, разбор апдейта                                                                            | держит, вне модели: нет состояния (`packages/iva-core/src/telegram.ts:887-904`)                                                                                                                                                                                                                                                                                                                         |
+| 8      | Якорь беседы в группах                                                                                     | держит (`telegram.ts:771-780`); карта токенов — `sessions.ts`, задача SESSION-TURN (T2337), сторона Ивы — `GroupAndAssignments.tla`                                                                                                                                                                                                                                                                     |
+| 8      | Отбрасывание сообщений ботов                                                                               | вне модели: фильтр без состояния, держит фильтр Ивы `agent/lib/telegram-inbound.ts:251`                                                                                                                                                                                                                                                                                                                 |
+| 8      | Reply на бота, кнопки HITL, `input.requested`/`input.resolved`                                             | вне охвата: INPUT-QUESTION (T2339); сторона Ивы — `ButtonTap.tla`, `TelegramProgress.tla`                                                                                                                                                                                                                                                                                                               |
+| 8      | Авторизация связей `authorization.*`                                                                       | вне охвата: событий нет, состояния нет; связи — вход 9                                                                                                                                                                                                                                                                                                                                                  |
+| 8      | Вложения `fetchFile`, `receive()`                                                                          | вне охвата: Ива не использует (`uploadPolicy: "disabled"`, `agent/channels/telegram.ts:596`); отправка файлов — `SendFileFallback.tla`                                                                                                                                                                                                                                                                  |
+| 8      | Сообщение о ходе и черновик под порядком событий                                                           | проверено: `ChannelDelivery` (заявка и черновик, F2, F3); само сообщение-статус — `ProgressMessage.tla`, `TelegramProgress.tla` при доставке по одному; стоп черновика — `DraftStop.tla`                                                                                                                                                                                                                |
+| 11     | Хуки по типу и `*`                                                                                         | держит, вне модели: `server.ts:361-368`                                                                                                                                                                                                                                                                                                                                                                 |
+| 11     | Ожидание и порядок хуков                                                                                   | проверено: `HookOrder` (F7)                                                                                                                                                                                                                                                                                                                                                                             |
+| 11     | `meta` события                                                                                             | вне охвата: Ива `meta` не читает, состояния нет                                                                                                                                                                                                                                                                                                                                                         |
+| 11     | `subagent.event`                                                                                           | вне охвата: событие не шлётся, субагентов нет                                                                                                                                                                                                                                                                                                                                                           |
+| 20, P2 | Грант на ход: выдача, отзыв при отмене и в конце, срок 30 минут, `abort`                                   | проверено: `BrokerGrant` (`NoToolAfterEnd`, `TokenDiesWithTurn` держат; F5)                                                                                                                                                                                                                                                                                                                             |
+| 3, P2  | `todo` сессии                                                                                              | проверено: `BrokerGrant` (F6)                                                                                                                                                                                                                                                                                                                                                                           |
+| 3      | `stepIndex` у `actions.requested`                                                                          | находка F8 без модели (постоянное значение, не машина)                                                                                                                                                                                                                                                                                                                                                  |
+| P2     | Состояние канала в сессии                                                                                  | см. строку входа 5 о сохранении: держит                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Что модели не покрывают
 

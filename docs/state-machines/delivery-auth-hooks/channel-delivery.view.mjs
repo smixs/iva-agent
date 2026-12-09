@@ -7,8 +7,10 @@ const TURN = {
   ended: "кончился",
 };
 
-const busy = (v) => Object.values(v.h).some((byTurn) =>
-  Object.values(byTurn).some((pc) => pc !== "off" && pc !== "done"));
+const busy = (v) =>
+  Object.values(v.h).some((byTurn) =>
+    Object.values(byTurn).some((pc) => pc !== "off" && pc !== "done"),
+  );
 
 const turnOf = (from, to) => {
   for (const t of [1, 2]) {
@@ -24,17 +26,24 @@ const turnOf = (from, to) => {
 export const title = "Доставка событий хода в канал Telegram";
 
 export const state = (v) => {
-  const chat = v.rec.st === "running" ? `чат занят ходом ${v.rec.turn}` : "чат свободен";
-  const drafts = [1, 2].filter((t) => v.draft[t] === "open").map((t) => `черновик ${t}`);
+  const chat =
+    v.rec.st === "running" ? `чат занят ходом ${v.rec.turn}` : "чат свободен";
+  const drafts = [1, 2]
+    .filter((t) => v.draft[t] === "open")
+    .map((t) => `черновик ${t}`);
   return [
     `ход 1 ${TURN[v.core[1]]}, ход 2 ${TURN[v.core[2]]}`,
-    [chat, ...drafts, busy(v) ? "обработчики работают" : "обработчики молчат"].join(", "),
+    [
+      chat,
+      ...drafts,
+      busy(v) ? "обработчики работают" : "обработчики молчат",
+    ].join(", "),
   ];
 };
 
 export const group = (v) => (busy(v) ? "обработчики работают" : "тихо");
 
-export const colors = { "обработчики работают": "orange", "тихо": "teal" };
+export const colors = { "обработчики работают": "orange", тихо: "teal" };
 
 export const step = (action, from, to) => {
   const t = turnOf(from, to);

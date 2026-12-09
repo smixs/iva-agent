@@ -4,7 +4,7 @@
 //   F5: a live turn older than 30 minutes: verifyGrant answers null, the HTTP route answers 401.
 //   F6: an item added with the todo tool in one turn is gone in the next turn of the same session.
 //
-// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-broker-grant.ts
+// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-broker-grant.mjs
 // Exit 1 when both findings reproduce, 0 when neither does, 2 when only one does.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,10 +12,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
-const { ToolBroker } = await import(join(repo, "packages/iva-core/src/tool-broker.ts"));
+const { ToolBroker } = await import(
+  join(repo, "packages/iva-core/src/tool-broker.ts")
+);
 const spillDir = mkdtempSync(join(tmpdir(), "iva-replay-broker-"));
 const broker = new ToolBroker({ spillDir });
-const grantFor = (turnId: string) =>
+const grantFor = (turnId) =>
   broker.issueGrant({
     sessionId: "s1",
     turnId,
@@ -35,23 +37,36 @@ try {
   Date.now = () => realNow() + 31 * 60_000;
   const after31 = broker.verifyGrant(live.token) !== null;
   Date.now = realNow;
-  console.log(`F5: turn_0 is still live; verifyGrant at start = ${String(atStart)}, after 31 min = ${String(after31)}`);
+  console.log(
+    `F5: turn_0 is still live; verifyGrant at start = ${String(atStart)}, after 31 min = ${String(after31)}`,
+  );
   if (atStart && !after31) {
-    console.log("F5 reproduced: the ACP agent's tool calls of a live 31-minute turn get 401");
+    console.log(
+      "F5 reproduced: the ACP agent's tool calls of a live 31-minute turn get 401",
+    );
     found++;
   }
   broker.revokeGrant(live.token);
 
   // F6
   const first = grantFor("turn_1");
-  await broker.executeTool(first, "todo", { action: "add", text: "send the report" });
-  const listed1 = (await broker.executeTool(first, "todo", { action: "list" })).output as { items: unknown[] };
+  await broker.executeTool(first, "todo", {
+    action: "add",
+    text: "send the report",
+  });
+  const listed1 = (await broker.executeTool(first, "todo", { action: "list" }))
+    .output;
   broker.revokeGrant(first.token);
   const second = grantFor("turn_2");
-  const listed2 = (await broker.executeTool(second, "todo", { action: "list" })).output as { items: unknown[] };
-  console.log(`F6: todo items in turn_1 = ${String(listed1.items.length)}, in turn_2 = ${String(listed2.items.length)}`);
+  const listed2 = (await broker.executeTool(second, "todo", { action: "list" }))
+    .output;
+  console.log(
+    `F6: todo items in turn_1 = ${String(listed1.items.length)}, in turn_2 = ${String(listed2.items.length)}`,
+  );
   if (listed1.items.length === 1 && listed2.items.length === 0) {
-    console.log("F6 reproduced: the session checklist does not survive the end of a turn");
+    console.log(
+      "F6 reproduced: the session checklist does not survive the end of a turn",
+    );
     found++;
   }
 } finally {

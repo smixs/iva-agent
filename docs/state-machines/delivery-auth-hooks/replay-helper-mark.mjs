@@ -5,11 +5,17 @@
 // the reply through the Outbox before noteHelperReply (:862, :879-902), turn.completed calls
 // finishHelperOutcomes first (:699-702). Telegram I/O is a short sleep.
 //
-// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-helper-mark.ts
+// Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-helper-mark.mjs
 // Prints the handler order and whether the helper outcome was marked delivered.
 // Exit 0: the outcome is marked (eve's behaviour). Exit 1: it is not (finding F1 reproduced).
 import "../../../scripts/lib/ts-esm-hooks.ts";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,12 +30,22 @@ symlinkSync(join(repo, "node_modules"), join(appDir, "node_modules"));
 
 const s = await import(join(repo, "agent/lib/helper-store.ts"));
 const chat = { id: "41", threadId: null };
-const added = await s.addHelper({ task: "Find the document", may: "", chat }, 1000);
+const added = await s.addHelper(
+  { task: "Find the document", may: "", chat },
+  1000,
+);
 if (!added.ok) throw new Error("helper not added");
 const row = await s.finalizeHelper(
   added.row.id,
   { kind: "pending", createdAt: 1000 },
-  { outcome: "done", summary: "Document found", reason: null, model: "fixture", steps: 1, tokens: 12 },
+  {
+    outcome: "done",
+    summary: "Document found",
+    reason: null,
+    model: "fixture",
+    steps: 1,
+    tokens: 12,
+  },
   2000,
 );
 if (!row) throw new Error("helper not finalized");
@@ -108,11 +124,17 @@ export default defineChannel({
 `,
 );
 
-const replayLog: string[] = [];
-(globalThis as Record<string, unknown>).__replayLog = replayLog;
-const { startIvaServer } = await import(join(repo, "packages/iva-core/src/server.ts"));
-const srv = await startIvaServer({ rootDir: appDir, host: "127.0.0.1", port: 0 });
-let code = 2;
+const replayLog = [];
+globalThis.__replayLog = replayLog;
+const { startIvaServer } = await import(
+  join(repo, "packages/iva-core/src/server.ts")
+);
+const srv = await startIvaServer({
+  rootDir: appDir,
+  host: "127.0.0.1",
+  port: 0,
+});
+let code;
 try {
   const res = await fetch(`http://127.0.0.1:${String(srv.port)}/replay/send`, {
     method: "POST",
@@ -120,18 +142,31 @@ try {
     body: JSON.stringify({ message: "What did the helper find?" }),
   });
   if (!res.ok) throw new Error(`send failed: ${String(res.status)}`);
-  for (let i = 0; i < 100 && !replayLog.includes("message.completed: reply delivered, noteHelperReply"); i++)
+  for (
+    let i = 0;
+    i < 100 &&
+    !replayLog.includes("message.completed: reply delivered, noteHelperReply");
+    i++
+  )
     await new Promise((r) => setTimeout(r, 50));
   await new Promise((r) => setTimeout(r, 200));
   const after = await s.getHelper(row.id);
   replayLog.forEach((line, i) => console.log(`${String(i + 1)}. ${line}`));
-  console.log(`helper ${row.id} deliveredAt = ${String(after?.deliveredAt ?? null)}`);
-  const { helperOutcomesMarkdown } = await import(join(repo, "agent/lib/helper-outcome.ts"));
-  console.log(`next turn's instruction (agent/instructions/41-helper-outcomes.ts): ${await helperOutcomesMarkdown(chat) || "(empty)"}`);
+  console.log(
+    `helper ${row.id} deliveredAt = ${String(after?.deliveredAt ?? null)}`,
+  );
+  const { helperOutcomesMarkdown } = await import(
+    join(repo, "agent/lib/helper-outcome.ts")
+  );
+  console.log(
+    `next turn's instruction (agent/instructions/41-helper-outcomes.ts): ${(await helperOutcomesMarkdown(chat)) || "(empty)"}`,
+  );
   code = after?.deliveredAt == null ? 1 : 0;
-  console.log(code === 1
-    ? "F1 reproduced: the reply went out, the outcome stays undelivered and is offered again next turn"
-    : "outcome marked delivered");
+  console.log(
+    code === 1
+      ? "F1 reproduced: the reply went out, the outcome stays undelivered and is offered again next turn"
+      : "outcome marked delivered",
+  );
 } finally {
   await srv.close();
   rmSync(appDir, { recursive: true, force: true });
