@@ -3,9 +3,12 @@
 // server.ts:958-983 serves an ACP tool call.
 //   F5: a live turn older than 30 minutes: verifyGrant answers null, the HTTP route answers 401.
 //   F6: an item added with the todo tool in one turn is gone in the next turn of the same session.
+// Also the rules the code keeps (BrokerGrant NoToolAfterEnd, TokenDiesWithTurn): after revokeGrant
+// (end of turn or cancel) the token no longer verifies and executeTool refuses a call already let in.
 //
 // Run from the repository root with node_modules installed: node docs/state-machines/delivery-auth-hooks/replay-broker-grant.mjs
-// Exit 1 when both findings reproduce, 0 when neither does, 2 when only one does.
+// Exit 3 when a kept rule breaks; otherwise 1 when both findings reproduce, 0 when neither does,
+// 2 when only one does.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,7 +33,22 @@ const grantFor = (turnId) =>
 
 const realNow = Date.now;
 let found = 0;
+let kept = true;
 try {
+  // NoToolAfterEnd, TokenDiesWithTurn: a call verified before the end runs after it.
+  const ending = grantFor("turn_e");
+  const letIn = broker.verifyGrant(ending.token);
+  broker.revokeGrant(ending.token);
+  const late = await broker.executeTool(letIn, "todo", { action: "list" });
+  const tokenDead = broker.verifyGrant(ending.token) === null;
+  console.log(
+    `kept rules: token after revoke verifies = ${String(!tokenDead)}, late call refused = ${String(late.isError)}`,
+  );
+  if (!tokenDead || !late.isError) {
+    console.log("BROKEN: a tool runs or a token works after its turn ended");
+    kept = false;
+  }
+
   // F5
   const live = grantFor("turn_0");
   const atStart = broker.verifyGrant(live.token) !== null;
@@ -73,4 +91,4 @@ try {
   Date.now = realNow;
   rmSync(spillDir, { recursive: true, force: true });
 }
-process.exit(found === 2 ? 1 : found === 0 ? 0 : 2);
+process.exit(!kept ? 3 : found === 2 ? 1 : found === 0 ? 0 : 2);

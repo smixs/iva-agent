@@ -114,8 +114,9 @@ sh specs/delivery-auth-hooks-check.sh
 ## Как читать результат
 
 Каждый результат TLC читай скиллом `/statechart`: нарушение правила он показывает кратчайшим
-путём словами, зелёный прогон — картой состояний. Подписи для ChannelDelivery лежат в
-`docs/state-machines/delivery-auth-hooks/channel-delivery.view.mjs` (передай их как вид).
+путём словами, зелёный прогон — картой состояний. Подписи лежат в
+`docs/state-machines/delivery-auth-hooks/{channel-delivery,broker-grant,hook-order}.view.mjs`
+(передай как вид); отчёты на коммите сверки — `docs/state-machines/delivery-auth-hooks/charts/`.
 
 Настоящая ошибка или ошибка модели: воспроизведи путь на коде. Для находок есть готовые
 скрипты, им нужен установленный `node_modules`:
@@ -128,9 +129,17 @@ node docs/state-machines/delivery-auth-hooks/replay-broker-grant.mjs     # F5, F
 node docs/state-machines/delivery-auth-hooks/replay-hook-order.mjs       # F7
 ```
 
-Выход 1 — находка воспроизводится на коде, 0 — код ведёт себя как eve. Если TLC показывает
-новый путь, которого скрипт не повторяет, считай модель неверной, пока не повторишь путь на
-коде по шагу на действие.
+Выход 1 — находка воспроизводится на коде, 0 — код ведёт себя как eve. `replay-broker-grant.mjs`
+сначала проверяет правила, которые код держит (`NoToolAfterEnd`, `TokenDiesWithTurn`): выход 3 —
+правка их сломала. Если TLC показывает новый путь, которого скрипт не повторяет, считай модель
+неверной, пока не повторишь путь на коде по шагу на действие.
+
+Пример, как ловится поломка (проверено при создании скилла на `75548b70`): из `executeTool`
+убрали проверку `grant.abortController.signal.aborted` (`tool-broker.ts:361-363`). Сверка
+охвата показывает `packages/iva-core/src/tool-broker.ts | 3 ---`; действие модели с этой ссылкой —
+`AcpExecute`, его вариант без проверки — `Mutant = "no-abort-check"`, и
+`BrokerGrant-no-abort-check.cfg` красный по `NoToolAfterEnd`; `replay-broker-grant.mjs` на этом
+коде печатает `BROKEN: a tool runs or a token works after its turn ended` и выходит с 3.
 
 ## Когда правка намеренная
 
