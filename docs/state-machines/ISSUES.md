@@ -151,6 +151,7 @@ zenbook. Где находка взята из `findings/*.md`, повтор —
   `harness/semantic-errors/rules/model-provider.ts:29`.
 - **Повтор.** `sed -n 708,735p packages/iva-core/src/server.ts; sed -n 450,455p agent/hooks/trace.ts; sed -n 56,74p agent/lib/model-auth.ts; sed -n 6,9p agent/lib/model-response.ts`.
 - **Источник.** сверка T2377 (источник: Neon, SM-11); ENGINE вход 1 «Семантика сбоя модели».
+- **Статус.** вернули в T2433 (`packages/iva-core/src/tool-loop.ts`, `packages/iva-core/src/server.ts`, `packages/iva-core/src/types.ts`; обратный тест `scripts/iva-core-model-failure-details.test.ts`). `agent/lib/model-response.ts` снят в T2391 (`670c89b7`, I-01) — пустой ответ читают `agent/lib/helper-snapshot.ts:73-75` и `scripts/lib/reminder-turn.ts:247-250`, а `details.semanticErrorId = "empty-model-response"` сохранён в событии `turn.failed`.
 
 ### I-77. Откат незавершённого хода при отмене выкинут — 2
 

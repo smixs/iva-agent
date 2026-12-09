@@ -330,8 +330,10 @@ export interface ChannelEventMap {
     readonly turnId: string;
     readonly sequence?: number;
     readonly sessionId?: string;
+    readonly code?: string;
     readonly message: string;
     readonly error?: string | { readonly code?: string; readonly message?: string; readonly retryable?: boolean };
+    readonly details?: Readonly<Record<string, unknown>>;
     readonly recoverable?: boolean;
     readonly outcome?: TurnOutcome;
   };
@@ -350,8 +352,10 @@ export interface ChannelEventMap {
   readonly "session.failed": {
     readonly sessionId: string;
     readonly turnId?: string;
+    readonly code?: string;
     readonly message: string;
-    readonly error?: string | { readonly code?: string; readonly message?: string };
+    readonly error?: string | { readonly code?: string; readonly message?: string; readonly retryable?: boolean };
+    readonly details?: Readonly<Record<string, unknown>>;
   };
   readonly "session.compacted": {
     readonly sessionId?: string;

@@ -82,7 +82,6 @@ test("D6a: сбой пересказчика (529/таймаут/пустой о
     const events: { type: string }[] = [];
     let calls = 0;
     let mode: "throw" | "empty" | "ok" = "throw";
-    let reply = "ok";
     const model = {
       specificationVersion: "v3",
       provider: "test",
@@ -100,14 +99,11 @@ test("D6a: сбой пересказчика (529/таймаут/пустой о
         });
       },
       doStream() {
-        const text = reply;
         const stream = new ReadableStream({
           start(c) {
-            if (text) {
-              c.enqueue({ type: "text-start", id: "t1" });
-              c.enqueue({ type: "text-delta", id: "t1", delta: text });
-              c.enqueue({ type: "text-end", id: "t1" });
-            }
+            c.enqueue({ type: "text-start", id: "t1" });
+            c.enqueue({ type: "text-delta", id: "t1", delta: "ok" });
+            c.enqueue({ type: "text-end", id: "t1" });
             c.enqueue({ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage });
             c.close();
           },
@@ -164,10 +160,8 @@ test("D6a: сбой пересказчика (529/таймаут/пустой о
     const callsAfterFail = calls;
 
     // Повтор на том же размере истории (без роста) не дёргает пересказчик снова.
-    reply = "";
-    await run(initial, "turn_2_same_size");
+    await run(initial.slice(0, -1), "turn_2_same_size");
     assert.equal(calls, callsAfterFail, "автосвёртка ждёт роста истории после провала");
-    reply = "ok";
 
     // История выросла — пересказчик пробует снова; пустой ответ тоже отклоняется.
     mode = "empty";
