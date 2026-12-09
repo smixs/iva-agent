@@ -16,24 +16,27 @@ const SPILL_HEAD_CHARS = 8_000;
 const SPILL_TAIL_CHARS = 3_000;
 const TOOL_OUTPUT_SPILL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
-function cleanupToolOutputSpills(spillDir: string): void {
+function cleanupToolOutputSpills(spillDir: string): number {
   const cutoff = Date.now() - TOOL_OUTPUT_SPILL_RETENTION_MS;
   let entries;
   try {
     entries = readdirSync(spillDir, { withFileTypes: true });
   } catch {
-    return;
+    return 0;
   }
+  let removed = 0;
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(".txt")) continue;
     const filePath = join(spillDir, entry.name);
     try {
       if (statSync(filePath).mtimeMs >= cutoff) continue;
       rmSync(filePath, { force: true });
+      removed += 1;
     } catch {
       continue;
     }
   }
+  return removed;
 }
 
 export interface CompactToolSpec {
@@ -261,7 +264,12 @@ export class ToolBroker {
 
   constructor(options: { readonly spillDir: string }) {
     this.spillDir = options.spillDir;
-    cleanupToolOutputSpills(this.spillDir);
+    this.cleanupSpillOutputs();
+  }
+
+  private cleanupSpillOutputs(): void {
+    const removed = cleanupToolOutputSpills(this.spillDir);
+    if (removed > 0) console.log(`[iva-core] tool-output spill cleanup removed ${removed} stale file(s)`);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -427,7 +435,7 @@ export class ToolBroker {
     const rawOutputError = readOutputError(rawOutObj);
     const isError = threw || rawOutObj?.isError === true || rawOutputError !== null;
 
-    cleanupToolOutputSpills(this.spillDir);
+    this.cleanupSpillOutputs();
     const boundedOutput = capToolOutputWithSpill(output, {
       spillDir: this.spillDir,
       toolName,
