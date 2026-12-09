@@ -547,6 +547,7 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
   `agent/` и `scripts/` нет.
 - **Повтор.** `sed -n 131,159p packages/iva-core/src/tool-broker.ts; git grep -n tool-outputs 9c3671b5 -- agent scripts packages` (только `server.ts:398`).
 - **Источник.** сверка T2377 (источник: Neon, NEW-04); ENGINE P2 «Сброс крупных ответов инструментов».
+- **Статус.** вернули в T2436: spill-файлы `.txt` в `data/tool-outputs/` старше 7 суток удаляются при запуске `ToolBroker` и после каждого выполнения инструмента; свежий файл хода остаётся читаемым (`scripts/iva-core-tool-spill-cleanup.test.ts`). Схема обёртки `truncated` не менялась.
 
 ## web_fetch
 
