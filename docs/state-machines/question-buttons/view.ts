@@ -17,12 +17,11 @@ const PLACES: Record<string, string> = {
   newTurn: "Новый ход идёт с выбором Сергея",
   done: "Итог в чате",
   guessed: "Итог без вопроса, Ива решила сама",
-  oldQuestion: "В чате вопрос с кнопками со времён eve",
-  lost: "Нажатие принято и пропало, ход стоит",
+  lost: "Ответ принят и пропал, ход стоит",
 };
 
 export const title =
-  "Ива спрашивает с кнопками, Сергей жмёт, работа продолжается";
+  "Ива спрашивает с кнопками, Сергей жмёт или пишет ответ, работа продолжается";
 
 export const state = (v: Vars): string[] => [LANES[v.engine], PLACES[v.phase]];
 
@@ -37,15 +36,18 @@ const STEPS: Record<string, string> = {
   SolveAlone: "Ива справляется сама",
   NeedChoice: "нужен выбор Сергея",
   AskMidTurn: "Ива задаёт вопрос, ход паркуется",
-  GuessWithoutAsking: "инструмента вопроса нет (input-question F1, I-15)",
   AskWithButtons: "Ива пишет вопрос с кнопками в ответе",
-  TapMidTurn: "Сергей жмёт, ответ доходит до хода",
   TapButton: "Сергей жмёт, Bridge ставит отметку",
   TapBecomesMessage: "нажатие становится сообщением",
   FinishResumed: "Ива пишет итог с ответом",
   FinishNewTurn: "Ива пишет итог с выбором",
-  TapOldQuestion:
-    "Сергей жмёт, ядро отвечает «принято» и выбрасывает (input-question F2, I-16)",
 };
 
-export const step = (action: string): string | null => STEPS[action] ?? null;
+export const step = (action: string, from: Vars): string | null => {
+  if (action === "TapMidTurn" || action === "TypeMidTurn") {
+    return from.engine === "eve"
+      ? "Сергей жмёт кнопку или отвечает reply, ответ доходит до хода"
+      : "Сергей жмёт кнопку, отвечает reply или пишет в чат, ответ доходит до хода";
+  }
+  return STEPS[action] ?? null;
+};
