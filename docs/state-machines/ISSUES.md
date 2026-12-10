@@ -236,15 +236,23 @@ I-09 и I-10 (оценка 1) — в таблице в конце файла.
 
 ## Вопрос владельцу (HITL)
 
-I-15…I-18 закрыты в T2572 по решению владельца «вернуть»: `ask_question` снова виден модели,
-открытый вопрос durable-живёт в `session.pendingInputs`, кнопка/reply/обычный текст закрывают
-его через `respond()`, а продолжение получает ответ как `tool-result` того же вызова. Проверка —
+Решение владельца **W1180** (10.12.2026, просьба R299): «Q1 (вернуть Иве вопросы с кнопками): вариант 1, вернуть».
+
+I-15…I-18 закрыты в R299-A / T2572 (коммит `08e55e4c`, merge `7e83a0e4`): `ask_question` снова
+виден модели, открытый вопрос durable-живёт в `session.pendingInputs`, нажатие кнопки `eve:<n>`,
+reply или обычный текст в чат закрывают его через `respond()` / `acceptInputResponses()`, а
+продолжение получает ответ как `tool-result` того же вызова. Находка **I-19** (HTTP
+`POST /eve/v1/session/:id` не читает `inputResponses`, оценка 1) остаётся открытой в таблице
+«Оценка 1» в конце файла: HTTP-клиенты Ивы `inputResponses` не шлют, тело маршрута по-прежнему
+читается как `message`/`turnPolicy` (`packages/iva-core/src/server.ts:1658-1676`). Проверка —
 `sh specs/input-question-check.sh`, `node specs/input-question-replay.ts`,
 `node --test scripts/iva-core-input-question.test.ts` (включая обрыв продолжения после
-уже принятого ответа). Ниже оставлен исторический разбор
-состояния до возврата; строки повтора с `FINDING`/`REPRODUCED` относятся к before-состоянию.
+уже принятого ответа); перерисованная схема — `docs/state-machines/question-buttons.md`
+(`sh docs/state-machines/build-chart.sh question-buttons`). Ниже оставлен исторический разбор
+состояния до возврата (`1769793c`); строки повтора с `FINDING`/`REPRODUCED` относятся к
+before-состоянию.
 
-### I-15 (закрыто в T2572). Ива не может спросить с кнопками: `ask_question` выкинут — 5
+### I-15 (закрыто в T2572, `08e55e4c`). Ива не может спросить с кнопками: `ask_question` выкинут — 5
 
 - **Для Сергея.** Ива спрашивает обычным текстом, ответ приходит новым ходом без связи с
   вопросом; кнопок выбора нет.
@@ -254,10 +262,16 @@ I-15…I-18 закрыты в T2572 по решению владельца «в�
   `harness/tools.ts:61-70`, `harness/tool-loop.ts:2840-2892`.
 - **Повтор.** `sh specs/input-question-check.sh` → `FINDING F1 InputQuestion: NoGuessWhenAsking violated`;
   `node specs/input-question-replay.ts` → `REPRODUCED F1`.
+- **Статус.** закрыто в R299-A / T2572 (`08e55e4c`, merge `7e83a0e4`, решение W1180): `ask_question`
+  включён в `listTools` (`packages/iva-core/src/tool-broker.ts:426-448`), грант несёт `onAskQuestion`
+  (`packages/iva-core/src/server.ts:976-1011`), шаг модели без `execute` паркует ход через
+  `extractAskQuestionCalls` и `registerPendingInputCalls` (`packages/iva-core/src/tool-loop.ts:428-438`,
+  `:860-864`, `packages/iva-core/src/server.ts:611-641`, `:1077-1081`); `InputQuestion.cfg` без
+  нарушений, `input-question-replay.ts` печатает `GONE F1`.
 - **Источник.** input-question F1; ENGINE вход 3 «`ask_question`», вход 8
   «`input.requested`/`input.resolved`», класс T2334 «`input.requested` / `input.resolved`»; **подтверждено Neon** (SM-01).
 
-### I-16 (закрыто в T2572). `respond()` подтверждает и выбрасывает ответ — 4 (8 при возврате HITL)
+### I-16 (закрыто в T2572, `08e55e4c`). `respond()` подтверждает и выбрасывает ответ — 4 (8 при возврате HITL)
 
 - **Для Сергея.** Нажатие старой кнопки `eve:` и reply на сообщение Ивы при прямом webhook
   гасят спиннер и пропадают молча.
@@ -267,10 +281,16 @@ I-15…I-18 закрыты в T2572 по решению владельца «в�
   `channel/channel-address.ts:169-174`, `harness/hitl/question-input-requests.ts:71-87`.
 - **Повтор.** `FINDING F2 InputQuestion-respond: AnswerNotLost violated`; `REPRODUCED F2`
   (`acks:1, messages:0, events:0`).
+- **Статус.** закрыто в R299-A / T2572 (`08e55e4c`, merge `7e83a0e4`, решение W1180): `Session.respond`
+  и `from(token).respond` передают ответы в `acceptInputResponses` (`packages/iva-core/src/server.ts:742-816`,
+  `:1483-1491`, `:1522-1536`), закрывают `pendingInputs`, шлют `input.resolved` и будят продолжение
+  (`completeInputBatch`, `:584-595`, `appendInputContinuationMessages`, `:695-727`); обычный текст
+  при открытом вопросе идёт через `freeformAnswerForMessage` (`server.ts:836-846`, `:1242-1250`).
+  `InputQuestion.cfg` без нарушений, `input-question-replay.ts` печатает `GONE F2`.
 - **Источник.** input-question F2; ENGINE вход 5 «`respond()`», вход 8 «Reply на бота →
   `respond()`»; **подтверждено Neon** (SM-01).
 
-### I-17 (закрыто в T2572). Кнопка `eve:<n>` не сопоставляется с вопросом — 3 (8 при возврате HITL)
+### I-17 (закрыто в T2572, `08e55e4c`). Кнопка `eve:<n>` не сопоставляется с вопросом — 3 (8 при возврате HITL)
 
 - **Для Сергея.** Сейчас ничего (вопросов нет); при возврате HITL каждое нажатие ушло бы с
   чужим `requestId`.
@@ -278,15 +298,23 @@ I-15…I-18 закрыты в T2572 по решению владельца «в�
   `deliver` — тождество (`:1024`), `resolveTelegramInputResponses` (`:660-687`) никто не зовёт.
   eve — `public/channels/telegram/telegramChannel.ts:746-762`, `hitl.ts:132-158`.
 - **Повтор.** `FINDING F3 InputQuestion-state: AnswerNotLost violated`; `REPRODUCED F3`.
+- **Статус.** закрыто в R299-A / T2572 (`08e55e4c`, merge `7e83a0e4`, решение W1180):
+  `resolveRecordInputResponses` вызывает `resolveTelegramInputResponses` по `record.channelState`
+  сессии (`packages/iva-core/src/server.ts:729-740`, `packages/iva-core/src/telegram.ts:660-687`),
+  съедает сопоставление кнопки/reply и очищает оставшиеся записи вопроса при закрытии
+  (`server.ts:763-779`). `InputQuestion.cfg` без нарушений, `input-question-replay.ts` печатает `GONE F3`.
 - **Источник.** input-question F3; ENGINE вход 8 «Кнопки HITL»; **подтверждено Neon** (SM-01, SM-24).
 
-### I-18 (закрыто в T2572). Нажатие в чате без сессии заводит пустую сессию — 2
+### I-18 (закрыто в T2572, `08e55e4c`). Нажатие в чате без сессии заводит пустую сессию — 2
 
 - **Для Сергея.** Старая кнопка `eve:` в чате, где сессия сброшена, заводит пустую сессию;
   следующее сообщение идёт в неё. Вреда данным нет.
 - **Код.** `respond()` для токена без сессии создаёт новую (`packages/iva-core/src/server.ts:924-932`);
   eve бросал «target session was not found» (`channel/channel-address.ts:124-127`).
 - **Повтор.** `node specs/input-question-replay.ts` → `REPRODUCED F4`.
+- **Статус.** закрыто в R299-A / T2572 (`08e55e4c`, merge `7e83a0e4`, решение W1180): `from(token).respond()`
+  при отсутствии активной сессии возвращает `status: "no_active_session"` и новую сессию не создаёт
+  (`packages/iva-core/src/server.ts:1522-1529`); `input-question-replay.ts` печатает `GONE F4`.
 - **Источник.** input-question F4 (вне описи T2336); **подтверждено Neon** (SM-01, внесено T2377 в ENGINE вход 5 «`respond()`»).
 
 ## Предел, свёртка, модель
@@ -800,7 +828,7 @@ R280-B это не проверял (ENGINE P2 «Цикл шагов»: «про
 | ---- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | I-09 | ничего: `session.started` читает только Trace                        | первое событие сессии — `turn.started` (`packages/iva-core/src/server.ts:527-532`); eve — `harness/emission.ts:85-87`                                                                                                                    | `ONLY=SessionTurn-find-F6-session-started sh specs/session-turn-check.sh`                                             | session-turn F6; вход 1; подтверждено Neon (SM-02)          |
 | I-10 | ничего: замер реплея в Trace мёртв, реплея нет                       | `message.received` не шлётся (`tool-loop.ts:318-322` идёт за `turn.started`); `agent/hooks/trace.ts:183-207`                                                                                                                             | `ONLY=SessionTurn-find-F7-message-received sh specs/session-turn-check.sh`                                            | session-turn F7; вход 1; подтверждено Neon (SM-02)          |
-| I-19 | ничего: HTTP-клиенты Ивы `inputResponses` не шлют                    | тело читается как `message`/`turnPolicy`, вместо ответа — ход с пустым сообщением (`server.ts:1051-1052`)                                                                                                                                | `sed -n 1051,1052p packages/iva-core/src/server.ts`                                                                   | вход 6 «`inputResponses`»                                   |
+| I-19 | открыто после T2572 (`08e55e4c`); сейчас ничего: HTTP-клиенты Ивы `inputResponses` не шлют | на `7e83a0e4` `POST /eve/v1/session/:id` по-прежнему читает только `message`/`turnPolicy` (`packages/iva-core/src/server.ts:1658-1676`, тело `:1666-1667`): `inputResponses` игнорируется, без `message` уходит ход с пустым сообщением (на `1769793c` — `:1051-1052`) | `sed -n 1658,1676p packages/iva-core/src/server.ts` | вход 6 «`inputResponses`» |
 | I-24 | ничего: Ива задаёт порог в двух местах одинаково                     | статический `compaction.thresholdPercent` не читается, порог — из резолвера (`server.ts:454-460`); Ива — `agent/agent.ts:105`, `:121`                                                                                                    | `git grep -n thresholdPercent 1769793c -- packages/iva-core/src/server.ts packages/iva-core/src/tool-loop.ts` — пусто | вход 1; подтверждено Neon (SM-12)                           |
 | I-25 | ничего: потолок сессии снят намеренно (`d86a661a`); мёртвые хвосты   | атрибут `iva_session_limit_auto_continue` (`agent/lib/telegram-inbound.ts:371`) не нужен; ветка `session-limit` в `scripts/lib/reminder-turn.ts` снята в T2391; `maxInputTokensPerSession` только в типе (`types.ts:589`)                     | `git grep -n iva_session_limit 1769793c -- packages/iva-core/src` — пусто                                             | вход 1 (2 строки), класс T2334; подтверждено Neon (SM-10)   |
 | I-26 | ничего: хвост тяжелее, пары вызов/результат целы                     | хвост хранит `tool`-сообщения (`compaction.ts:217-225`); eve — `harness/compaction.ts:398-420`                                                                                                                                           | `sed -n 217,225p packages/iva-core/src/compaction.ts`                                                                 | вход 19                                                     |
