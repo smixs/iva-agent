@@ -319,6 +319,17 @@ function buildAuth(msg: TelegramInboundMessage): TelegramInboundAuth | null {
     message_id: msg.messageId,
     user_id: u.id,
   };
+  // Derived only from the actual Telegram envelope, never from tool input.
+  const reply = asRecord(msg.raw.reply_to_message);
+  const replyFrom = asRecord(reply?.from);
+  const replyId = reply?.message_id;
+  const confirmText = typeof msg.raw.text === "string" ? msg.raw.text.trim().toLocaleLowerCase("ru") : "";
+  if ((confirmText === "да" || confirmText === "yes") &&
+      !msg.raw.forward_origin && !msg.raw.forward_date && !msg.raw.via_bot &&
+      !u.isBot && replyFrom?.is_bot === true &&
+      typeof replyId === "number" && Number.isSafeInteger(replyId) && replyId > 0) {
+    attributes.r1ct_reply_card_id = String(replyId);
+  }
   if (msg.chat.title !== undefined) attributes.chat_title = msg.chat.title;
   if (msg.messageThreadId !== undefined)
     attributes.message_thread_id = String(msg.messageThreadId);
