@@ -34,6 +34,7 @@ test("both trees accept exactly the same provider names, in the same order", () 
 // и в /menu, а берёт её рантайм из своей половины: разойдись они, пользователь согласился
 // бы с одной моделью, а работала бы другая — тот же раскол, что и с именем провайдера.
 test("both trees name the same model variable and the same default model", () => {
+  assert.equal(CATALOG.codex.def, "gpt-5.5");
   for (const name of MODEL_PROVIDER_NAMES) {
     const catalog = CATALOG[name];
     const authored = MODEL_PROVIDERS[name];

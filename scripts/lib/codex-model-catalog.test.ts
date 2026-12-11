@@ -88,17 +88,32 @@ test("catalog parser handles strings, nested wrappers, empty and malformed input
   );
 });
 
-test("model catalog and reasoning levels come from one HTTP request", async () => {
+test("one versioned request loads Astra and filters out rejected reasoning efforts", async () => {
   let requests = 0;
   const result = await listCodexModelCatalog({
     dataDir: "/unused",
     authHeadersFn: async () => ({ Authorization: "Bearer test" }),
-    fetchFn: async () => {
+    fetchFn: async (url) => {
       requests += 1;
+      assert.equal(
+        url,
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.177.1",
+      );
       return new Response(
         JSON.stringify({
           models: [
-            { model: "gpt-5.5", supported_reasoning_levels: ["low", "high"] },
+            {
+              slug: "gpt-6.3-astra",
+              supported_reasoning_levels: [
+                { effort: "low" },
+                { effort: "medium" },
+                { effort: "high" },
+                { effort: "xhigh" },
+                { effort: "max" },
+                { effort: "ultra" },
+                { effort: "persistent" },
+              ],
+            },
           ],
         }),
         { status: 200 },
@@ -107,6 +122,9 @@ test("model catalog and reasoning levels come from one HTTP request", async () =
   });
   assert.equal(requests, 1);
   assert.deepEqual(result, [
-    { id: "gpt-5.5", reasoningLevels: ["low", "high"] },
+    {
+      id: "gpt-6.3-astra",
+      reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+    },
   ]);
 });
