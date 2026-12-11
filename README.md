@@ -198,7 +198,22 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.15 · 26.11.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.17 · 12.12.2026 — expand the latest releases</b></summary>
+
+### 12.12.2026
+
+#### v0.5.17
+
+- 🧠 **GPT-6.3 Astra on a ChatGPT subscription**: pick `gpt-6.3-astra` in `/model` or `iva config` when your subscription offers it.
+
+### 02.12.2026
+
+#### v0.5.16
+
+- ✨ **Antigravity (Gemini ACP) as a primary model provider**: Gemini models (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` and the live subscription list) run natively via official unmodified `agy acp` with 1M context, `/think`, images, prompt caching and Iva's tools over MCP. Sign in with Google right inside `/model → Antigravity` without SSH.
+- 🧩 **Plugins section and declarative plugin screens in `/menu`**: browse, install, update, toggle and remove plugins in `/menu → Plugins`; plugins with `sh.iva/menu.json` render their own settings screen in Telegram.
+- 🧭 **Seven-section `/menu`**: Model, Chat, Memory, Connections, Plugins, Schedule and System replace the single long list.
+- 📊 **Anonymous daily roll call**: once a day Iva reports its version, update branch, OS, architecture, provider and catalog model from closed lists with no installation ID; `IVA_STATS=off` or `DO_NOT_TRACK=1` turns it off.
 
 ### 26.11.2026
 
