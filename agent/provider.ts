@@ -49,6 +49,7 @@ import {
 } from "./lib/model-provider.ts";
 import { CANONICAL_REASONING_EFFORTS as EFFORTS } from "../packages/reasoning-levels/index.ts";
 import { toolNameWireMiddleware } from "./lib/tool-wire-name.ts";
+import { geminiToolSignatureMiddleware } from "./lib/custom-gemini-tool-signature.ts";
 import { repeatGuardMiddleware } from "./lib/repeat-guard.ts";
 import { generateViaStream } from "./lib/generate-via-stream.ts";
 import { compactionUsageMiddleware, type UsageLabel } from "./lib/usage-tap.ts";
@@ -1148,7 +1149,7 @@ function makeBareTextModel(
     throw new Error(
       "MODEL_PROVIDER=custom requires CUSTOM_BASE_URL (OpenAI-compatible base, e.g. https://api.example.com/v1) — run: iva config",
     );
-  return createOpenAICompatible({
+  const compatible = createOpenAICompatible({
     name: `iva-${targetProvider}`,
     baseURL: endpoint.baseURL,
     apiKey: endpoint.apiKey,
@@ -1157,6 +1158,13 @@ function makeBareTextModel(
     // (agent/hooks/usage.ts) пуст. Включаем, чтобы провайдер отдавал расход в финальном чанке.
     includeUsage: true,
   })(model);
+  const middleware =
+    targetProvider === "custom"
+      ? geminiToolSignatureMiddleware(endpoint.baseURL!, model)
+      : undefined;
+  return middleware
+    ? wrapLanguageModel({ model: compatible, middleware })
+    : compatible;
 }
 
 // --- Рассуждение в истории хода: возвращаем там, где вендор его принимает ---------------------
