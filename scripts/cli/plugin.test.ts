@@ -2396,6 +2396,64 @@ test("add --trust answers the question, and a yes at the prompt does the same", 
   assert.equal((await readPluginsState(yes.data)).plugins[0].trusted, true);
 });
 
+test("add --trust trusts a plugin whose only trust surface is sh.iva code", async () => {
+  const root = home();
+  const build = buildStub();
+  const { cmdPlugin, printed, data } = commands(
+    root,
+    undefined,
+    undefined,
+    {},
+    build,
+  );
+
+  await cmdPlugin(["add", codePlugin("coded"), "--trust"]);
+
+  const [entry] = (await readPluginsState(data)).plugins;
+  assert.equal(entry.trusted, true);
+  assert.equal(pluginMode(entry), "full");
+  assert.deepEqual(build.calls, [{ requirePlugins: true }]);
+  assert.doesNotMatch(printed.join("\n"), /wants to run processes/u);
+});
+
+test("add --trust of a skills-only plugin stays untrusted because trust has nothing to permit", async () => {
+  const root = home();
+  const folder = join(world("skills-only"), "plain");
+  plantPlugin(folder, "plain");
+  const { cmdPlugin, data } = commands(
+    root,
+    undefined,
+    undefined,
+    {},
+    buildStub(),
+  );
+
+  await cmdPlugin(["add", folder, "--trust"]);
+
+  const [entry] = (await readPluginsState(data)).plugins;
+  assert.equal(entry.trusted, false);
+  assert.equal(pluginMode(entry), "no-processes");
+});
+
+test("a code-only plugin stays untrusted without --trust and is not asked about processes", async () => {
+  const root = home();
+  const { cmdPlugin, printed, data } = commands(
+    root,
+    undefined,
+    undefined,
+    {},
+    buildStub(),
+    { confirm: () => Promise.resolve(true) },
+  );
+
+  await cmdPlugin(["add", codePlugin("coded")]);
+
+  const [entry] = (await readPluginsState(data)).plugins;
+  assert.equal(entry.trusted, false);
+  assert.equal(pluginMode(entry), "no-processes");
+  assert.doesNotMatch(printed.join("\n"), /wants to run processes/u);
+});
+
 test("disable takes the units down, enable brings them back", async () => {
   const root = home();
   const units = unitWorld();
@@ -3292,6 +3350,40 @@ test("install-proposal installs the taken copy with trust, without a terminal, a
     [],
     "the taken copy and its source note are removed",
   );
+});
+
+test("install-proposal gives full mode to a plugin whose only trust surface is sh.iva code", async () => {
+  const root = home();
+  const draft = codePlugin("emoji-guard");
+  const digest12 = await takenProposal(root, draft);
+  const { texts, sends } = recordingSends();
+  const { cmdPlugin, data } = modelShell(root, sends, buildStub());
+
+  await cmdPlugin(["install-proposal", digest12]);
+
+  const [entry] = (await readPluginsState(data)).plugins;
+  assert.equal(entry.name, "emoji-guard");
+  assert.equal(entry.trusted, true);
+  assert.equal(pluginMode(entry), "full");
+  assert.deepEqual(texts, [
+    { chat: "42", text: "Plugin emoji-guard installed" },
+  ]);
+});
+
+test("install-menu gives full mode to a plugin whose only trust surface is sh.iva code", async () => {
+  const root = home();
+  const folder = codePlugin("emoji-guard");
+  const { screens, sends } = recordingSends();
+  const { cmdPlugin, data } = modelShell(root, sends, buildStub());
+
+  await cmdPlugin(["install-menu", folder]);
+
+  const [entry] = (await readPluginsState(data)).plugins;
+  assert.equal(entry.name, "emoji-guard");
+  assert.equal(entry.trusted, true);
+  assert.equal(pluginMode(entry), "full");
+  assert.equal(screens.length, 1);
+  assert.match(screens[0].text, /Plugin .* installed/u);
 });
 
 test("install-proposal of a copy changed after the tap installs nothing", async () => {

@@ -141,6 +141,10 @@ function hasProcesses(report: PluginReport): boolean {
   );
 }
 
+function hasTrustSurface(report: PluginReport): boolean {
+  return report.code || hasProcesses(report);
+}
+
 function currentFieldValue(
   name: string,
   field: PluginMenuField,
@@ -304,7 +308,7 @@ async function renderPluginCard(
         "Папки плагина нет на диске. Запусти `iva plugin sync`.",
       ),
     );
-  } else if (mode === "no-processes" && hasProcesses(report)) {
+  } else if (mode === "no-processes" && hasTrustSurface(report)) {
     const cmds = [
       ...Object.entries(report.mcp)
         .filter(([, s]) => s.type === "stdio")
@@ -318,18 +322,29 @@ async function renderPluginCard(
       ),
       ...menuCommandLines(menu),
     ].filter(Boolean);
-    lines.push(
-      [
+    if (cmds.length > 0) {
+      lines.push(
+        [
+          T(
+            "This plugin wants to run processes on the server (currently untrusted):",
+            "Плагин хочет запускать процессы на сервере (пока без доверия):",
+          ),
+          ...cmds.slice(0, 6).map((c) => `• ${escapeRichText(c)}`),
+        ].join("\n"),
+      );
+    } else if (report.code) {
+      lines.push(
         T(
-          "This plugin wants to run processes on the server (currently untrusted):",
-          "Плагин хочет запускать процессы на сервере (пока без доверия):",
+          "This plugin carries code that works in full only when trusted.",
+          "В этом плагине есть код, который полностью работает только с доверием.",
         ),
-        ...cmds.slice(0, 6).map((c) => `• ${escapeRichText(c)}`),
-      ].join("\n"),
-    );
+      );
+    }
     lines.push(
       button(
-        T("🔓 Trust and start", "🔓 Доверять и запустить"),
+        cmds.length === 0 && report.code
+          ? T("🔓 Trust the plugin code", "🔓 Доверять коду плагина")
+          : T("🔓 Trust and start", "🔓 Доверять и запустить"),
         `iva_menu:${SID}:tr:1`,
         "success",
       ),
@@ -406,7 +421,7 @@ async function renderPluginCard(
       ? button(T("⏸ Disable", "⏸ Выключить"), `iva_menu:${SID}:en:0`)
       : button(T("▶️ Enable", "▶️ Включить"), `iva_menu:${SID}:en:1`, "success"),
   );
-  if (entry.trusted && report && hasProcesses(report)) {
+  if (entry.trusted && report && hasTrustSurface(report)) {
     manageRow.push(
       button(T("🔒 Untrust", "🔒 Снять доверие"), `iva_menu:${SID}:tr:0`),
     );
@@ -749,20 +764,34 @@ export default {
     if (verb === "tr") {
       const trust = args[0] === "1";
       invalidateStatus(ctx.deps.dataDir, name);
+      const root = pluginRoot(ctx.deps.dataDir, name);
+      const report = existsSync(root) ? await readPlugin(root) : null;
+      const startsProcesses = report !== null && hasProcesses(report);
+      let progressText: string;
+      if (trust) {
+        progressText = startsProcesses
+          ? T(
+              `⏳ Trusting ${name} and starting its processes…`,
+              `⏳ Доверяю ${name} и запускаю его процессы…`,
+            )
+          : T(`⏳ Trusting ${name}…`, `⏳ Доверяю ${name}…`);
+      } else {
+        progressText = startsProcesses
+          ? T(
+              `⏳ Removing trust for ${name} and stopping its processes…`,
+              `⏳ Снимаю доверие с ${name} и останавливаю процессы…`,
+            )
+          : T(
+              `⏳ Removing trust for ${name}…`,
+              `⏳ Снимаю доверие с ${name}…`,
+            );
+      }
       return launchPluginCli(
         st,
         ctx,
         "iva-plugin-op",
         ["plugin", trust ? "trust" : "untrust", name],
-        trust
-          ? T(
-              `⏳ Trusting ${name} and starting its processes…`,
-              `⏳ Доверяю ${name} и запускаю его процессы…`,
-            )
-          : T(
-              `⏳ Removing trust for ${name} and stopping its processes…`,
-              `⏳ Снимаю доверие с ${name} и останавливаю процессы…`,
-            ),
+        progressText,
       );
     }
 

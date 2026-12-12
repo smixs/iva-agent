@@ -401,7 +401,8 @@ export function createPluginInstallCommands(
    */
   async function askTrust(report: PluginReport): Promise<boolean> {
     const lines = processCommands(report);
-    const anything = lines.length > 0 || Object.keys(report.mcp).length > 0;
+    const anything =
+      lines.length > 0 || Object.keys(report.mcp).length > 0 || report.code;
     if (!anything) return false;
     if (lines.length > 0) {
       log(

@@ -190,6 +190,46 @@ if (mode === "status") {
   });
 }
 
+async function writeCodeOnlyPlugin(dataDir: string, trusted: boolean) {
+  const dir = pluginRoot(dataDir, "coded");
+  mkdirSync(join(dir, "sh.iva"), { recursive: true });
+  writeFileSync(
+    join(dir, "plugin.json"),
+    JSON.stringify({
+      $schema: PLUGIN_SCHEMA_URL,
+      name: "coded",
+      version: "1.0.0",
+      description: "Code-only plugin",
+      extensions: { "sh.iva": {} },
+    }),
+  );
+  writeFileSync(
+    join(dir, "sh.iva", "package.json"),
+    JSON.stringify({ name: "coded" }),
+  );
+  writeFileSync(join(dir, "sh.iva", "index.ts"), "export {};\n");
+  writeFileSync(
+    join(dir, "sh.iva", "tsconfig.json"),
+    '{ "include": ["*.ts"] }\n',
+  );
+
+  await writePluginsState(dataDir, {
+    plugins: [
+      {
+        name: "coded",
+        source: "smixs/coded",
+        ref: "main",
+        sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        digest: "bbbbbbbbbbbb",
+        enabled: true,
+        trusted,
+        installedAt: "2026-12-13T00:00:00Z",
+      },
+    ],
+    marketplaces: [],
+  });
+}
+
 test("untrusted plugin discloses commands and refuses to run status/actions until trusted", async () => {
   const { dataDir, menu, lastText } = setupMenuEnv();
   await writeDemoPlugin(dataDir, false);
@@ -212,6 +252,37 @@ test("untrusted plugin discloses commands and refuses to run status/actions unti
   assert.match(card, /iva_menu:plg:tr:1/);
   assert.doesNotMatch(card, /Ready \(model=/);
   assert.doesNotMatch(card, /iva_menu:plg:ac:login/);
+});
+
+test("code-only plugin card offers trust and untrust without claiming processes", async () => {
+  const { dataDir, menu, lastText, launched } = setupMenuEnv();
+  await writeCodeOnlyPlugin(dataDir, false);
+
+  const st = await menu.open(10, "42");
+  const tap = (data: string) =>
+    menu.onCallback({
+      id: `cb-${data}`,
+      from: { id: "42" },
+      message: { chat: { id: 10, type: "private" }, message_id: st.msgId! },
+      data,
+    });
+
+  await tap("iva_menu:plg:o");
+  await tap("iva_menu:plg:p:coded");
+  const card = lastText();
+  assert.match(card, /iva_menu:plg:tr:1/);
+  assert.doesNotMatch(card, /wants to run processes/u);
+
+  await tap("iva_menu:plg:tr:1");
+  assert.deepEqual(launched.at(-1), [
+    "iva-plugin-op",
+    ["plugin", "trust", "coded"],
+  ]);
+  assert.doesNotMatch(lastText(), /processes/u);
+
+  await writeCodeOnlyPlugin(dataDir, true);
+  await tap("iva_menu:plg:p:coded");
+  assert.match(lastText(), /iva_menu:plg:tr:0/);
 });
 
 test("trusted plugin runs status with narrow env, updates live select field, restarts units, and completes auth-code flow", async () => {
