@@ -6,6 +6,11 @@ cd "$(dirname "$0")" || exit 2
 . ./tlc-result.sh || exit 2
 TLC=${TLC:-$(command -v tlc || echo "$HOME/.local/bin/tlc")}
 [ -x "$TLC" ] || { echo "outbound-text-check: tlc not found (set TLC=/path/to/tlc)"; exit 2; }
+if ! java -version >/dev/null 2>&1; then
+  for jbin in /opt/homebrew/opt/openjdk/bin /opt/homebrew/opt/openjdk@25/bin /opt/homebrew/opt/openjdk@21/bin; do
+    if [ -x "$jbin/java" ]; then PATH="$jbin:$PATH"; export PATH; break; fi
+  done
+fi
 META=$(mktemp -d) || exit 2
 trap 'rm -rf "$META"' EXIT
 failed=0
