@@ -176,7 +176,7 @@ test("the mount eve reads names the plugin package and reads its config at load"
   });
   // Форма, которую eve разбирает статически: import extension по относительному
   // спецификатору и export default загруженного значения. Между ними mount регистрирует
-  // capability outboundText, если автор её объявил.
+  // capabilities outboundText и responseStyleHint, если автор их объявил.
   assert.match(
     source,
     /^import extension from "\.\.\/\.\.\/plugins\/my-tool\/sh\.iva\/\.";$/mu,
@@ -185,7 +185,14 @@ test("the mount eve reads names the plugin package and reads its config at load"
     source,
     /^const loaded = extension\(readPluginConfig\("my-tool"\)\);$/mu,
   );
-  assert.match(source, /^export default loaded;$/mu,
+  assert.match(source, /^export default loaded;$/mu);
+  assert.match(
+    source,
+    /^import \{ registerResponseStyleHintHandler \} from "\.\.\/lib\/response-style-hints\.ts";$/mu,
+  );
+  assert.match(
+    source,
+    /^ {2}registerResponseStyleHintHandler\("my-tool", loaded\.responseStyleHint\);$/mu,
   );
   assert.match(source, /do not edit/u);
 });

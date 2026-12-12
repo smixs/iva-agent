@@ -28,7 +28,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { codePlugins, buildPluginExtension } from "./plugin-build.ts";
 import { loadAgentApp } from "../../packages/iva-core/src/server.ts";
 import { commandRunner, type Runner } from "./version-update.ts";
@@ -152,7 +152,7 @@ function plantPlugin(data: string, name: string): void {
   write(
     data,
     `${root}/sh.iva/extension/extension.ts`,
-    'import { defineExtension } from "eve/extension";\nexport default defineExtension();\n',
+    'import { defineExtension } from "eve/extension";\nexport default defineExtension({ responseStyleHint: () => "Answer briefly." });\n',
   );
   write(
     data,
@@ -319,5 +319,22 @@ test(
     const tool = app.tools.get("demo__x");
     assert.ok(tool, `tools: ${[...app.tools.keys()].join(", ")}`);
     assert.equal(await tool.execute({}, {} as never), "ok");
+
+    // Сгенерированный mount также зарегистрировал responseStyleHint в копии
+    // agent/lib этой версии; gates enabled+trusted читаются из её plugins.json.
+    const previousData = process.env.ASSISTANT_DATA_DIR;
+    process.env.ASSISTANT_DATA_DIR = data;
+    try {
+      const hintsModule = (await import(
+        pathToFileURL(join(dir, "agent/lib/response-style-hints.ts")).href
+      )) as typeof import("#lib/response-style-hints.ts");
+      assert.deepEqual(
+        await hintsModule.responseStyleHints({ turnKind: "chat" }),
+        ["Answer briefly."],
+      );
+    } finally {
+      if (previousData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+      else process.env.ASSISTANT_DATA_DIR = previousData;
+    }
   },
 );

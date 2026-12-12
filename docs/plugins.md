@@ -270,6 +270,37 @@ import { z } from "zod";
 export default defineExtension({ config: z.object({ city: z.string() }) });
 ```
 
+### Trusted-only capabilities of the extension object
+
+Besides tools, an extension may declare two capabilities. Both are called only while the
+plugin is **enabled and trusted**; the state is read again for every turn or send, so
+`untrust` and `disable` stop them without a rebuild. A failure never stops the turn, and
+logs carry only the plugin name and the outcome, never message contents.
+
+```ts
+import { defineExtension } from "eve/extension";
+
+export default defineExtension({
+  responseStyleHint: ({ turnKind }) =>
+    turnKind === "chat" ? "Answer briefly: at most two sentences." : "",
+  outboundText: (text, { mode }) =>
+    mode === "plain" ? text : repairMyMarkup(text),
+});
+```
+
+- `responseStyleHint(context)` runs **before the model call** and returns a short
+  presentation preference: tone, verbosity, answer length, formatting, links, buttons or
+  emoji. It is trimmed, control characters are removed, and it is capped at 1000 UTF-16
+  code units; one handler has 500 ms. Iva inserts it only inside its own presentation-only
+  frame, explicitly subordinate to safety, privacy, permission, truthfulness, security and
+  owner instructions. The final answer still goes through the normal render and outbound
+  gate. Without an enabled trusted handler no block is added and the model prompt is
+  byte-identical.
+- `outboundText(text, context)` runs **after the model answer** and before rendering,
+  splitting and the outbound gate. It may repair markup, links and buttons, but it returns
+  text, never a ready Telegram packet. Exceptions, timeouts and non-strings roll the send
+  back to the original text.
+
 An extension cannot declare `agent.ts`, `sandbox`, `schedules` or nested extensions — those
 belong to the agent that mounts it. A plugin has no schedules of its own for the same reason:
 eve refuses them.
