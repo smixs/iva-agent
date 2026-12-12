@@ -20,6 +20,7 @@ import {
 import { stepUsageLabel } from "./lib/usage-tap.js";
 import { compactionThresholdPercent } from "./lib/compaction.js";
 import { chatModelSeesImages } from "./vision.js";
+import { turnStepPolicyForTurn } from "./lib/turn-steps.ts";
 
 export function stepModelChoice(
   ctx: Parameters<typeof usesHelperModel>[0] & { session: { id: string } },
@@ -128,6 +129,7 @@ export default defineAgent({
   // Auto-compaction keeps per-step context bounded forever; never halt at a 40M cumulative wall.
   limits: {
     sessionTimeoutMs: 24 * 60 * 60 * 1000,
+    turnStepPolicy: turnStepPolicyForTurn,
     maxInputTokensPerSession: false,
   },
 });

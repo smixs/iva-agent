@@ -58,7 +58,7 @@ const turnRequest = (token: string, turn: string) =>
     headers: { authorization: `Bearer ${token}`, "x-iva-turn": turn },
   });
 
-test("every background kind carries its step and cumulative input ceilings", async () => {
+test("every background kind carries its kind and cumulative input ceiling", async () => {
   const auth = assistantBearerAuth(TOKEN);
   for (const turn of [
     "watch",
@@ -71,7 +71,6 @@ test("every background kind carries its step and cumulative input ceilings", asy
     assert.deepEqual(await auth(turnRequest(TOKEN, turn)), {
       attributes: {
         iva_turn: turn,
-        iva_max_steps: turn === "brief" ? "60" : "40",
         iva_max_input_tokens: "4000000",
       },
       authenticator: "iva-bearer",
@@ -117,7 +116,6 @@ test(`a kind outside the list gets no attribute (PBT, seed ${SEED})`, async () =
       if (TURN_KINDS.has(sent))
         assert.deepEqual(result.attributes, {
           iva_turn: sent,
-          iva_max_steps: sent === "brief" ? "60" : "40",
           iva_max_input_tokens: "4000000",
         });
       else assert.deepEqual(result.attributes, {});
@@ -213,7 +211,6 @@ test(`helper ids are strict and invalid requests return 401 (PBT, seed ${SEED})`
             assert.deepEqual(result.attributes, {
               iva_turn: "helper",
               iva_helper: good,
-              iva_max_steps: "80",
               iva_max_input_tokens: "4000000",
             });
           } else {

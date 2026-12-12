@@ -126,6 +126,11 @@ iva restart
 | `proactive.briefTimes`          | `["08:30", "14:00"]` | Обзор дня, `HH:00` или `HH:30`, не больше двух; пусто — обзора нет. Команда `/digest` даёт Brief руками в любое время.                                                    |
 | `proactive.insightTimes`        | `[]`                 | Insight (инсайт): одно время `HH:00` или `HH:30`, лучше `HH:30`; пусто — выключено. Окно 3 ч в тихих часах — хода нет; и тумблер Инсайт в /menu → Уведомления.            |
 | `proactive.ceilingTokensPerDay` | `0`                  | Ceiling дня для Watch, Brief и Insight в токенах их ходов (`iva usage by-source`); достигнут — в этот день нет Insight и Brief, Watch сообщает только сбои. 0 — выключен. |
+| `turnSteps.ceilings.<kind>`     | см. ниже             | Мягкий предел шагов вида хода: `chat` и `brief` 120, `watch`, `insight`, `reminder`, `signal`, `alert` 100, `helper` 160. Пересечение предупреждает модель и не обрывает ход.             |
+| `turnSteps.coyoteSteps`         | `30`                 | Шаги после мягкого предела, за которые модель завершает работу с доступом к инструментам.                                                                                              |
+| `turnSteps.runawayMarginSteps`  | `130`                | Отдельная страховка от зацикливания: финальный шаг без инструментов — `ceiling + coyoteSteps + runawayMarginSteps`; его итог называется `runaway-protection`.                              |
+
+`turnSteps` перечитывается на каждом ходе: отредактируйте `data/settings.json` на сервере — следующий ход возьмёт значение без пересборки и перезапуска. См. [ADR-0035](../adr/0035-turn-step-ceiling-has-coyote-time.md).
 
 Insight (инсайт): раз в день Ива собирает и прогоняет один черновик плагина под то, что вы делаете руками, и спрашивает, ставить ли, - [ADR-0022](../adr/0022-insight-brings-one-capability-a-day.md).
 

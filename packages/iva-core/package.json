@@ -30,6 +30,7 @@
     "./core/mcp-client": "./src/mcp-client.ts",
     "./core/tool-broker": "./src/tool-broker.ts",
     "./core/tool-loop": "./src/tool-loop.ts",
+    "./core/step-ceiling": "./src/step-ceiling.ts",
     "./core/server": "./src/server.ts",
     "./package.json": "./package.json"
   }

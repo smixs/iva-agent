@@ -12,14 +12,15 @@
 \*               глотал .catch — мутант resetRace (I-78)
 \*   Begin       sessions.ts:196-208 (turnId = turn_${turnSeq++}, running, activeTurns),
 \*               server.ts:473 (sequence = turnSeq после ++), :505-510 (turn.started)
-\*   PrepDone    server.ts:512-560: резолверы turn.started, грант, maxSteps; затем try (:561)
+\*   PrepDone    server.ts:512-560: резолверы turn.started, грант, stepPolicy; затем try (:561)
 \*   PrepThrow   бросок между beginTurn (:470) и try (:561): sessions.save :489/:530,
 \*               синхронный бросок резолвера (:517, :155 ловят только отказ промиса)
 \*   StepStart   tool-loop.ts:231-233 (отмена? -> cancelled), :318-322 (step.started)
 \*   StepEnd     tool-loop.ts:338-433 (вызов модели, abortSignal :360, повторы, бросок),
 \*               :435-464 (onSaveState :452, step.completed), :466-478 (message.completed),
-\*               :481-536 (не tool-calls -> выход и фоновая свёртка), :230 (выход на maxSteps);
-\*               последний шаг без инструментов и reason "step-limit" — T2385 (LastStep ниже)
+\*               :481-536 (не tool-calls -> выход и фоновая свёртка), :230 (выход на шаге страховки);
+\*               финальный шаг страховки без инструментов и reason "runaway-protection";
+\*               MaxSteps здесь — шаг страховки (soft ceiling и coyote — TurnStepCeiling.tla)
 \*   End*        server.ts:583-612 (save, turn.completed|turn.cancelled + session.waiting),
 \*               :614-655 (catch: turn.cancelled + session.waiting | turn.failed + session.failed);
 \*               с T2387 провал по classifyModelCallError (tool-loop.ts:142-181): terminal ->
@@ -50,7 +51,7 @@ AllFixes == {"stepFailed", "terminalFailed",
              "cancelAnswer", "tryCoversStart", "deferReset"}
 Mutants == {"none", "noQueue", "cancelNoBoundary", "closeOnTurnEvent", "noReplayClose",
             "noColdIdle", "noTurnIdCheck", "noAbortCheck", "recoverableFails",
-            "noLimitSummary", "noLimitReason", "resetRace"}
+            "runawayDangling", "runawayNoReason", "resetRace"}
 ASSUME /\ N \in 1..3 /\ MaxSteps \in 1..3 /\ MaxCancels \in 0..3
        /\ {StartThrows, AllowRestart, AllowReset} \subseteq BOOLEAN
        /\ Fix \subseteq AllFixes /\ Mutant \in Mutants
@@ -267,13 +268,14 @@ StepStart(t) ==
             /\ UNCHANGED <<sent, stepNo, aborted, abortedBy, active, turnSeq, tid, file, answers,
                            rdLo, sendIdx, quiet, bg, restarts, resets, cancels, dead, resetPending>>
 
-\* Последний шаг без инструментов кончается текстом (tool-loop.ts:327-332), ход на нём называет
-\* предел (tool-loop.ts:547, server.ts:655); вернули в T2385, мутанты возвращают старый код.
-LastStep(t) == stepNo[t] + 1 = MaxSteps
-Outcomes(t) == IF Mutant # "noLimitSummary" /\ LastStep(t)
+\* Шаг страховки без инструментов кончается текстом (tool-loop.ts protectionStep), ход на нём
+\* называет runaway-protection; T2913 разделил мягкий порог (TurnStepCeiling.tla) и страховку.
+\* MaxSteps в этой модели — Hard = ceiling + coyote + runawayMargin из кода, не мягкий порог.
+ProtectionStep(t) == stepNo[t] + 1 = MaxSteps
+Outcomes(t) == IF Mutant # "runawayDangling" /\ ProtectionStep(t)
                THEN {"stop", "recoverable", "fatal"}
                ELSE {"tool-calls", "stop", "recoverable", "fatal"}
-LimitReason(t) == IF Mutant # "noLimitReason" /\ LastStep(t) THEN "step-limit" ELSE ""
+RunawayReason(t) == IF Mutant # "runawayNoReason" /\ ProtectionStep(t) THEN "runaway-protection" ELSE ""
 
 \* Вызов модели — один шаг: отмена во время вызова видна ему через abortSignal и даёт бросок
 \* (tool-loop.ts:360, :418-419) — допущение модели, см. скилл.
@@ -282,7 +284,7 @@ StepEnd(t) ==
   /\ IF aborted[t] /\ Mutant # "noAbortCheck"
        THEN EndCancelled(t)
        ELSE \E o \in Outcomes(t) :
-         CASE o = "tool-calls" /\ ~LastStep(t) ->
+         CASE o = "tool-calls" /\ ~ProtectionStep(t) ->
                 /\ phase' = [phase EXCEPT ![t] = "loop"]
                 /\ stepNo' = [stepNo EXCEPT ![t] = @ + 1]
                 /\ queue' = queue /\ running' = running /\ status' = status
@@ -290,11 +292,11 @@ StepEnd(t) ==
                 /\ Out(<<TEv("step.completed", t, "tool-calls")>>, 0)
                 /\ UNCHANGED <<sent, aborted, abortedBy, active, turnSeq, tid, answers, rdLo,
                                sendIdx, quiet, bg, restarts, resets, cancels, dead, resetPending>>
-           [] o = "tool-calls" /\ LastStep(t) ->
+           [] o = "tool-calls" /\ ProtectionStep(t) ->
                 EndCompleted(t, <<TEv("step.completed", t, "tool-calls")>>, "")
            [] o = "stop" ->
                 EndCompleted(t, <<TEv("step.completed", t, "stop"),
-                                  TEv("message.completed", t, "stop")>>, LimitReason(t))
+                                  TEv("message.completed", t, "stop")>>, RunawayReason(t))
            [] OTHER -> EndFailed(t, o)
 
 \* sessions.ts:222-233; клиент знает turnId хода из turn.started, 0 — отмена без turnId
@@ -452,18 +454,17 @@ StepFailedFirst ==
 FailedSessionIsFinal ==
   \A i, j \in 1..Len(log) : log[i].ty = "session.failed" /\ i < j => log[j].ty # "turn.started"
 
-\* F4. Ход не кончается шагом с недоделанными вызовами инструментов: последний шаг без
-\* инструментов пишет итог (eve harness/tool-loop.ts:1361-1363, :1371-1429; CONTEXT.md Ceiling).
-\* Вернули в T2385: держит код (SessionTurn.cfg), ловит мутант noLimitSummary.
+\* F4. Ход не кончается шагом с недоделанными вызовами инструментов: шаг страховки без
+\* инструментов пишет итог (CONTEXT.md Ceiling). Держит код (SessionTurn.cfg), ловит мутант runawayDangling.
 NoDanglingToolCalls ==
   \A t \in Turns : Idx(t, {"turn.completed"}) # {} /\ StepsDone(t) # {} =>
      log[LastStepIdx(t)].x # "tool-calls"
 
-\* F5. Ход, израсходовавший все шаги, называет предел: turn.completed.reason = "step-limit".
-\* Вернули в T2385: держит код (SessionTurn.cfg), ловит мутант noLimitReason.
-LimitNamed ==
+\* F5. Ход, закрытый страховкой, называет причину: turn.completed.reason = "runaway-protection".
+\* Держит код (SessionTurn.cfg), ловит мутант runawayNoReason.
+RunawayNamed ==
   \A i \in 1..Len(log) : log[i].ty = "turn.completed" /\ Cardinality(StepsDone(log[i].t)) = MaxSteps
-     => log[i].x = "step-limit"
+     => log[i].x = "runaway-protection"
 
 \* F6. session.started — один раз и первым событием сессии (emission.ts:85-87).
 SessionStartedFirst ==

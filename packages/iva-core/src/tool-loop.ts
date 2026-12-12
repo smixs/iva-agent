@@ -10,6 +10,13 @@ import {
   type CompactionConfig,
   type CompactionResult,
 } from "./compaction.ts";
+import {
+  defaultTurnStepPolicy,
+  legacyTurnStepPolicy,
+  runawayStepOf,
+  sanitizeTurnStepPolicy,
+  type TurnStepPolicy,
+} from "./step-ceiling.ts";
 import type { ToolBroker, TurnBrokerGrant } from "./tool-broker.ts";
 import { failedTurnOutcome } from "./turn-outcome.ts";
 import type { InputOption, MessageStreamEvent } from "./types.ts";
@@ -112,7 +119,9 @@ export interface RunToolLoopInput {
   readonly brokerUrl: string;
   readonly compaction: SessionCompactionState;
   readonly resolveStepModel: (stepIndex: number) => Promise<ToolLoopStepModel>;
-  readonly maxSteps: number;
+  /** New soft-ceiling policy. When absent, maxSteps keeps the legacy hard-ceiling seam of tests and embedders. */
+  readonly stepPolicy?: TurnStepPolicy;
+  readonly maxSteps?: number;
   readonly emit: (event: MessageStreamEvent) => void;
   readonly onSaveState?: () => void;
   readonly isSessionActive?: () => boolean;
@@ -137,8 +146,8 @@ export interface RunToolLoopResult {
   readonly cancelled: boolean;
   /** Tool calls waiting for the owner; the server parks the turn on them. */
   readonly inputCalls?: readonly PendingToolInputCall[];
-  /** The turn spent its last allowed step (CONTEXT.md Ceiling): turn.completed names it. */
-  readonly stepLimit?: boolean;
+  /** Why the core closed the turn; today only the runaway protection closes one. */
+  readonly endReason?: "runaway-protection";
 }
 
 export type ModelCallErrorVerdict = "retry" | "recoverable" | "terminal";
@@ -516,12 +525,15 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     brokerUrl,
     compaction,
     resolveStepModel,
-    maxSteps,
     emit,
     onSaveState,
     isSessionActive,
     onProgress,
   } = input;
+  const fallbackPolicy =
+    input.maxSteps !== undefined ? legacyTurnStepPolicy(input.maxSteps) : defaultTurnStepPolicy("chat");
+  const stepPolicy = sanitizeTurnStepPolicy(input.stepPolicy, fallbackPolicy);
+  const hardSteps = runawayStepOf(stepPolicy);
 
   let messages = [...input.messages];
   let finalText = "";
@@ -532,7 +544,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   // Apply any precomputed background compaction checkpoint before step 0
   messages = applyPendingBackgroundCheckpoint(messages, compaction, onSaveState);
 
-  for (let stepIndex = 0; stepIndex < maxSteps; stepIndex++) {
+  for (let stepIndex = 0; stepIndex < hardSteps; stepIndex++) {
     if (grant.abortController.signal.aborted) {
       return { messages, finalText, steps, finishReason: "cancelled", cancelled: true };
     }
@@ -656,13 +668,17 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       data: { turnId, stepIndex, providerModelId: stepModel.providerModelId },
     });
 
-    // Last allowed step: no tools, and a call-only note asks for the summary that names the ceiling.
-    const lastStep = stepIndex + 1 >= maxSteps;
-    const toolSpecs = lastStep ? [] : await broker.listTools({ compact: false });
+    // Only the runaway protection owns a final tool-free step. The soft ceiling itself
+    // warns and leaves tools available; a fresh policy can arrive on every turn.
+    const protectionStep = stepIndex + 1 >= hardSteps;
+    const toolSpecs = protectionStep ? [] : await broker.listTools({ compact: false });
     const aiTools = buildAiSdkToolSet(broker, grant, toolSpecs);
-    const callMessages: ModelMessage[] = lastStep
-      ? [...messages, { role: "user", content: stepLimitNote(stepIndex + 1) }]
-      : messages;
+    const ceilingNote = protectionStep
+      ? runawayProtectionNote(stepIndex + 1)
+      : stepCeilingNote(stepPolicy, stepIndex + 1);
+    const callMessages: ModelMessage[] = ceilingNote === null
+      ? messages
+      : [...messages, { role: "user", content: ceilingNote }];
 
     let stepText = "";
     let stepFinishReason = "stop";
@@ -940,13 +956,45 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     }
   }
 
-  return { messages, finalText, steps, finishReason, cancelled: false, stepLimit: steps >= maxSteps };
+  return {
+    messages,
+    finalText,
+    steps,
+    finishReason,
+    cancelled: false,
+    ...(steps >= hardSteps ? { endReason: "runaway-protection" as const } : {}),
+  };
 }
 
-function stepLimitNote(steps: number): string {
+function stepCeilingNote(policy: TurnStepPolicy, nextStep: number): string | null {
+  const hardStep = runawayStepOf(policy);
+  if (nextStep > policy.ceilingSteps) {
+    const coyoteStep = nextStep - policy.ceilingSteps;
+    if (coyoteStep <= policy.coyoteSteps) {
+      return (
+        `Step ceiling exceeded (${policy.ceilingSteps} steps). Coyote step ${coyoteStep} of ${policy.coyoteSteps}: ` +
+        "tools remain available; finish current work and summarize. The ceiling itself does not stop the turn."
+      );
+    }
+    return (
+      `Coyote time is over after ${policy.coyoteSteps} extra steps. Finish as soon as possible; ` +
+      `runaway protection ends this turn at step ${hardStep}.`
+    );
+  }
+  const remaining = policy.ceilingSteps - nextStep + 1;
+  const noticeSteps = Math.min(policy.coyoteSteps, 10);
+  if (remaining > noticeSteps) return null;
   return (
-    `Step limit of this turn reached (${steps} steps); tools are off now. Reply in the owner's language: ` +
-    "first say that the step limit stopped this turn, then give what is done and what is left from what you already have. " +
+    `Step ceiling notice: this turn has a soft ceiling of ${policy.ceilingSteps} steps; ` +
+    `${remaining} step${remaining === 1 ? "" : "s"} remain before it. After the ceiling you still have ` +
+    `${policy.coyoteSteps} coyote steps with tools; use them to finish.`
+  );
+}
+
+function runawayProtectionNote(steps: number): string {
+  return (
+    `Runaway protection for this turn triggered at step ${steps}; tools are off now. Reply in the owner's language: ` +
+    "first say that runaway protection stopped this turn, then give what is done and what is left from what you already have. " +
     "Never answer QUIET."
   );
 }

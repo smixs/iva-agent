@@ -33,13 +33,15 @@ Iva runs up to three helpers at a time. Pending work and retained rows have sepa
 | `HELPER_SUMMARY_MAX`    |     1500 |
 | `HELPER_KEEP_MS`        | 86400000 |
 
-The core step ceiling comes from `TURN_MAX_STEPS.helper` in `agent/lib/eve-auth.ts` (80).
-Every background turn also has a core ceiling of 4,000,000 cumulative input tokens,
-including cached input. After reaching either ceiling, the next call has no tools
-and returns a partial outcome explaining the stop in the owner's language.
-The 80th call is already the final call. The input ceiling is checked between calls,
-so the crossing call and the final summary can exceed it. Compaction preserves the counter.
-The helper Schedule's separate work counter and deadline remain in force.
+The helper soft step ceiling lives in `data/settings.json` at `turnSteps.ceilings.helper`
+(default 160) and is reread for every turn. Crossing it only warns the model and opens
+coyote time (`turnSteps.coyoteSteps`, default 30) with tools still available. Separate
+runaway insurance ends a looping turn at `ceiling + coyoteSteps + runawayMarginSteps`
+(default 320 for a helper): that final call has no tools and returns a partial outcome
+whose reason is `runaway-protection`. Every background turn also has a core ceiling of
+4,000,000 cumulative input tokens, including cached input. The input ceiling is checked
+between calls, so the crossing call and the final summary can exceed it. Compaction
+preserves the counter. The helper Schedule's separate work counter and deadline remain in force.
 
 HELPER_CHECK_MS bounds each core HTTP call; the helper Schedule runs every minute.
 Work ceilings, questions and authorization waits are observed on that next tick.
@@ -58,7 +60,7 @@ delivered after a confirmed nonempty answer and completion of the reading turn.
 Restart between reading and answering allows a repeated summary. A slot is released by the helper tick after a terminal event, delivered cancellation
 after restart, or the 47-minute hard ceiling. The tick creates the session and
 reads its finite durable snapshot. A lost session id can leave a server tail
-bounded by 80 steps. Recovery after restart can finish an already started action
+bounded by the configured helper runaway step (320 by default). Recovery after restart can finish an already started action
 before cancellation takes effect; another helper may run during that interval.
 Reset is cleanup and can leave a parked session when it fails. Partial text is the
 last completed message, including on close.

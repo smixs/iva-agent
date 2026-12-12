@@ -56,8 +56,8 @@ node --test docs/state-machines/findings/session-turn.repro.test.ts
 ```
 
 Каждый тест проходит, пока находка в коде. Инварианты H2, H3 и H8 на живом сервере держат тесты
-`scripts/iva-core-stream-boundary.test.ts` (P1–P5), `NoDanglingToolCalls` и `LimitNamed` —
-`scripts/iva-core-step-limit.test.ts` (T2385).
+`scripts/iva-core-stream-boundary.test.ts` (P1–P5), `NoDanglingToolCalls` и `RunawayNamed` —
+`scripts/iva-core-step-limit.test.ts` (T2913).
 
 Результат TLC читай скиллом `/statechart`: модель — `specs/SessionTurn.tla`, вид с
 подписями словами кода — `specs/session-turn-view.ts`, конфиг со всеми инвариантами —
@@ -84,8 +84,8 @@ git diff --stat 75548b70 HEAD -- packages/iva-core/src/sessions.ts packages/iva-
   packages/iva-core/src/tool-loop.ts packages/iva-core/src/client.ts
 ```
 
-Пустой вывод — модель описывает код, достаточно прогона. Правка T2385 (`tool-loop.ts:327-332`,
-`:547`, `server.ts:655`: последний шаг без инструментов, `reason: "step-limit"`) сверена с
+Пустой вывод — модель описывает код, достаточно прогона. Правка T2913 (`tool-loop.ts` protectionStep/stepCeilingNote,
+`server.ts` turn.completed.reason: финальный шаг страховки без инструментов, `reason: "runaway-protection"`) сверена с
 `LastStep`, `Outcomes`, `LimitReason` модели. Иначе прочитай изменённые места,
 найди в шапке `SessionTurn.tla` действие, к которому они относятся, и проверь, что действие
 делает то же. Двигай коммит сверки в этой таблице только после такой проверки.
@@ -120,7 +120,7 @@ git diff --stat 75548b70 HEAD -- packages/iva-core/src/sessions.ts packages/iva-
 ## Границы и допущения
 
 - Границы: два хода (`N = 2`), один шаг на ход (два — в `SessionTurn-eve.cfg` и в находках
-  мутантах предела шагов `-mut-no-limit-summary`, `-mut-no-limit-reason`), одна отмена, один сброс, один рестарт, одна фоновая свёртка в полёте. Зелёный
+  мутантах страховки `-mut-runaway-dangling`, `-mut-runaway-no-reason`), одна отмена, один сброс, один рестарт, одна фоновая свёртка в полёте. Зелёный
   прогон покрывает модель в этих границах, не всю систему.
 - Вызов модели — одно действие: отмена во время вызова видна ему через `abortSignal` и даёт
   бросок (`tool-loop.ts:360`, `:418-419`). Если AI SDK на отмене закончит поток штатно, ход

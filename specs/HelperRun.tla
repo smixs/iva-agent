@@ -7,7 +7,7 @@ Deadline == 2
 Grace == 1
 Ceiling == Deadline + Grace
 RunningLimit == 3 \* HELPER_MAX_RUNNING in helper-store.ts
-Terms == {"none", "completed", "failed", "question", "authorization", "cancelled", "step-limit"}
+Terms == {"none", "completed", "failed", "question", "authorization", "cancelled", "runaway-protection"}
 Stops == {"none", "closed", "deadline", "ceiling"}
 Texts == 0..3 \* 0: empty, 1/2: distinct messages, 3: quiet reply
 Empty == [status |-> "pending", run |-> FALSE, claimed |-> FALSE,
@@ -24,7 +24,7 @@ Running == {h \in Helpers : s.rows[h].run}
 Usable(text) == IF text = 3 THEN 0 ELSE text
 StopOutcome(stop) == IF stop = "closed" THEN "stopped" ELSE stop
 EventOutcome(event, text) ==
-  IF event = "step-limit" THEN "ceiling"
+  IF event = "runaway-protection" THEN "ceiling"
   ELSE IF event = "cancelled" THEN "interrupted"
   ELSE IF event \in {"failed", "question", "authorization"} THEN "failed"
   ELSE IF Usable(text) > 0 THEN "done" ELSE "empty"

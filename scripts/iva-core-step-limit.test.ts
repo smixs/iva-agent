@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node owns test registrations. */
-// Предел шагов хода (CONTEXT.md Ceiling; D5 в docs/state-machines/FINDINGS.md, I-03 в ISSUES.md):
-// последний шаг идёт без инструментов, модель пишет итог и называет предел, turn.completed
-// несёт reason "step-limit". Модель: specs/SessionTurn.tla, инварианты NoDanglingToolCalls, LimitNamed.
+// Предел шагов хода (CONTEXT.md Ceiling; T2913): мягкий порог не обрывает ход,
+// модель получает coyote time с инструментами, а ход кончает только страховочная
+// защита от зацикливания — итогом без инструментов и reason "runaway-protection".
+// Модель: specs/SessionTurn.tla, инварианты NoDanglingToolCalls, CeilingDoesNotCut, RunawayNamed.
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
 import {
@@ -13,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { Client, type MessageStreamEvent } from "eve/client";
 import { startIvaServer } from "eve/core/server";
@@ -20,45 +22,63 @@ import { startIvaServer } from "eve/core/server";
 interface ModelCall {
   readonly tools: number;
   readonly lastUser: string;
-  readonly notes: number;
+  readonly ceilingNotes: number;
+  readonly coyoteNotes: number;
+  readonly runawayNotes: number;
 }
 
-// Модель зовёт инструмент, пока он ей дан; без инструментов или на «quick» пишет текст.
-const AGENT = `const usage = {
+// Модель зовёт инструмент, пока он ей дан. Обычный ход сам заканчивается на пятом
+// вызове; «loop forever» не заканчивается никогда; «quick question» отвечает сразу.
+const AGENT = `import { turnStepPolicyForTurn } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "agent/lib/turn-steps.ts")).href)};
+const usage = {
   inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 5, text: 5, reasoning: 0 },
 };
 const finish = (unified) => ({ type: "finish", finishReason: { unified, raw: unified }, usage });
-let n = 0;
 const model = {
-  specificationVersion: "v3", provider: "test", modelId: "step-limit", supportedUrls: {},
+  specificationVersion: "v3", provider: "test", modelId: "step-ceiling", supportedUrls: {},
   async doGenerate() { throw new Error("not used"); },
   async doStream(o) {
     const users = o.prompt.filter((m) => m.role === "user");
     const texts = users.map((m) => m.content.map((p) => p.text ?? "").join(""));
     const lastUser = texts.at(-1);
     const tools = (o.tools ?? []).length;
-    const notes = texts.filter((t) => t.startsWith("Step limit")).length;
-    globalThis.__stepLimitCalls.push({ tools, lastUser, notes });
-    const parts = tools > 0 && !lastUser.includes("quick")
-      ? [{ type: "tool-call", toolCallId: "call-" + n++, toolName: "noop", input: "{}" }, finish("tool-calls")]
-      : [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "summary " + n++ },
+    const call = {
+      tools,
+      lastUser,
+      ceilingNotes: texts.filter((t) => t.includes("soft ceiling")).length,
+      coyoteNotes: texts.filter((t) => t.includes("Coyote step")).length,
+      runawayNotes: texts.filter((t) => t.includes("Runaway protection")).length,
+    };
+    globalThis.__stepLimitCalls.push(call);
+    const callNo = globalThis.__stepLimitCalls.length;
+    const quick = texts.some((t) => t.includes("quick question"));
+    const forever = texts.some((t) => t.includes("loop forever"));
+    const useTool = tools > 0 && !quick && (forever || callNo <= 4);
+    const parts = useTool
+      ? [{ type: "tool-call", toolCallId: "call-" + callNo, toolName: "noop", input: "{}" }, finish("tool-calls")]
+      : [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "summary " + callNo },
          { type: "text-end", id: "t" }, finish("stop")];
     return { stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p); c.close(); } }) };
   },
 };
-export default { model, limits: { maxStepsPerTurn: 2 } };
+export default { model, limits: { turnStepPolicy: turnStepPolicyForTurn } };
 `;
 
-async function startFixture() {
-  const appDir = mkdtempSync(join(tmpdir(), "iva-step-limit-"));
+async function startFixture(settings: Record<string, unknown>) {
+  const appDir = mkdtempSync(join(tmpdir(), "iva-step-ceiling-"));
   for (const dir of ["channels", "tools"])
     mkdirSync(join(appDir, "agent", dir), { recursive: true });
+  mkdirSync(join(appDir, "data"), { recursive: true });
   symlinkSync(
     join(process.cwd(), "node_modules"),
     join(appDir, "node_modules"),
   );
-  const bearer = "step-limit-test";
+  const bearer = "step-ceiling-test";
+  writeFileSync(
+    join(appDir, "data", "settings.json"),
+    JSON.stringify(settings),
+  );
   writeFileSync(
     join(appDir, "agent", "tools", "noop.ts"),
     `import { z } from "zod";
@@ -72,7 +92,7 @@ export default defineTool({ description: "noop", inputSchema: z.object({}), asyn
     `import { eveChannel } from "eve/channels/eve";
 export default eveChannel({
   auth: (req) => req.headers.get("authorization") === "Bearer ${bearer}"
-    ? { authenticator: "step-limit", attributes: {} } : null,
+    ? { authenticator: "step-ceiling", attributes: {} } : null,
 });
 `,
   );
@@ -89,6 +109,7 @@ export default eveChannel({
     port: 0,
   });
   return {
+    appDir,
     calls,
     client: new Client({
       host: `http://127.0.0.1:${String(srv.port)}`,
@@ -117,45 +138,94 @@ async function drain(
 const data = (e: MessageStreamEvent | undefined) =>
   (e?.data ?? {}) as Record<string, unknown>;
 
-test("a turn at the step limit ends with a tool-free summary step and turn.completed reason step-limit", async () => {
-  const fx = await startFixture();
+function writeSettings(
+  fx: { readonly appDir: string },
+  settings: Record<string, unknown>,
+): void {
+  writeFileSync(
+    join(fx.appDir, "data", "settings.json"),
+    JSON.stringify(settings),
+  );
+}
+
+test("the soft ceiling warns and lets the turn finish with tools; settings are reread on the next turn", async () => {
+  const fx = await startFixture({
+    turnSteps: { ceilings: { chat: 3 }, coyoteSteps: 2, runawayMarginSteps: 2 },
+  });
   try {
-    const created = await fx.client.sessions.create({
-      message: "do the long job",
-    });
+    const created = await fx.client.sessions.create({ message: "finite job" });
     const evs = await drain(created.response);
     const steps = evs.filter((e) => e.type === "step.completed");
     assert.deepEqual(
       steps.map((e) => data(e).finishReason),
-      ["tool-calls", "stop"],
+      ["tool-calls", "tool-calls", "tool-calls", "tool-calls", "stop"],
     );
-    // Последний вызов модели — без инструментов и с указанием назвать предел.
+    // Порог 3 пройден: четвёртый вызов модели всё ещё имеет инструменты и успешно зовёт их.
+    assert.deepEqual(
+      fx.calls.slice(0, 5).map((c) => c.tools > 0),
+      [true, true, true, true, true],
+    );
+    assert.match(fx.calls[2]?.lastUser ?? "", /soft ceiling of 3 steps/u);
+    assert.match(fx.calls[3]?.lastUser ?? "", /Coyote step 1 of 2/u);
+    const done = evs.filter((e) => e.type === "turn.completed").at(-1);
+    assert.equal(data(done).steps, 5);
+    assert.equal(data(done).reason, undefined);
+    assert.equal(data(done).finishReason, "stop");
+
+    // Тот же процесс читает свежий порог из data/settings.json на следующем ходе.
+    writeSettings(fx, {
+      turnSteps: {
+        ceilings: { chat: 1 },
+        coyoteSteps: 2,
+        runawayMarginSteps: 2,
+      },
+    });
+    const quick = await drain(await created.session.send("quick question"));
+    assert.equal(
+      data(quick.filter((e) => e.type === "turn.completed").at(-1)).reason,
+      undefined,
+    );
+    const quickCall = fx.calls.at(-1);
+    assert.match(quickCall?.lastUser ?? "", /soft ceiling of 1 step/u);
+    assert.equal(quickCall?.ceilingNotes, 1);
+  } finally {
+    await fx.close();
+  }
+});
+
+test("a looping model ends through runaway protection with a tool-free summary and a named reason", async () => {
+  const fx = await startFixture({
+    turnSteps: { ceilings: { chat: 2 }, coyoteSteps: 2, runawayMarginSteps: 2 },
+  });
+  try {
+    const created = await fx.client.sessions.create({
+      message: "loop forever",
+    });
+    const evs = await drain(created.response);
+    const steps = evs.filter((e) => e.type === "step.completed");
+    // Страховка: 2 порог + 2 coyote + 2 запас защиты = шестой, финальный шаг без инструментов.
+    assert.deepEqual(
+      steps.map((e) => data(e).finishReason),
+      [
+        "tool-calls",
+        "tool-calls",
+        "tool-calls",
+        "tool-calls",
+        "tool-calls",
+        "stop",
+      ],
+    );
     assert.deepEqual(
       fx.calls.map((c) => c.tools > 0),
-      [true, false],
+      [true, true, true, true, true, false],
     );
-    assert.match(
-      fx.calls[1]?.lastUser ?? "",
-      /Step limit of this turn reached \(2 steps\)/u,
-    );
-    const final = evs.filter((e) => e.type === "message.completed").at(-1);
-    assert.equal(data(final).finishReason, "stop");
-    assert.match(String(data(final).message), /^summary /u);
-    assert.equal(
-      data(evs.find((e) => e.type === "turn.completed")).reason,
-      "step-limit",
-    );
+    assert.match(fx.calls[2]?.lastUser ?? "", /Coyote step 1 of 2/u);
+    assert.match(fx.calls[5]?.lastUser ?? "", /Runaway protection/u);
+    const done = evs.filter((e) => e.type === "turn.completed").at(-1);
+    assert.equal(data(done).steps, 6);
+    assert.equal(data(done).reason, "runaway-protection");
+    assert.equal(data(done).finishReason, "stop");
     assert.equal(evs.at(-1)?.type, "session.waiting");
-
-    // Ход, кончившийся до предела, предел не называет; указание не осталось в истории.
-    const quick = await drain(await created.session.send("quick question"));
-    // Поток второго хода повторяет журнал сессии с начала (F9): берём его последний turn.completed.
-    const quickDone = quick.filter((e) => e.type === "turn.completed").at(-1);
-    assert.equal(data(quickDone).steps, 1);
-    assert.equal(data(quickDone).reason, undefined);
-    assert.ok((fx.calls[2]?.tools ?? 0) > 0);
-    assert.equal(fx.calls[2]?.lastUser, "quick question");
-    assert.equal(fx.calls[2]?.notes, 0);
   } finally {
     await fx.close();
   }

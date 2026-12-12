@@ -68,9 +68,9 @@
 \*   EvePrefixCheck       фоновый пересказ применяется, только если его снимок — всё ещё
 \*                        префикс истории (eve tool-loop.ts:3604-3610, background-compaction.ts:129-134)
 \*   CompactNowWaitsBg    /compact ждёт фоновую свёртку (обещание tool-loop.ts:256-258)
-\*   EveLastStepNoTools   последний шаг без инструментов, модель пишет итог
-\*                        (eve tool-loop.ts:1361-1363, :1371, :1429); в коде с T2385
-\*                        (tool-loop.ts:327-332): TRUE в рабочем конфиге
+\*   EveLastStepNoTools   финальный шаг страховки без инструментов, модель пишет итог
+\*                        (eve tool-loop.ts:1361-1363, :1371, :1429); в коде с T2385,
+\*                        с T2913 — только шаг страховки: TRUE в рабочем конфиге
 \*
 \* Мутанты (FALSE в рабочем конфиге; каждый ломает одну защиту кода):
 \*   MutNoAtomicStore            запись AcpSessionStore не атомарна -> NoContextLoss
@@ -439,7 +439,7 @@ AcpSessionResumeFallback ==
   /\ UNCHANGED <<procVars, sessVars, acpVars, stepIdx, stepFinish, stepVars, bgVars, ghostVars>>
 
 \* antigravity-acp.ts:2448 (session/prompt, usage_update); tool-loop.ts:399-404 (finishReason).
-\* Под EveLastStepNoTools последний шаг идёт без инструментов и кончается текстом.
+\* Под EveLastStepNoTools финальный шаг страховки идёт без инструментов и кончается текстом.
 AcpSessionPromptComplete ==
   /\ proc = "up"
   /\ turnPhase = "acp_prompt"

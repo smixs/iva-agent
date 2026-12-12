@@ -55,6 +55,7 @@ import { createMcpConnectionClient } from "./mcp-client.ts";
 import { SessionManager, type PendingInputRequest, type StoredSessionRecord } from "./sessions.ts";
 import { ToolBroker } from "./tool-broker.ts";
 import { resolveTelegramInputResponses } from "./telegram.ts";
+import { defaultTurnStepPolicy, legacyTurnStepPolicy, sanitizeTurnStepPolicy } from "./step-ceiling.ts";
 import {
   buildModelFailurePayload,
   classifyModelCallError,
@@ -1012,11 +1013,18 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     });
     setBrokerToken(grant.token);
 
-    const maxStepsAttr = Number(record.auth?.current?.attributes?.iva_max_steps ?? record.auth?.initiator?.attributes?.iva_max_steps ?? 0);
-    const maxSteps =
-      Number.isFinite(maxStepsAttr) && maxStepsAttr > 0
-        ? maxStepsAttr
-        : (app.agentConfig.limits?.maxStepsPerTurn ?? 60);
+    const turnKind =
+      [record.auth?.current?.attributes?.iva_turn, record.auth?.initiator?.attributes?.iva_turn].find(
+        (value): value is string => typeof value === "string" && value.length > 0,
+      ) ?? "chat";
+    const legacyCeiling = app.agentConfig.limits?.maxStepsPerTurn;
+    const fallbackStepPolicy =
+      legacyCeiling !== undefined ? legacyTurnStepPolicy(legacyCeiling) : defaultTurnStepPolicy(turnKind);
+    const configuredStepPolicy = app.agentConfig.limits?.turnStepPolicy;
+    const stepPolicy = sanitizeTurnStepPolicy(
+      typeof configuredStepPolicy === "function" ? await configuredStepPolicy(hookCtx) : configuredStepPolicy,
+      fallbackStepPolicy,
+    );
 
     const resolveStepModel = (stepIndex: number): Promise<ToolLoopStepModel> =>
       resolveModelForSession(turnId, stepIndex, hookCtx);
@@ -1057,7 +1065,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         brokerUrl: brokerUrl(),
         compaction: record.compaction,
         resolveStepModel,
-        maxSteps,
+        stepPolicy,
         emit,
         onSaveState: () => sessions.save(record),
         isSessionActive: () => {
@@ -1107,7 +1115,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             steps: result.steps,
             output: result.finalText,
             outcome: outcomeFromFinalText(result.finalText),
-            ...(result.stepLimit ? { reason: "step-limit" } : {}),
+            ...(result.endReason ? { reason: result.endReason } : {}),
           },
         });
         emit({

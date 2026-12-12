@@ -127,6 +127,11 @@ What Iva says on her own lives in `data/settings.json`, not in `.env` — the **
 | `proactive.briefTimes`          | `["08:30", "14:00"]` | The Brief, `HH:00` or `HH:30`, at most two; empty — no Brief. `/digest` gives the Brief by hand any time.                                                                              |
 | `proactive.insightTimes`        | `[]`                 | Insight: one `HH:00` or `HH:30` (best `HH:30`); empty — off. Whole 3-hour window in the quiet hours: no Insight on that day; also the Insight switch in /menu → Notices.               |
 | `proactive.ceilingTokensPerDay` | `0`                  | Ceiling of a day for Watch, the Brief and Insight, in tokens of their turns (`iva usage by-source`); reached — no Insight and no Brief that day, Watch reports failures only. 0 — off. |
+| `turnSteps.ceilings.<kind>`     | see below            | Soft step ceiling of a turn kind: `chat` and `brief` 120, `watch`, `insight`, `reminder`, `signal`, `alert` 100, `helper` 160. Crossing it warns the model; it does not cut the turn.      |
+| `turnSteps.coyoteSteps`         | `30`                 | Steps after the soft ceiling during which the model finishes with tools still available.                                                                                                |
+| `turnSteps.runawayMarginSteps`  | `130`                | Separate loop insurance: the hard tool-free final step is `ceiling + coyoteSteps + runawayMarginSteps`; its outcome is named `runaway-protection`.                                        |
+
+`turnSteps` is read fresh on every turn: edit `data/settings.json` on the host and the next turn uses it, without a rebuild or restart. See [ADR-0035](./adr/0035-turn-step-ceiling-has-coyote-time.md).
 
 Insight: once a day Iva builds and tries one plugin draft for something you keep doing by hand and asks before installing — [ADR-0022](./adr/0022-insight-brings-one-capability-a-day.md).
 

@@ -76,7 +76,10 @@ export function foldHelperSnapshot(
       if (event.type === "input.requested") reason = "помощник ждал ответа";
       if (event.type === "authorization.required")
         reason = "помощник ждал авторизации";
-      if (outcome === "done" && d.reason === "step-limit") {
+      if (
+        outcome === "done" &&
+        (d.reason === "runaway-protection" || d.reason === "step-limit")
+      ) {
         outcome = "ceiling";
         reason = "предел работы";
       }

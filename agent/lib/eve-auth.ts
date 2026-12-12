@@ -12,6 +12,7 @@ import {
   TELEGRAM_BOT_ID_HEADER,
   validTelegramBotId,
 } from "../../packages/telegram-bots/index.ts";
+import { TURN_STEP_CEILING_DEFAULTS } from "eve/core/step-ceiling";
 
 const SERVICE_AUTH = {
   attributes: {},
@@ -21,22 +22,13 @@ const SERVICE_AUTH = {
 } as const;
 
 /**
- * Виды хода, которые ход Ивы называет заголовком `x-iva-turn`. Слой agent/ не импортирует
- * scripts/, поэтому это копия `REMINDER_TURN_KINDS` (scripts/lib/reminder-turn.ts); их
- * совпадение держит scripts/lib/reminder-turn.test.ts.
+ * Виды хода, которые ход Ивы называет заголовком `x-iva-turn`. Список берётся из
+ * единой таблицы пределов шагов ядра без служебного `chat`; его совпадение с
+ * `REMINDER_TURN_KINDS` держит scripts/lib/reminder-turn.test.ts.
  */
-const TURN_MAX_STEPS: Readonly<Record<string, number>> = Object.freeze({
-  watch: 40,
-  brief: 60,
-  insight: 40,
-  reminder: 40,
-  signal: 40,
-  alert: 40,
-  helper: 80,
-});
 const TURN_MAX_INPUT_TOKENS = 4_000_000;
 export const TURN_KINDS: ReadonlySet<string> = new Set(
-  Object.keys(TURN_MAX_STEPS),
+  Object.keys(TURN_STEP_CEILING_DEFAULTS).filter((kind) => kind !== "chat"),
 );
 
 export function isHelperTurn(
@@ -121,7 +113,6 @@ function serviceAuth(
       : undefined;
   const attributes: Record<string, string> = {
     iva_turn: turn,
-    iva_max_steps: String(TURN_MAX_STEPS[turn]),
     iva_max_input_tokens: String(TURN_MAX_INPUT_TOKENS),
     ...(colleagueBotId === undefined ? {} : { bot_id: colleagueBotId }),
   };

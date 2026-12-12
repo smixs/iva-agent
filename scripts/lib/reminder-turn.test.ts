@@ -389,10 +389,10 @@ for (const kind of [
   "alert",
 ] as const) {
   void test(`${kind} delivers the final ceiling outcome as a successful turn`, async () => {
-    const message = "Остановилась на 40 шагах. Вот что успела: нашла документ.";
+    const message = "Сработала страховка от зацикливания. Вот что успела: нашла документ.";
     const spy = spyTurn(async function* () {
       yield { type: "message.completed", data: { message } };
-      yield { type: "turn.completed", data: { reason: "step-limit" } };
+      yield { type: "turn.completed", data: { reason: "runaway-protection" } };
       yield { type: "session.waiting" };
     });
     const turn = await runReminderTurn(

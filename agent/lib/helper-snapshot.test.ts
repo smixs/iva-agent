@@ -138,12 +138,19 @@ test(`v7 quiet check equals the original for Unicode and decorated QUIET; summar
     { type: "message.completed", data: { message: summaryText } },
     {
       type: "turn.completed",
-      data: { sequence: 1, turnId: "turn", reason: "step-limit" },
+      data: { sequence: 1, turnId: "turn", reason: "runaway-protection" },
     },
   ]);
   assert.equal(f.outcome, "ceiling");
   assert.equal(f.text, summaryText);
   assert.equal(f.reason, "предел работы");
+  assert.equal(
+    foldHelperSnapshot([
+      { type: "message.completed", data: { message: summaryText } },
+      { type: "turn.completed", data: { sequence: 1, turnId: "turn", reason: "step-limit" } },
+    ]).outcome,
+    "ceiling",
+  );
   assert.equal(
     foldHelperSnapshot([
       { type: "authorization.required", data: { sequence: 1, turnId: "turn" } },

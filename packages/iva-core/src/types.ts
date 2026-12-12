@@ -1,4 +1,5 @@
 import type { LanguageModel, ModelMessage } from "ai";
+import type { TurnStepPolicy } from "./step-ceiling.ts";
 import type { TurnOutcome } from "./turn-outcome.ts";
 
 export type JsonPrimitive = string | number | boolean | null;
@@ -602,7 +603,11 @@ export interface AgentConfig {
   };
   readonly limits?: {
     readonly sessionTimeoutMs?: number;
+    /** Legacy static hard step ceiling; prefer turnStepPolicy for Iva's soft ceiling. */
     readonly maxStepsPerTurn?: number;
+    readonly turnStepPolicy?:
+      | TurnStepPolicy
+      | ((ctx: HookContext) => TurnStepPolicy | Promise<TurnStepPolicy>);
     readonly maxInputTokensPerSession?: number | false;
     readonly maxOutputTokensPerSession?: number | false;
   };

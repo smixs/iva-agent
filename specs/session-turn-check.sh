@@ -43,8 +43,8 @@ check SessionTurn-mut-no-cold-idle RunningHasActiveTurn
 check SessionTurn-mut-no-turn-id-check StaleCancelSparesCurrent
 check SessionTurn-mut-no-abort-check AbortedEndsCancelled
 check SessionTurn-mut-recoverable-fails RecoverableFailureWaits
-check SessionTurn-mut-no-limit-summary NoDanglingToolCalls
-check SessionTurn-mut-no-limit-reason LimitNamed
+check SessionTurn-mut-runaway-dangling NoDanglingToolCalls
+check SessionTurn-mut-runaway-no-reason RunawayNamed
 # Вернули в T2439 (I-78, F12/I-08): откат правки — код до неё.
 check SessionTurn-mut-reset-race QueuedTurnEndsVisibly
 check SessionTurn-mut-save-after-reset NoFileAfterReset
