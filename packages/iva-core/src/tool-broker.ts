@@ -79,6 +79,8 @@ const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   write_card: "Update Vault Card (fact, truth, merge).",
   remind:
     "Manage reminders: add (content text|task, text, at or cron), list, remove (id).",
+  reminder_progress:
+    "Save/read durable reminder progress: source cursor or completed effect key.",
   schedule:
     "Manage scheduled jobs: add, move, remove, list, run_now (text|task or command, at or cron).",
   send_file:

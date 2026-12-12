@@ -43,6 +43,10 @@ import { handleTelegramResetRequest } from "#lib/telegram-reset-route.ts";
 import { resetTargetForControl } from "../lib/telegram-reset.ts";
 import remind from "../../agent/tools/remind.ts";
 import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
+import {
+  readReminderProgress,
+  saveReminderSourceProgress,
+} from "#lib/reminder-progress.ts";
 
 const NOW = Date.UTC(2026, 10, 10, 23, 18, 8);
 const TEXT = "позвонить в клинику";
@@ -674,17 +678,42 @@ test("Reminder content: remove and sweep prune only ids absent from the remainin
     content: "text",
     schedule: { kind: "at", atMs: NOW + 100_000 },
   });
+  await saveReminderSourceProgress("r-f1", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-1",
+  });
+  await saveReminderSourceProgress("pending", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-2",
+  });
+  await saveReminderSourceProgress("orphan", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-3",
+  });
   writeFileSync(
     reminderContentFile(),
     JSON.stringify({ ...readReminderContents(), orphan: "text" }),
   );
   assert.equal(await sweepFired(NOW + 24 * 60 * 60_000), 1);
   assert.deepEqual(readReminderContents(), { pending: "text" });
+  assert.equal(await readReminderProgress("r-f1"), null);
+  assert.notEqual(await readReminderProgress("pending"), null);
+  assert.equal(await readReminderProgress("orphan"), null);
   await remove("pending");
   assert.deepEqual(readReminderContents(), {});
+  assert.equal(await readReminderProgress("pending"), null);
   writeFileSync(reminderContentFile(), JSON.stringify({ orphan: "text" }));
+  await saveReminderSourceProgress("orphan", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-4",
+  });
   await assert.rejects(remove("orphan"), /not found/u);
   assert.deepEqual(readReminderContents(), {});
+  assert.equal(await readReminderProgress("orphan"), null);
 });
 
 test(`Reminder content roundtrip: rows keep legacy keys, text and kind survive (seed ${SEED})`, async () => {

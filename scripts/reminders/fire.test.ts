@@ -31,6 +31,7 @@ const {
 } = await import("#lib/reminder-store.ts");
 const { openFailuresMarkdown, openReminderFailures } =
   await import("#lib/open-failures.ts");
+const progressStore = await import("#lib/reminder-progress.ts");
 const { describeReminder } = await import("#lib/reminder-tool.ts");
 const { runReminderFire } = await import("./fire.ts");
 const { runReminderTurn } = await import("../lib/reminder-turn.ts");
@@ -1048,6 +1049,49 @@ for (const id of ["r1", "signal-r339"])
       assert.equal(row?.error, "agent turn failed: upstream failure");
     });
 
+void test("T2914: abandoned retry prompt carries durable per-source progress and effect keys", async () => {
+  await add({
+    id: "r1",
+    text: "проверь два чата и почту",
+    schedule: { kind: "at", atMs: NOW },
+  });
+  await fireDue(NOW, 10);
+  await closeAbandoned(NOW + 31 * 60_000);
+  await progressStore.saveReminderSourceProgress("r1", {
+    source: "mail",
+    status: "done",
+    cursor: "mail-42",
+  });
+  await progressStore.saveReminderSourceProgress("r1", {
+    source: "telegram:broken",
+    status: "failed",
+    cursor: "before-message-7",
+  });
+  await progressStore.recordReminderEffect("r1", {
+    key: "write:promise:42",
+  });
+
+  const { send } = makeSend();
+  const { prompts, runTurn } = turn(
+    "completed",
+    "<!-- iva:none -->\nПочта проверена, чат остался.",
+  );
+  const exit = await runReminderFire(
+    "r1",
+    deps({ send, runTurn, now: () => NOW + 31 * 60_000 }),
+    "abandoned",
+  );
+
+  assert.equal(exit, 0);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Durable progress saved by earlier turns/u);
+  assert.match(prompts[0], /mail-42/u);
+  assert.match(prompts[0], /before-message-7/u);
+  assert.match(prompts[0], /write:promise:42/u);
+  assert.match(prompts[0], /Do not repeat an effect whose key is already recorded/u);
+  assert.match(prompts[0], /marked pending or failed has an unchecked gap/u);
+});
+
 void test("T2304: retryAbandoned не шлёт системный текст и кусок инструкции, а молча доделывает фоновую проверку", async () => {
   const secretInstruction =
     "INTERNAL_PROMISE_TRAP_INSTRUCTION: загрузи скилл и проверь чаты за последний час";
@@ -1085,7 +1129,7 @@ void test("T2304: retryAbandoned не шлёт системный текст и 
   assert.deepEqual(openReminderFailures([row], NOW + 31 * 60_000), []);
 });
 
-void test("T2304 (D4491): вход хода агента (prompt и опции клиента) при повторе совпадает с обычным срабатыванием", async () => {
+void test("T2304 (D4491): без сохранённого прогресса вход хода агента (prompt и опции клиента) при повторе совпадает с обычным срабатыванием", async () => {
   await add({
     id: "same-input",
     text: "проверь статусы и ответь, если есть срочное",

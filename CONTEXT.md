@@ -117,6 +117,14 @@ _Avoid_: poller, поллер, transport
 Одна обработка входящего сообщения агентом, от приёма до ответа.
 _Avoid_: run (это eve workflow run — внутренняя сущность), job (Job — запуск расписания, не ход)
 
+**Reminder progress**:
+Операционное состояние фонового задания напоминания в `data/reminder-progress.json`:
+у каждого source свой `status` и cursor границы «докуда проверено», у внешнего
+действия — idempotency key. Смысл меток задаёт skill `reminder-progress`; файл
+атомарно пишет инструмент `reminder_progress`, а следующий ход той же строки
+получает компактный блок в prompt. Это не Vault и не журнал вызовов инструментов.
+_Avoid_: checkpoint, состояние выполнения, журнал инструментов
+
 **Chat record (запись чата)**:
 Файл `data/run-status.d/<чат>.json` — одна машина состояний чата: занят (`accepted`, `turn`,
 `compacting`), завис (`stale`) или свободен (`free`, `retiring`, `retry-offered`,

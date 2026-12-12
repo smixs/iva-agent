@@ -57,6 +57,10 @@ import {
   type ReminderChat,
 } from "#lib/reminder-store.ts";
 import { resolveTimeZone } from "../../packages/timezone/index.ts";
+import {
+  formatReminderProgressForPrompt,
+  readReminderProgress,
+} from "#lib/reminder-progress.ts";
 import { formatZoned } from "#lib/zoned-time.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
 import {
@@ -424,15 +428,6 @@ async function agentOutcome(
   const tr = await deps.translator(deps.env);
   // Молчать вправе ход Reminder с заданием; Signal — данные плагина, у него всегда ответ.
   const allowQuiet = !isSignal(row);
-  const prompt = reminderPrompt(
-    {
-      id: row.id,
-      text: row.text,
-      scheduledAt: formatZoned(row.firedAt ?? row.nextRunAtMs, tz),
-      allowQuiet,
-    },
-    tr,
-  );
   let ownerStopped: boolean | undefined;
   const fallbackFor = (cause: string) => {
     if (isSignal(row)) {
@@ -446,6 +441,19 @@ async function agentOutcome(
   };
 
   try {
+    const savedProgress = await readReminderProgress(row.id);
+    const prompt = reminderPrompt(
+      {
+        id: row.id,
+        text: row.text,
+        scheduledAt: formatZoned(row.firedAt ?? row.nextRunAtMs, tz),
+        allowQuiet,
+        ...(savedProgress === null
+          ? {}
+          : { progress: formatReminderProgressForPrompt(savedProgress) }),
+      },
+      tr,
+    );
     const turn = await deps.runTurn(prompt, clientFor(row, deps.env), {
       log: deps.log,
       // Пока ход идёт, чат и тема строки видят его сессию: по ней /stop гасит её.

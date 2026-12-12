@@ -31,6 +31,7 @@ import {
   saveJsonAtomic,
 } from "./json-store.ts";
 import { nextCronRunMs } from "./reminder-time.ts";
+import { sweepReminderProgress } from "./reminder-progress.ts";
 import { listChatStatuses, RUN_STALE_MS } from "./run-status.ts";
 import { isRecord, isSafeInteger } from "../../packages/guards/index.ts";
 import { alertResolved } from "../../packages/alert-state/index.ts";
@@ -384,6 +385,7 @@ async function sweepReminderData(
       });
     }
   }
+  if (isReminderFile(file)) await sweepReminderProgress(ids, dirname(file));
 }
 
 export interface Reminder {

@@ -201,6 +201,8 @@ export type ReminderFire = {
    * Reminder с заданием. Signal и разовое `iva remind` всегда отвечают.
    */
   readonly allowQuiet?: boolean;
+  /** Компактный durable прогресс прежних ходов этой же строки для возобновления. */
+  readonly progress?: string;
 };
 
 /**
@@ -229,6 +231,8 @@ export function reminderPrompt(
     "If it is a plain reminder with nothing to do, return the short reminder text. " +
     "If it checks a long-running background job, load the background-check skill " +
     "and return a bounded status snapshot instead of waiting for the job to finish. " +
+    "If it checks several sources or writes anything outside the final answer, load the reminder-progress skill. " +
+    "When it does, save source, status and cursor with reminder_progress after checking each source; after every completed external write save its idempotency key with reminder_progress effect. " +
     (fire.allowQuiet === true
       ? "If the work is done and there is nothing worth telling the owner (a check " +
         "that found nothing new), end the turn with <!-- iva:none --> on the first " +
@@ -237,6 +241,11 @@ export function reminderPrompt(
         "asked to receive is always returned as text. An empty answer or a bare " +
         "QUIET is a failure, not silence. "
       : "The answer is never empty. ") +
+    (fire.progress === undefined
+      ? ""
+      : `Durable progress saved by earlier turns of this same reminder: ${fire.progress}. ` +
+        "Start from it. Do not repeat an effect whose key is already recorded; do not re-read a done source before its saved cursor unless overlap is needed for correctness. " +
+        "A source missing from this state needs its first cursor; one marked pending or failed has an unchecked gap from its cursor and must be checked. ") +
     `Write it ${writtenInLanguage(tr)}. ` +
     "Do not send anything yourself: no rich messages and no Telegram tool that writes " +
     "(send, reply, forward, edit, delete, react, mark read). " +
