@@ -137,7 +137,7 @@ void test("custom official Gemini calls return the exact signature on the same t
 void test("Gemini signature handling is not enabled for other endpoints or models", () => {
   fc.assert(
     fc.property(fc.domain(), (host) => {
-      fc.pre(host !== "generativelanguage.googleapis.com");
+      fc.pre(host.toLowerCase() !== "generativelanguage.googleapis.com");
       assert.equal(
         geminiToolSignatureMiddleware(
           `https://${host}/v1beta/openai`,
@@ -154,6 +154,30 @@ void test("Gemini signature handling is not enabled for other endpoints or model
   assert.equal(
     geminiToolSignatureMiddleware(
       "http://generativelanguage.googleapis.com/v1beta/openai",
+      "gemini-fixture",
+    ),
+    undefined,
+  );
+});
+
+void test("hostname casing does not change endpoint identity", () => {
+  assert.notEqual(
+    geminiToolSignatureMiddleware(
+      "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM/v1beta/openai",
+      "gemini-fixture",
+    ),
+    undefined,
+  );
+  assert.equal(
+    geminiToolSignatureMiddleware(
+      "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM/v1beta/other",
+      "gemini-fixture",
+    ),
+    undefined,
+  );
+  assert.equal(
+    geminiToolSignatureMiddleware(
+      "https://user:pass@generativelanguage.googleapis.com/v1beta/openai",
       "gemini-fixture",
     ),
     undefined,

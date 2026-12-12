@@ -4,15 +4,36 @@ import type {
 } from "@ai-sdk/provider";
 import type { LanguageModelMiddleware } from "ai";
 
-const GOOGLE_OPENAI_BASE =
-  "https://generativelanguage.googleapis.com/v1beta/openai";
 const SIGNATURE_SCOPE = "ivaGeminiContinuation";
+
+// URL parses hostnames case-insensitively, so the same endpoint written with
+// different hostname casing must still enable signature preservation. Keep the
+// scheme, host, path and absence of credentials/query/fragment strict.
+function isGoogleOpenAIBaseURL(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.port === "" &&
+    url.hostname === "generativelanguage.googleapis.com" &&
+    url.pathname === "/v1beta/openai" &&
+    url.search === "" &&
+    url.hash === ""
+  );
+}
 
 export function geminiToolSignatureMiddleware(
   baseURL: string,
   modelId: string,
 ): LanguageModelMiddleware | undefined {
-  if (baseURL !== GOOGLE_OPENAI_BASE || !modelId.startsWith("gemini-")) return;
+  if (!isGoogleOpenAIBaseURL(baseURL) || !modelId.startsWith("gemini-"))
+    return;
 
   function scopedMetadata(
     metadata: SharedV4ProviderMetadata | undefined,
