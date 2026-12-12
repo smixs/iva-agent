@@ -44,6 +44,7 @@ import character from "./character.ts";
 import core from "./core.ts";
 import userbot from "./userbot.ts";
 import gws from "./gws.ts";
+import colleagues from "./colleagues.ts";
 import plugins from "./plugins.ts";
 import crons from "./crons.ts";
 import notices from "./notices.ts";
@@ -195,6 +196,7 @@ export const SCREENS = {
   core,
   ub: userbot,
   gws,
+  col: colleagues,
   plg: plugins,
   cron: crons,
   ntc: notices,

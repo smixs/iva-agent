@@ -24,10 +24,7 @@ const { runProactiveTick } = await import("./proactive/tick.ts");
 const { PROACTIVE_DEFAULTS } = await import("#lib/proactive-config.ts");
 const { initialState } = await import("./proactive/state.ts");
 // Use the installed core's actual failure emitter; only the external client is replaced.
-const { emitRecoverableFailedTurn } = (await import(
-  new URL("../node_modules/eve/dist/src/harness/emission.js", import.meta.url)
-    .href
-)) as typeof import("../node_modules/eve/dist/src/harness/emission.js");
+import { emitRecoverableFailedTurn } from "eve/core/tool-loop";
 const now = Date.UTC(2026, 9, 14, 12);
 const intermediate = "Сначала проверю источник";
 const failure = "fixture provider rejected the second request";
@@ -85,7 +82,8 @@ const failedTurn: typeof runReminderTurn = (prompt, clientOptions, deps) =>
 void test("recoverable turn failure returns its reason instead of intermediate text", async () => {
   const turn = await failedTurn("fixture", options);
   assert.equal(turn.status, "failed");
-  assert.equal(turn.message, failure);
+  assert.equal(turn.failure, failure);
+  assert.equal(turn.message, undefined);
   assert.equal(turn.cancelled, false);
 });
 
@@ -115,11 +113,11 @@ for (const id of ["r-failure", "signal-failure"]) {
       log: () => {},
     });
     assert.equal(exit, 0);
-    // Строка Signal — данные, идёт как есть; Reminder — задание, к нему строка «не выполнено».
+    // Reminder отдаёт прямую строку «итог не получен», Signal сохраняет текст данных плагина.
     assert.deepEqual(sent, [
       id.startsWith("signal-")
-        ? text
-        : `${text}\n\nНе выполнено: ход не дал ответа.`,
+        ? `${text}\n\nНе выполнено: ход упал: ${failure}.`
+        : `Напоминание ${id}: итог не получен — ход упал: ${failure}.`,
     ]);
     const row = (await list()).find((row) => row.id === id);
     assert.equal(row?.delivered, true); // The fallback itself was delivered.
@@ -165,7 +163,7 @@ void test("Alert records a failed wake and sends no intermediate answer", async 
 });
 
 for (const kind of ["watch", "brief", "insight"] as const) {
-  void test(`${kind} reports failure and sends no intermediate answer`, async () => {
+  void test(`${kind} reports failure with its cause and sends no intermediate answer`, async () => {
     const dir = join(root, kind);
     mkdirSync(dir);
     const statePath = join(dir, "proactive.json");
@@ -214,7 +212,9 @@ for (const kind of ["watch", "brief", "insight"] as const) {
       },
     });
     assert.deepEqual(turns, [kind]);
-    assert.deepEqual(sent, []);
+    assert.deepEqual(sent, [
+      `Обзор не собран — итог не получен: ход упал: ${failure}.`,
+    ]);
     assert.equal(code, kind === "insight" ? 0 : 1);
     assert.ok(logs.some((line) => line.includes(failure)));
   });

@@ -57,7 +57,7 @@ const call = async (input: {
   text?: string;
   id?: number;
   includeDone?: boolean;
-}): Promise<Answer> => (await tasksTool.execute(input, {} as never)) as Answer;
+}): Promise<Answer> => (await tasksTool.execute(input, {} as never));
 
 const readRows = (): TaskRow[] => {
   const parsed: unknown = JSON.parse(readFileSync(FILE, "utf8"));

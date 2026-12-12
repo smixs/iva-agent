@@ -43,13 +43,10 @@ export {
 };
 
 export const CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex";
-// Для ?client_version= у /models и User-Agent. ВАЖНО: /models гейтит список по версии —
-// слишком старая (напр. 0.20/0.42) → бэкенд отдаёт {"models":[]}, а модель прячется, если её
-// minimal_client_version выше нашей (напр. gpt-6-sol и gpt-6-luna требуют ≥0.155.0). Держим на
-// актуальном релизе codex, иначе свежие модели не появятся в списке. Проверено 2026-09-23: 0.144.0
-// отдаёт только gpt-5.6-*, 0.156.0 — ещё gpt-6-{sol,luna,astra}. Проверено 2026-10-03: 0.156.0 не
-// показывает gpt-6.1-sol, хотя его minimal_client_version 0.153.0; 0.159.2 показывает.
-export const CLIENT_VERSION = "0.159.2";
+// Для ?client_version= у /models и User-Agent. Бэкенд подписки фильтрует
+// каталог по версии клиента. Проверено 2026-12-12: /models с 0.177.1
+// показывает gpt-6.3-astra, которую скрывает прежняя версия Ивы.
+export const CLIENT_VERSION = "0.177.1";
 const REFRESH_SKEW_S = 300; // рефрешим за 5 мин до exp (как окно codex CLI)
 const FORCE_REFRESH_COOLDOWN_MS = 60_000;
 

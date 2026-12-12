@@ -17,7 +17,7 @@
 //      короткой паузы (1500 мс) снимается вся detached-группа процесса (`SIGTERM -> SIGKILL`).
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -34,6 +34,11 @@ import type {
   SharedV4FileData,
   SharedV4Warning,
 } from "@ai-sdk/provider";
+import {
+  MAX_ATTACHED_IMAGE_BYTES,
+  MAX_ATTACHED_IMAGES,
+  MAX_IMAGE_BYTES,
+} from "./attachment-ref.ts";
 import { dataDir as defaultDataDir } from "./data-dir.ts";
 import { writeFileAtomicSync } from "./fs-atomic.ts";
 import { generateViaStream } from "./generate-via-stream.ts";
@@ -86,9 +91,15 @@ export type AcpTextBlock = {
 
 export type AcpPromptBlock = AcpTextBlock | AcpImageBlock;
 
+export type CompactHistoryImage = {
+  readonly data: Uint8Array | string;
+  readonly mimeType: string;
+};
+
 export type CompactHistoryEntry = {
   readonly role: "user" | "assistant" | "tool";
   readonly text: string;
+  readonly images?: readonly CompactHistoryImage[];
 };
 
 export type ExtractedPromptParts = {
@@ -96,6 +107,7 @@ export type ExtractedPromptParts = {
   readonly latestUserText: string;
   readonly latestUserImages: readonly AcpImageBlock[];
   readonly history: readonly CompactHistoryEntry[];
+  readonly conversationEntries: readonly CompactHistoryEntry[];
   readonly compactHistoryText: string;
 };
 
@@ -103,6 +115,10 @@ export type AcpSessionRecord = {
   readonly acpSessionId: string;
   readonly model: string;
   readonly thoughtLevel?: string;
+  readonly compactionEpoch?: number;
+  readonly pendingCheckpointSummary?: string;
+  readonly lastPeakInputTokens?: number;
+  readonly systemPromptHash?: string;
   readonly updatedAt: string;
 };
 
@@ -148,6 +164,15 @@ export type AntigravityAcpModelOptions = {
   readonly cancelGraceMs?: number;
   /** Grace period between SIGTERM and SIGKILL on process shutdown (default 1_000ms). */
   readonly exitGraceMs?: number;
+  /** Durable compaction epoch from Iva session store (or lazy getter); forces fresh session/new when incremented. */
+  readonly compactionEpoch?: number | (() => number | undefined);
+  /** Per-request input-token threshold above which the ACP session rotates cleanly (default 250_000). */
+  readonly compactionThresholdTokens?: number;
+  /** Structured side-channel callback for ACP tool_call/plan progress (T3 Code pattern). */
+  readonly onProgress?: (
+    label: string,
+    phase: "started" | "completed" | "failed",
+  ) => void;
 };
 
 const VALID_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -204,6 +229,7 @@ export class AntigravityAcpError extends Error {
   readonly code?: number;
   readonly authRequired: boolean;
   readonly isRetryable: boolean;
+  readonly toolExecuted: boolean;
 
   constructor(
     message: string,
@@ -211,6 +237,7 @@ export class AntigravityAcpError extends Error {
       readonly code?: number;
       readonly authRequired?: boolean;
       readonly retryable?: boolean;
+      readonly toolExecuted?: boolean;
       readonly cause?: unknown;
     },
   ) {
@@ -221,6 +248,7 @@ export class AntigravityAcpError extends Error {
     this.code = options?.code;
     this.authRequired = options?.authRequired ?? false;
     this.isRetryable = options?.retryable ?? false;
+    this.toolExecuted = options?.toolExecuted ?? false;
   }
 }
 
@@ -440,23 +468,28 @@ function base64FromFileData(mediaType: string, data: SharedV4FileData): string {
 
 function extractUserMessageContent(
   content: Extract<LanguageModelV4Message, { role: "user" }>["content"],
-  collectImages: boolean,
-): { readonly text: string; readonly images: readonly AcpImageBlock[] } {
+  imageHandling: "latest" | "history",
+): { readonly text: string; readonly images: readonly CompactHistoryImage[] } {
   const textParts: string[] = [];
-  const images: AcpImageBlock[] = [];
+  const images: CompactHistoryImage[] = [];
   for (const part of content) {
     if (part.type === "text") {
       if (part.text.length > 0) textParts.push(part.text);
     } else if (part.type === "file") {
       const mimeType = part.mediaType.trim();
       if (mimeType.toLowerCase().startsWith("image/")) {
-        if (collectImages) {
+        if (imageHandling === "latest") {
           images.push({
-            type: "image",
             data: base64FromFileData(mimeType, part.data),
             mimeType,
           });
-        } else {
+        } else if (part.data.type === "data") {
+          images.push({
+            data: part.data.data,
+            mimeType,
+          });
+        }
+        if (imageHandling === "history") {
           textParts.push(`[image: ${mimeType}]`);
         }
       } else if (part.data.type === "text" && part.data.text.length > 0) {
@@ -466,6 +499,25 @@ function extractUserMessageContent(
     }
   }
   return { text: textParts.join("\n"), images };
+}
+
+function compactHistoryImageToAcpImageBlock(
+  image: CompactHistoryImage,
+): AcpImageBlock {
+  return {
+    type: "image",
+    data: base64FromFileData(image.mimeType, {
+      type: "data",
+      data: image.data,
+    }),
+    mimeType: image.mimeType,
+  };
+}
+
+function compactHistoryImageByteLength(image: CompactHistoryImage): number {
+  if (image.data instanceof Uint8Array) return image.data.byteLength;
+  const base64 = image.data.replace(/^data:[^,]*;base64,/u, "");
+  return Buffer.byteLength(base64, "base64");
 }
 
 function extractAssistantMessageText(
@@ -515,20 +567,57 @@ function extractToolMessageText(
   return parts.join("\n");
 }
 
+function compactHistoryEntryFromMessage(
+  message: Exclude<LanguageModelV4Message, { role: "system" }>,
+): CompactHistoryEntry | undefined {
+  if (message.role === "user") {
+    const { text, images } = extractUserMessageContent(
+      message.content,
+      "history",
+    );
+    if (text.length === 0) return undefined;
+    return {
+      role: "user",
+      text,
+      ...(images.length > 0 ? { images } : {}),
+    };
+  }
+  if (message.role === "assistant") {
+    const text = extractAssistantMessageText(message.content);
+    return text.length > 0 ? { role: "assistant", text } : undefined;
+  }
+  const text = extractToolMessageText(message.content);
+  return text.length > 0 ? { role: "tool", text } : undefined;
+}
+
+function isCompactHistoryEntry(
+  entry: CompactHistoryEntry | undefined,
+): entry is CompactHistoryEntry {
+  return entry !== undefined;
+}
+
+function formatHistoryEntry(entry: CompactHistoryEntry): string {
+  const speaker =
+    entry.role === "user"
+      ? "User"
+      : entry.role === "assistant"
+        ? "Assistant"
+        : "Tool";
+  return `${speaker}: ${entry.text}`;
+}
+
+function wrapFormattedHistory(lines: readonly string[]): string {
+  if (lines.length === 0) return "";
+  return `<conversation_history>\n${lines.join("\n\n")}\n</conversation_history>`;
+}
+
 function formatCompactHistory(entries: readonly CompactHistoryEntry[]): string {
   if (entries.length === 0) return "";
   const recent = entries.slice(-MAX_HISTORY_MESSAGES);
   const formatted: string[] = [];
   let totalChars = 0;
   for (let index = recent.length - 1; index >= 0; index -= 1) {
-    const entry = recent[index];
-    const speaker =
-      entry.role === "user"
-        ? "User"
-        : entry.role === "assistant"
-          ? "Assistant"
-          : "Tool";
-    const line = `${speaker}: ${entry.text}`;
+    const line = formatHistoryEntry(recent[index]);
     if (
       formatted.length > 0 &&
       totalChars + line.length + 1 > MAX_HISTORY_CHARS
@@ -539,8 +628,13 @@ function formatCompactHistory(entries: readonly CompactHistoryEntry[]): string {
     totalChars += line.length + 1;
   }
   formatted.reverse();
-  if (formatted.length === 0) return "";
-  return `<conversation_history>\n${formatted.join("\n\n")}\n</conversation_history>`;
+  return wrapFormattedHistory(formatted);
+}
+
+function formatCompleteHistory(
+  entries: readonly CompactHistoryEntry[],
+): string {
+  return wrapFormattedHistory(entries.map(formatHistoryEntry));
 }
 
 /**
@@ -581,29 +675,25 @@ export function extractPromptParts(
     }
   }
 
-  const history: CompactHistoryEntry[] = [];
-  for (let index = 0; index < trailingStart; index += 1) {
-    const message = nonSystem[index];
-    if (message.role === "user") {
-      const { text } = extractUserMessageContent(message.content, false);
-      if (text.length > 0) history.push({ role: "user", text });
-    } else if (message.role === "assistant") {
-      const text = extractAssistantMessageText(message.content);
-      if (text.length > 0) history.push({ role: "assistant", text });
-    } else {
-      const text = extractToolMessageText(message.content);
-      if (text.length > 0) history.push({ role: "tool", text });
-    }
-  }
+  const entriesByIndex = nonSystem.map((message) =>
+    compactHistoryEntryFromMessage(message),
+  );
+  const history = entriesByIndex
+    .slice(0, trailingStart)
+    .filter(isCompactHistoryEntry);
+  const conversationEntries = entriesByIndex.filter(isCompactHistoryEntry);
 
   const latestTexts: string[] = [];
   const latestImages: AcpImageBlock[] = [];
   for (let index = trailingStart; index < nonSystem.length; index += 1) {
     const message = nonSystem[index];
     if (message.role === "user") {
-      const { text, images } = extractUserMessageContent(message.content, true);
+      const { text, images } = extractUserMessageContent(
+        message.content,
+        "latest",
+      );
       if (text.length > 0) latestTexts.push(text);
-      latestImages.push(...images);
+      latestImages.push(...images.map(compactHistoryImageToAcpImageBlock));
     } else if (message.role === "tool") {
       const text = extractToolMessageText(message.content);
       if (text.length > 0) latestTexts.push(text);
@@ -615,6 +705,7 @@ export function extractPromptParts(
     latestUserText: latestTexts.join("\n\n"),
     latestUserImages: latestImages,
     history,
+    conversationEntries,
     compactHistoryText: formatCompactHistory(history),
   };
 }
@@ -647,12 +738,15 @@ function buildPromptBlocks(
   extracted: ExtractedPromptParts,
   options: {
     readonly includeHistory: boolean;
+    readonly historyText?: string;
+    readonly historyImages?: readonly AcpImageBlock[];
     readonly responseFormat?: LanguageModelV4CallOptions["responseFormat"];
   },
 ): AcpPromptBlock[] {
   const sections: string[] = [];
-  if (options.includeHistory && extracted.compactHistoryText.length > 0) {
-    sections.push(extracted.compactHistoryText);
+  const historyText = options.historyText ?? extracted.compactHistoryText;
+  if (options.includeHistory && historyText.length > 0) {
+    sections.push(historyText);
   }
   if (extracted.latestUserText.length > 0) {
     sections.push(extracted.latestUserText);
@@ -666,6 +760,7 @@ function buildPromptBlocks(
   if (combinedText.length > 0) {
     blocks.push({ type: "text", text: combinedText });
   }
+  blocks.push(...(options.historyImages ?? []));
   blocks.push(...extracted.latestUserImages);
 
   if (blocks.length === 0) {
@@ -701,10 +796,20 @@ function parsePersistedSessions(
     const updatedAt = asString(entry.updatedAt);
     if (!acpSessionId || !model || !updatedAt) continue;
     const thoughtLevel = asString(entry.thoughtLevel);
+    const compactionEpoch = asNonNegativeInt(entry.compactionEpoch);
+    const pendingCheckpointSummary = asString(entry.pendingCheckpointSummary);
+    const lastPeakInputTokens = asNonNegativeInt(entry.lastPeakInputTokens);
+    const systemPromptHash = asString(entry.systemPromptHash);
     result[eveSessionId] = {
       acpSessionId,
       model,
       ...(thoughtLevel !== undefined ? { thoughtLevel } : {}),
+      ...(compactionEpoch !== undefined ? { compactionEpoch } : {}),
+      ...(pendingCheckpointSummary !== undefined
+        ? { pendingCheckpointSummary }
+        : {}),
+      ...(lastPeakInputTokens !== undefined ? { lastPeakInputTokens } : {}),
+      ...(systemPromptHash !== undefined ? { systemPromptHash } : {}),
       updatedAt,
     };
   }
@@ -785,6 +890,20 @@ export class AcpSessionStore {
       model: record.model,
       ...(record.thoughtLevel !== undefined && record.thoughtLevel.length > 0
         ? { thoughtLevel: record.thoughtLevel }
+        : {}),
+      ...(record.compactionEpoch !== undefined
+        ? { compactionEpoch: record.compactionEpoch }
+        : {}),
+      ...(record.pendingCheckpointSummary !== undefined &&
+      record.pendingCheckpointSummary.length > 0
+        ? { pendingCheckpointSummary: record.pendingCheckpointSummary }
+        : {}),
+      ...(record.lastPeakInputTokens !== undefined
+        ? { lastPeakInputTokens: record.lastPeakInputTokens }
+        : {}),
+      ...(record.systemPromptHash !== undefined &&
+      record.systemPromptHash.length > 0
+        ? { systemPromptHash: record.systemPromptHash }
         : {}),
       updatedAt: record.updatedAt ?? new Date().toISOString(),
     };
@@ -1397,6 +1516,35 @@ function extractChunkText(update: JsonRecord): string {
   return "";
 }
 
+export function friendlyAcpProgressLabel(
+  kind: "tool_call" | "tool_call_update" | "plan",
+  update: JsonRecord,
+): string {
+  if (kind === "plan") return "обновляю план";
+  const rawName = (
+    asString(update.toolName) ??
+    asString(update.title) ??
+    asString(update.kind) ??
+    ""
+  ).toLowerCase();
+  if (/update_steps|plan/u.test(rawName)) return "обновляю план";
+  if (/memory_search|write_card/u.test(rawName)) return "работаю с памятью";
+  if (/web_search|search_web|web_fetch/u.test(rawName)) return "ищу в интернете";
+  if (/helper|invoke_subagent|subagent/u.test(rawName)) return "работаю с помощником";
+  if (/remind|schedule/u.test(rawName)) return "настраиваю напоминание";
+  if (/send_file/u.test(rawName)) return "отправляю файл";
+  if (/load_skill/u.test(rawName)) return "читаю инструкцию";
+  if (/read_file|grep|glob/u.test(rawName)) return "читаю файлы";
+  if (/write_file|edit_file/u.test(rawName)) return "правлю файлы";
+  if (/run_command|bash|terminal/u.test(rawName)) return "выполняю команду";
+  if (/telegram/u.test(rawName)) return "проверяю Telegram";
+  return "работаю над задачей";
+}
+
+function hashSystemPrompt(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
 function formatAcpActivityProgress(
   kind: "tool_call" | "tool_call_update" | "plan",
   update: JsonRecord,
@@ -1607,6 +1755,268 @@ function isRecoverableResumeError(error: unknown, proc: AcpProcess): boolean {
   return error instanceof AntigravityAcpError;
 }
 
+const EVE_COMPACTION_SYSTEM_PREFIX =
+  "You are performing a CONTEXT CHECKPOINT COMPACTION.";
+const EVE_COMPACTION_CHECKPOINT_MARKER = "Summary of our conversation so far:";
+
+function isEveCompactionCheckpoint(extracted: ExtractedPromptParts): boolean {
+  return (
+    extracted.systemPrompt.startsWith(EVE_COMPACTION_SYSTEM_PREFIX) &&
+    extracted.latestUserText.includes("<previous-checkpoint>") &&
+    extracted.latestUserText.includes("<conversation>")
+  );
+}
+
+type PendingCompactionCheckpoint = {
+  readonly summary: string;
+  readonly preCompactionEntries: readonly CompactHistoryEntry[];
+  readonly preCompactionEntriesAfterCheckpointCount: number;
+};
+
+type CompactionSnapshot = {
+  readonly entries: readonly CompactHistoryEntry[];
+  readonly entriesAfterCheckpointCount: number;
+};
+
+const pendingCompactionCheckpoints = new Map<
+  string,
+  PendingCompactionCheckpoint
+>();
+const appliedCompactionCheckpointSummaries = new Map<string, string>();
+const COMPACTION_COMPARED_ENTRY_COUNT = 3;
+const durableConversationEntriesBySession = new Map<
+  string,
+  CompactionSnapshot
+>();
+
+function rememberDurableConversationEntries(
+  key: string,
+  snapshot: CompactionSnapshot,
+): void {
+  if (durableConversationEntriesBySession.has(key)) {
+    durableConversationEntriesBySession.delete(key);
+  } else if (
+    durableConversationEntriesBySession.size >= MAX_PERSISTED_ACP_SESSIONS
+  ) {
+    const oldest = durableConversationEntriesBySession.keys().next().value;
+    if (oldest !== undefined) {
+      durableConversationEntriesBySession.delete(oldest);
+    }
+  }
+  durableConversationEntriesBySession.set(key, {
+    entries: snapshot.entries.slice(),
+    entriesAfterCheckpointCount: snapshot.entriesAfterCheckpointCount,
+  });
+}
+
+function rememberAppliedCompactionCheckpoint(
+  key: string,
+  summary: string,
+): void {
+  if (appliedCompactionCheckpointSummaries.has(key)) {
+    appliedCompactionCheckpointSummaries.delete(key);
+  } else if (
+    appliedCompactionCheckpointSummaries.size >= MAX_PERSISTED_ACP_SESSIONS
+  ) {
+    const oldest = appliedCompactionCheckpointSummaries.keys().next().value;
+    if (oldest !== undefined) {
+      appliedCompactionCheckpointSummaries.delete(oldest);
+    }
+  }
+  appliedCompactionCheckpointSummaries.set(key, summary);
+}
+
+function pendingCompactionCheckpointKey(
+  storeFilePath: string,
+  eveSessionId: string,
+): string {
+  return `${storeFilePath}\0${eveSessionId}`;
+}
+
+function compactionCheckpointIndex(
+  history: readonly CompactHistoryEntry[],
+  summary: string,
+): number {
+  const expectedSummary = summary.trim();
+  if (expectedSummary.length === 0) return -1;
+  for (let index = 0; index < history.length - 1; index += 1) {
+    const marker = history[index];
+    const checkpoint = history[index + 1];
+    if (
+      marker.role === "user" &&
+      marker.text.trim() === EVE_COMPACTION_CHECKPOINT_MARKER &&
+      checkpoint.role === "assistant" &&
+      checkpoint.text.trim() === expectedSummary
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function compactionEvidenceEntriesAfterCheckpoint(
+  entries: readonly CompactHistoryEntry[],
+  summary: string,
+): readonly CompactHistoryEntry[] | undefined {
+  const index = compactionCheckpointIndex(entries, summary);
+  return index < 0
+    ? undefined
+    : entries.slice(index + 2, index + 2 + COMPACTION_COMPARED_ENTRY_COUNT);
+}
+
+function compactionSnapshotEntries(
+  entries: readonly CompactHistoryEntry[],
+): CompactionSnapshot {
+  for (let index = 0; index < entries.length - 1; index += 1) {
+    const marker = entries[index];
+    const checkpoint = entries[index + 1];
+    if (
+      marker.role === "user" &&
+      marker.text.trim() === EVE_COMPACTION_CHECKPOINT_MARKER &&
+      checkpoint.role === "assistant"
+    ) {
+      return {
+        entries: entries
+          .slice(index, index + 2 + COMPACTION_COMPARED_ENTRY_COUNT)
+          .map((entry) => ({ role: entry.role, text: entry.text })),
+        entriesAfterCheckpointCount: Math.max(0, entries.length - (index + 2)),
+      };
+    }
+  }
+  return { entries: [], entriesAfterCheckpointCount: 0 };
+}
+
+const COMPACTION_IMAGE_MARKER_LINE = /^\s*\[image: [^\]\r\n]+\]\s*$/u;
+
+function compactHistoryTextWithoutImageMarkers(text: string): string {
+  return text
+    .split(/\r?\n/u)
+    .filter((line) => !COMPACTION_IMAGE_MARKER_LINE.test(line))
+    .join("\n");
+}
+
+function sameCompactHistoryEntry(
+  left: CompactHistoryEntry,
+  right: CompactHistoryEntry,
+): boolean {
+  return (
+    left.role === right.role &&
+    compactHistoryTextWithoutImageMarkers(left.text) ===
+      compactHistoryTextWithoutImageMarkers(right.text)
+  );
+}
+
+function compactionEntriesAfterCheckpointCount(
+  entries: readonly CompactHistoryEntry[],
+  summary: string,
+): number | undefined {
+  const index = compactionCheckpointIndex(entries, summary);
+  return index < 0 ? undefined : Math.max(0, entries.length - (index + 2));
+}
+
+function preCompactionEntriesRemain(
+  preCompactionEntries: readonly CompactHistoryEntry[],
+  preCompactionEntriesAfterCheckpointCount: number,
+  currentEntries: readonly CompactHistoryEntry[],
+  summary: string,
+): boolean {
+  const before = compactionEvidenceEntriesAfterCheckpoint(
+    preCompactionEntries,
+    summary,
+  );
+  const current = compactionEvidenceEntriesAfterCheckpoint(
+    currentEntries,
+    summary,
+  );
+  const currentEntriesAfterCheckpointCount =
+    compactionEntriesAfterCheckpointCount(currentEntries, summary);
+  if (
+    before === undefined ||
+    current === undefined ||
+    currentEntriesAfterCheckpointCount === undefined ||
+    before.length === 0 ||
+    current.length === 0
+  ) {
+    return true;
+  }
+  if (
+    currentEntriesAfterCheckpointCount <
+      preCompactionEntriesAfterCheckpointCount ||
+    current.length < before.length
+  ) {
+    return false;
+  }
+
+  const comparedCount = Math.min(
+    COMPACTION_COMPARED_ENTRY_COUNT,
+    before.length,
+    current.length,
+  );
+  for (let index = 0; index < comparedCount; index += 1) {
+    if (!sameCompactHistoryEntry(before[index], current[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function historyWithoutCompactionCheckpoint(
+  history: readonly CompactHistoryEntry[],
+  summary: string,
+): readonly CompactHistoryEntry[] {
+  const index = compactionCheckpointIndex(history, summary);
+  if (index < 0) return history;
+  return [...history.slice(0, index), ...history.slice(index + 2)];
+}
+
+function acpImageByteLength(image: AcpImageBlock): number {
+  return Buffer.byteLength(image.data, "base64");
+}
+
+function selectRotatedHistoryImages(
+  history: readonly CompactHistoryEntry[],
+  latestUserImages: readonly AcpImageBlock[],
+): readonly AcpImageBlock[] {
+  const remainingCount = MAX_ATTACHED_IMAGES - latestUserImages.length;
+  let remainingBytes =
+    MAX_ATTACHED_IMAGE_BYTES -
+    latestUserImages.reduce(
+      (total, image) => total + acpImageByteLength(image),
+      0,
+    );
+  if (remainingCount <= 0 || remainingBytes <= 0) return [];
+
+  const candidates: CompactHistoryImage[] = [];
+  for (const entry of history) {
+    if (entry.images !== undefined) candidates.push(...entry.images);
+  }
+  const newestFirst = candidates.slice(-remainingCount).reverse();
+  const selectedNewestFirst: CompactHistoryImage[] = [];
+  for (const image of newestFirst) {
+    const byteLength = compactHistoryImageByteLength(image);
+    if (byteLength === 0 || byteLength > MAX_IMAGE_BYTES) continue;
+    if (byteLength > remainingBytes) break;
+    remainingBytes -= byteLength;
+    selectedNewestFirst.push(image);
+  }
+  return selectedNewestFirst.reverse().map(compactHistoryImageToAcpImageBlock);
+}
+
+function buildCheckpointSessionSystemPrompt(
+  baseSystemPrompt: string,
+  summary: string,
+): string {
+  const checkpoint = [
+    "<compacted_conversation_checkpoint>",
+    EVE_COMPACTION_CHECKPOINT_MARKER,
+    summary,
+    "</compacted_conversation_checkpoint>",
+  ].join("\n");
+  return baseSystemPrompt.length > 0
+    ? `${baseSystemPrompt}\n\n${checkpoint}`
+    : checkpoint;
+}
+
 // ─── Core Turn Execution ─────────────────────────────────────────────────────
 
 async function runAcpTurn(params: {
@@ -1618,10 +2028,18 @@ async function runAcpTurn(params: {
 }): Promise<void> {
   const { model, callOptions, modelOptions, signal, controller } = params;
   const normalizedSessionId = (modelOptions.sessionId ?? "").trim();
-  const isDurable =
+  const hasLogicalSession =
     normalizedSessionId.length > 0 &&
     callOptions.responseFormat?.type !== "json";
+  const extracted = extractPromptParts(callOptions.prompt);
+  const isCompactionCheckpoint =
+    hasLogicalSession && isEveCompactionCheckpoint(extracted);
+  const isDurable = hasLogicalSession && !isCompactionCheckpoint;
 
+  // Only durable turns share one ACP session and therefore need serialization.
+  // A checkpoint compaction always creates its own ephemeral ACP session; putting
+  // it behind the durable turn would reintroduce the user-visible wait this
+  // queue exists to avoid.
   const releaseLock = isDurable
     ? await acquireSessionTurnLock(normalizedSessionId, signal)
     : undefined;
@@ -1648,7 +2066,6 @@ async function runAcpTurn(params: {
       resolvedBinary.extraPathEntries,
     );
     const cwd = ensureDirectory(modelOptions.cwd ?? process.cwd());
-    const extracted = extractPromptParts(callOptions.prompt);
     const mcpServers = await resolveMcpServers(modelOptions.mcpServers);
 
     if (signal.aborted) throw abortReasonOf(signal);
@@ -1683,6 +2100,9 @@ async function runAcpTurn(params: {
     const emitter = new AcpStreamEmitter(controller);
     let streamingActive = false;
     let streamedUsage: AcpUsage | undefined;
+    let peakUpdateInputTokens = 0;
+    let assistantText = "";
+    let toolCalled = false;
 
     proc.setNotificationHandler((method, notificationParams) => {
       if (!streamingActive) return;
@@ -1696,7 +2116,9 @@ async function runAcpTurn(params: {
       const update = notificationParams.update;
       const kind = asString(update.sessionUpdate);
       if (kind === "agent_message_chunk") {
-        emitter.pushText(extractChunkText(update));
+        const chunkText = extractChunkText(update);
+        assistantText += chunkText;
+        emitter.pushText(chunkText);
       } else if (kind === "agent_thought_chunk") {
         emitter.pushReasoning(extractChunkText(update));
       } else if (
@@ -1704,11 +2126,26 @@ async function runAcpTurn(params: {
         kind === "tool_call_update" ||
         kind === "plan"
       ) {
+        if (kind === "tool_call" || kind === "tool_call_update") {
+          toolCalled = true;
+        }
         const progress = formatAcpActivityProgress(kind, update);
         if (progress.length > 0) emitter.pushReasoning(progress);
+        const status = asString(update.status);
+        const phase =
+          status === "failed"
+            ? "failed"
+            : status === "completed"
+              ? "completed"
+              : "started";
+        modelOptions.onProgress?.(friendlyAcpProgressLabel(kind, update), phase);
       } else if (kind === "usage_update") {
         const parsed = parseAcpUsage(update.usage ?? update);
-        if (parsed !== undefined) streamedUsage = parsed;
+        if (parsed !== undefined) {
+          streamedUsage = parsed;
+          const stepIn = parsed.inputTokens ?? 0;
+          if (stepIn > peakUpdateInputTokens) peakUpdateInputTokens = stepIn;
+        }
       }
     });
 
@@ -1745,19 +2182,98 @@ async function runAcpTurn(params: {
     );
     if (signal.aborted) throw abortReasonOf(signal);
 
-    const store = isDurable ? resolveSessionStore(modelOptions) : undefined;
-    const savedSession =
+    const store = hasLogicalSession
+      ? resolveSessionStore(modelOptions)
+      : undefined;
+    const pendingCompactionKey =
       isDurable && store !== undefined
-        ? store.get(normalizedSessionId)
+        ? pendingCompactionCheckpointKey(store.filePath, normalizedSessionId)
         : undefined;
+    const pendingCompaction =
+      pendingCompactionKey === undefined
+        ? undefined
+        : pendingCompactionCheckpoints.get(pendingCompactionKey);
+    const pendingCompactionSummary = pendingCompaction?.summary.trim();
+    const isRepeatedAppliedCompaction =
+      pendingCompactionKey !== undefined &&
+      pendingCompactionSummary !== undefined &&
+      appliedCompactionCheckpointSummaries.get(pendingCompactionKey) ===
+        pendingCompactionSummary;
+    const repeatedCompactionInputRemains =
+      pendingCompaction !== undefined &&
+      isRepeatedAppliedCompaction &&
+      preCompactionEntriesRemain(
+        pendingCompaction.preCompactionEntries,
+        pendingCompaction.preCompactionEntriesAfterCheckpointCount,
+        extracted.conversationEntries,
+        pendingCompaction.summary,
+      );
+    const pendingCompactionCheckpointIndex =
+      pendingCompaction === undefined
+        ? -1
+        : compactionCheckpointIndex(
+            extracted.conversationEntries,
+            pendingCompaction.summary,
+          );
+    const rotateForAppliedCompaction =
+      pendingCompaction !== undefined &&
+      pendingCompactionCheckpointIndex >= 0 &&
+      (!isRepeatedAppliedCompaction || !repeatedCompactionInputRemains);
+    let rejectedPendingSummary: string | undefined;
+    if (
+      pendingCompactionKey !== undefined &&
+      pendingCompaction !== undefined &&
+      !rotateForAppliedCompaction &&
+      pendingCompactionCheckpointIndex >= 0
+    ) {
+      // A checkpoint visible in the prompt but rejected for rotation is spent.
+      // When the checkpoint is absent, this is an intervening old-history turn
+      // racing the background pass: keep the prepared summary so the next turn,
+      // where Eve applies that checkpoint, can still rotate the ACP session.
+      rejectedPendingSummary = pendingCompactionSummary;
+      pendingCompactionCheckpoints.delete(pendingCompactionKey);
+    }
+    const storedBefore =
+      isDurable && store !== undefined ? store.get(normalizedSessionId) : undefined;
+    const diskPendingSummary =
+      pendingCompactionSummary === undefined
+        ? storedBefore?.pendingCheckpointSummary?.trim()
+        : undefined;
+    const rawCompactionEpoch =
+      typeof modelOptions.compactionEpoch === "function"
+        ? modelOptions.compactionEpoch()
+        : modelOptions.compactionEpoch;
+    const resolvedCompactionEpoch = asNonNegativeInt(rawCompactionEpoch);
+    const epochChanged =
+      resolvedCompactionEpoch !== undefined &&
+      storedBefore !== undefined &&
+      resolvedCompactionEpoch > (storedBefore.compactionEpoch ?? 0);
+    const thresholdTokens = modelOptions.compactionThresholdTokens ?? 250_000;
+    const contextOverThreshold =
+      storedBefore !== undefined &&
+      (storedBefore.lastPeakInputTokens ?? 0) >= thresholdTokens;
+    const durablePendingSummary = pendingCompactionSummary ?? diskPendingSummary;
+    const rotateForDurableCompaction =
+      rotateForAppliedCompaction ||
+      epochChanged ||
+      contextOverThreshold ||
+      (diskPendingSummary !== undefined &&
+        compactionCheckpointIndex(extracted.conversationEntries, diskPendingSummary) >= 0);
+    const savedSession =
+      isDurable && store !== undefined && !rotateForDurableCompaction
+        ? storedBefore
+        : undefined;
+    const currentSystemPromptHash = hashSystemPrompt(extracted.systemPrompt);
 
-    const createNewSession = async (): Promise<string> => {
+    const createNewSession = async (
+      systemPrompt = extracted.systemPrompt,
+    ): Promise<string> => {
       const newParams: JsonRecord = { cwd, mcpServers };
-      if (extracted.systemPrompt.length > 0) {
+      if (systemPrompt.length > 0) {
         newParams._meta = {
           antigravity: {
             systemPrompt: {
-              append: extracted.systemPrompt,
+              append: systemPrompt,
             },
           },
         };
@@ -1794,7 +2310,14 @@ async function runAcpTurn(params: {
         didResume = false;
       }
     } else {
-      acpSessionId = await createNewSession();
+      acpSessionId = await createNewSession(
+        rotateForDurableCompaction && durablePendingSummary !== undefined
+          ? buildCheckpointSessionSystemPrompt(
+              extracted.systemPrompt,
+              durablePendingSummary,
+            )
+          : extracted.systemPrompt,
+      );
       didResume = false;
     }
 
@@ -1835,20 +2358,95 @@ async function runAcpTurn(params: {
 
     if (signal.aborted) throw abortReasonOf(signal);
 
-    if (isDurable && store !== undefined) {
+    const saveDurableRecord = (
+      sessionIdToSave: string,
+      extra?: {
+        readonly pendingCheckpointSummary?: string;
+        readonly clearConsumedSummary?: string;
+        readonly lastPeakInputTokens?: number;
+      },
+    ): void => {
+      if (store === undefined) return;
+      const latestOnDisk = store.get(normalizedSessionId);
+      const existingSummary = latestOnDisk?.pendingCheckpointSummary?.trim();
+      const keptPendingSummary =
+        extra?.pendingCheckpointSummary !== undefined
+          ? extra.pendingCheckpointSummary
+          : existingSummary !== undefined &&
+              existingSummary.length > 0 &&
+              existingSummary !== extra?.clearConsumedSummary
+            ? existingSummary
+            : undefined;
+      const effectiveEpoch =
+        resolvedCompactionEpoch !== undefined
+          ? Math.max(
+              resolvedCompactionEpoch,
+              latestOnDisk?.compactionEpoch ??
+                storedBefore?.compactionEpoch ??
+                0,
+            )
+          : (latestOnDisk?.compactionEpoch ?? storedBefore?.compactionEpoch);
       store.set(normalizedSessionId, {
-        acpSessionId,
+        acpSessionId: sessionIdToSave,
         model: trimmedModel || "default",
         ...(resolvedThoughtLevel !== undefined
           ? { thoughtLevel: resolvedThoughtLevel }
           : {}),
+        ...(effectiveEpoch !== undefined
+          ? { compactionEpoch: effectiveEpoch }
+          : {}),
+        ...(keptPendingSummary !== undefined
+          ? { pendingCheckpointSummary: keptPendingSummary }
+          : {}),
+        ...(extra?.lastPeakInputTokens !== undefined
+          ? { lastPeakInputTokens: extra.lastPeakInputTokens }
+          : {}),
+        systemPromptHash: currentSystemPromptHash,
+      });
+    };
+
+    if (isDurable && !rotateForDurableCompaction) {
+      saveDurableRecord(acpSessionId, {
+        clearConsumedSummary: rejectedPendingSummary,
+        lastPeakInputTokens: storedBefore?.lastPeakInputTokens,
       });
     }
 
-    const promptBlocks = buildPromptBlocks(extracted, {
+    const rotatedHistory =
+      rotateForDurableCompaction && durablePendingSummary !== undefined
+        ? historyWithoutCompactionCheckpoint(
+            extracted.history,
+            durablePendingSummary,
+          )
+        : undefined;
+    const rawPromptBlocks = buildPromptBlocks(extracted, {
       includeHistory: !didResume,
+      ...(rotatedHistory !== undefined
+        ? {
+            historyText: formatCompleteHistory(rotatedHistory),
+            historyImages: selectRotatedHistoryImages(
+              rotatedHistory,
+              extracted.latestUserImages,
+            ),
+          }
+        : {}),
       responseFormat: callOptions.responseFormat,
     });
+    // On session/resume, if dynamic system instructions/skills changed since session/new,
+    // prepend a compact update header so resumed ACP sessions never run on stale rules/skills.
+    const promptBlocks: AcpPromptBlock[] =
+      didResume &&
+      storedBefore?.systemPromptHash !== undefined &&
+      storedBefore.systemPromptHash !== currentSystemPromptHash &&
+      extracted.systemPrompt.length > 0
+        ? [
+            {
+              type: "text",
+              text: `<updated_turn_context>\n${extracted.systemPrompt.slice(-6000)}\n</updated_turn_context>`,
+            },
+            ...rawPromptBlocks,
+          ]
+        : rawPromptBlocks;
 
     streamingActive = true;
     let rawPromptResult: unknown;
@@ -1865,6 +2463,28 @@ async function runAcpTurn(params: {
     } catch (error) {
       if (signal.aborted) throw abortReasonOf(signal);
       proc.notify("session/cancel", { sessionId: acpSessionId });
+      if (toolCalled) {
+        if (error instanceof AntigravityAcpError) {
+          throw new AntigravityAcpError(error.message, {
+            code: error.code,
+            authRequired: error.authRequired,
+            retryable: false,
+            toolExecuted: true,
+            cause: error.cause,
+          });
+        }
+        throw new AntigravityAcpError(
+          error instanceof Error ? error.message : String(error),
+          { retryable: false, toolExecuted: true, cause: error },
+        );
+      }
+      if (
+        assistantText.trim().length > 0 &&
+        error instanceof AntigravityAcpError &&
+        /Antigravity ACP session\/prompt timed out/iu.test(error.message)
+      ) {
+        throw new AntigravityAcpError(error.message, { retryable: false });
+      }
       throw error;
     } finally {
       streamingActive = false;
@@ -1885,6 +2505,86 @@ async function runAcpTurn(params: {
       ? parseAcpUsage(rawPromptResult.usage)
       : undefined;
     const usage = toLanguageModelUsage(resultUsage ?? streamedUsage);
+
+    if (isCompactionCheckpoint && store !== undefined) {
+      const summary = assistantText.trim();
+      if (summary.length === 0) {
+        throw new AntigravityAcpError(
+          "Antigravity ACP compaction returned an empty checkpoint summary",
+          { retryable: true },
+        );
+      }
+      const compactionKey = pendingCompactionCheckpointKey(
+        store.filePath,
+        normalizedSessionId,
+      );
+      const preCompactionSnapshot =
+        durableConversationEntriesBySession.get(compactionKey);
+      pendingCompactionCheckpoints.set(compactionKey, {
+        summary,
+        preCompactionEntries: preCompactionSnapshot?.entries ?? [],
+        preCompactionEntriesAfterCheckpointCount:
+          preCompactionSnapshot?.entriesAfterCheckpointCount ?? 0,
+      });
+      // Persist checkpoint summary durably on disk so a server restart before the next
+      // turn STILL rotates the ACP session instead of resuming an unbounded context.
+      const existingRec = store.get(normalizedSessionId);
+      if (existingRec !== undefined) {
+        store.set(normalizedSessionId, {
+          ...existingRec,
+          pendingCheckpointSummary: summary,
+        });
+      }
+    }
+
+    const observedPeakTokens = Math.max(
+      peakUpdateInputTokens,
+      rotateForDurableCompaction ? 0 : (storedBefore?.lastPeakInputTokens ?? 0),
+      // If usage_update wasn't emitted, estimate conservatively from turn usage capped
+      // against total input so long single-request contexts still trigger rotation.
+      peakUpdateInputTokens === 0
+        ? Math.min(resultUsage?.inputTokens ?? streamedUsage?.inputTokens ?? 0, thresholdTokens)
+        : 0,
+    );
+
+    if (rotateForDurableCompaction) {
+      saveDurableRecord(acpSessionId, {
+        clearConsumedSummary: durablePendingSummary,
+        lastPeakInputTokens: 0,
+      });
+      if (pendingCompactionKey !== undefined && durablePendingSummary !== undefined) {
+        rememberAppliedCompactionCheckpoint(
+          pendingCompactionKey,
+          durablePendingSummary,
+        );
+        if (
+          pendingCompactionCheckpoints
+            .get(pendingCompactionKey)
+            ?.summary.trim() === durablePendingSummary
+        ) {
+          pendingCompactionCheckpoints.delete(pendingCompactionKey);
+        }
+      }
+    } else if (isDurable) {
+      saveDurableRecord(acpSessionId, {
+        clearConsumedSummary: rejectedPendingSummary,
+        lastPeakInputTokens: observedPeakTokens,
+      });
+    }
+
+    if (isDurable && pendingCompactionKey !== undefined) {
+      const entriesWithAssistant =
+        assistantText.length > 0
+          ? [
+              ...extracted.conversationEntries,
+              { role: "assistant" as const, text: assistantText },
+            ]
+          : extracted.conversationEntries;
+      rememberDurableConversationEntries(
+        pendingCompactionKey,
+        compactionSnapshotEntries(entriesWithAssistant),
+      );
+    }
 
     if (!isDurable && !proc.isExited) {
       await proc
@@ -2028,4 +2728,7 @@ export function resetAcpRuntimeForTests(): void {
   activeProcesses.clear();
   sessionQueues.clear();
   storeCache.clear();
+  pendingCompactionCheckpoints.clear();
+  appliedCompactionCheckpointSummaries.clear();
+  durableConversationEntriesBySession.clear();
 }

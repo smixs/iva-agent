@@ -21,6 +21,11 @@ import { isRecord } from "../packages/guards/index.ts";
 
 export const IVA_TOOLS_SERVER_NAME = "iva-tools";
 export const IVA_TOOLS_SERVER_VERSION = "1.0.0";
+export const ACP_MAX_TOOL_NAME_LENGTH = 64;
+export const IVA_TOOLS_MCP_PREFIX = `mcp_${IVA_TOOLS_SERVER_NAME}_`;
+export const ACP_MAX_IVA_TOOL_NAME_LENGTH =
+  ACP_MAX_TOOL_NAME_LENGTH - IVA_TOOLS_MCP_PREFIX.length;
+const ACP_TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/u;
 const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
 const ALWAYS_SKIPPED_PLUGINS = new Set<string>(["antigravity"]);
 
@@ -146,29 +151,52 @@ type LoadedTool = {
   readonly run: (input: unknown, ctx: ToolTurnContext) => Promise<unknown>;
 };
 
-// agy acp 1.5.x marks MCP tools whose serialized JSON definition exceeds ~1000 bytes
-// as lazy (requiring an extra file read before invocation). Keep every Iva tool compact
-// with exact parameter names/types/enums intact so all 6 load eagerly on turn 1.
+// agy acp 1.5.x packs MCP tools across all servers smallest-first into a ~62KB eager
+// schema budget. Keep every Iva tool compact (with exact parameter names/types/enums
+// intact) so core tools never get evicted alongside large plugin catalogs.
 const COMPACT_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   memory_search:
     "Search Iva Vault cards and summaries (put spelling variants in one query; set history=true for past facts).",
-  write_card:
-    "Write or update a Vault Card: fact (add fact), truth (replace Compiled Truth with reason), merge (only with confirmed_by_owner=true).",
+  write_card: "Update Vault Card (fact, truth, merge).",
   remind:
     "Manage reminders: add (content text|task, text, at or cron), list, remove (id).",
   schedule:
-    "Manage scheduled jobs: add, move, remove, list, run_now (content text|task or command, at or cron).",
+    "Manage scheduled jobs: add, move, remove, list, run_now (text|task or command, at or cron).",
   send_file:
     "Send a file or image from Vault or tmp to the current Telegram chat (optional caption, as='document').",
   web_search: "Search the web (query, optional count 1..10).",
 };
 
+const COMPACT_STRIP_SCHEMA_KEYS = new Set([
+  "$schema",
+  "description",
+  "pattern",
+  "format",
+  "minLength",
+  "maxLength",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "additionalProperties",
+]);
+
 function compactSchemaNode(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(compactSchemaNode);
   if (!isRecord(node)) return node;
+  if (Array.isArray(node.anyOf) && node.anyOf.length === 2) {
+    const a = compactSchemaNode(node.anyOf[0]);
+    const b = compactSchemaNode(node.anyOf[1]);
+    const isPureNull = (v: unknown): boolean =>
+      isRecord(v) && v.type === "null" && Object.keys(v).length === 1;
+    const nonNull = isPureNull(a) ? b : isPureNull(b) ? a : null;
+    if (isRecord(nonNull) && typeof nonNull.type === "string") {
+      return { ...nonNull, type: [nonNull.type, "null"] };
+    }
+  }
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
-    if (key === "$schema" || key === "description") continue;
+    if (COMPACT_STRIP_SCHEMA_KEYS.has(key)) continue;
     out[key] = compactSchemaNode(value);
   }
   return out;
@@ -460,9 +488,100 @@ function extractId(msg: Record<string, unknown>): {
  * Handle one newline-delimited JSON-RPC 2.0 message from `agy acp` / MCP client.
  * Returns a JSON-RPC response object for requests, or `null` for notifications and blank lines.
  */
+/**
+ * Thin MCP dispatcher forwarding `tools/list` and `tools/call` to Iva's in-server
+ * Tool Broker (Goal 2): exposes ALL 16+ Iva tools, `load_skill`, `todo`,
+ * `connection_search`, `telegram-userbot`, and plugins under server-side auth,
+ * unified trace events, spill-to-file capping, and `/stop` cancellation.
+ */
+export type BrokerToolsDispatcherOptions = {
+  readonly excludeConnections?: readonly string[];
+  readonly maxToolNameLength?: number;
+};
+
+export function createBrokerToolsDispatcher(
+  brokerUrl: string,
+  brokerToken: string,
+  fetchImpl: typeof fetch = fetch,
+  options: BrokerToolsDispatcherOptions = {},
+): IvaToolsDispatcher {
+  const base = brokerUrl.replace(/\/$/u, "");
+  const headers = {
+    "content-type": "application/json",
+    authorization: `Bearer ${brokerToken}`,
+  };
+  const excludeConnections = (options.excludeConnections ?? [])
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const maxToolNameLength =
+    options.maxToolNameLength ?? ACP_MAX_IVA_TOOL_NAME_LENGTH;
+  return {
+    async listTools(): Promise<readonly McpToolDefinition[]> {
+      const payload: Record<string, unknown> = {
+        compact: true,
+        excludeNativeHostTools: true,
+        maxToolNameLength,
+      };
+      if (excludeConnections.length > 0) {
+        payload.excludeConnections = excludeConnections;
+      }
+      const res = await fetchImpl(`${base}/iva/v1/broker/tools/list`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error(`Tool broker listTools failed HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as { tools?: readonly McpToolDefinition[] };
+      return (data.tools ?? []).filter((tool) =>
+        ACP_TOOL_NAME_PATTERN.test(`${IVA_TOOLS_MCP_PREFIX}${tool.name}`),
+      );
+    },
+    async callTool(
+      name: string,
+      args: unknown,
+      signal?: AbortSignal,
+    ): Promise<McpToolResult> {
+      const res = await fetchImpl(`${base}/iva/v1/broker/tools/call`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name, arguments: args ?? {} }),
+        signal,
+      });
+      if (!res.ok) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                error: `Tool broker callTool failed HTTP ${res.status}`,
+              }),
+            },
+          ],
+        };
+      }
+      const data = (await res.json()) as {
+        readonly output?: unknown;
+        readonly isError?: boolean;
+      };
+      const text =
+        typeof data.output === "string"
+          ? data.output
+          : JSON.stringify(data.output ?? null);
+      return {
+        ...(data.isError ? { isError: true } : {}),
+        content: [{ type: "text", text }],
+      };
+    },
+  };
+}
+
 export async function handleMcpLine(
   line: string,
   dispatcher: IvaToolsDispatcher,
+  signal?: AbortSignal,
 ): Promise<JsonRpcResponse | null> {
   const trimmed = line.trim();
   if (!trimmed) return null;
@@ -544,7 +663,11 @@ export async function handleMcpLine(
           },
         };
       }
-      const result = await dispatcher.callTool(params.name, params.arguments);
+      const result = await dispatcher.callTool(
+        params.name,
+        params.arguments,
+        signal,
+      );
       return { jsonrpc: "2.0", id, result };
     }
 
@@ -714,18 +837,74 @@ export async function runStdioServer(): Promise<void> {
     }
   }
 
-  const dispatcher = createIvaToolsDispatcher();
+  const brokerUrl = process.env.IVA_BROKER_URL?.trim();
+  const brokerToken = process.env.IVA_BROKER_TOKEN?.trim();
+  const excludeConnections = (process.env.IVA_BROKER_EXCLUDE_CONNECTIONS ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const dispatcher =
+    brokerUrl && brokerToken
+      ? createBrokerToolsDispatcher(brokerUrl, brokerToken, fetch, {
+          excludeConnections,
+        })
+      : createIvaToolsDispatcher();
   const rl = createInterface({
     input: process.stdin,
     crlfDelay: Infinity,
   });
 
+  const inFlight = new Map<string, AbortController>();
+  const pending: Promise<void>[] = [];
+
   for await (const line of rl) {
-    const response = await handleMcpLine(line, dispatcher);
-    if (response !== null) {
-      process.stdout.write(`${JSON.stringify(response)}\n`);
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      process.stdout.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`,
+      );
+      continue;
     }
+    if (
+      isRecord(parsed) &&
+      parsed.method === "notifications/cancelled" &&
+      isRecord(parsed.params) &&
+      parsed.params.requestId !== undefined
+    ) {
+      const rid = parsed.params.requestId;
+      const targetKey =
+        typeof rid === "string" || typeof rid === "number"
+          ? String(rid)
+          : JSON.stringify(rid);
+      inFlight.get(targetKey)?.abort(new Error("Cancelled by ACP client"));
+      inFlight.delete(targetKey);
+      continue;
+    }
+    const rawId = isRecord(parsed) ? parsed.id : undefined;
+    const idKey =
+      rawId === undefined
+        ? null
+        : typeof rawId === "string" || typeof rawId === "number"
+          ? String(rawId)
+          : JSON.stringify(rawId);
+    const ac = new AbortController();
+    if (idKey !== null) inFlight.set(idKey, ac);
+    const task = handleMcpLine(trimmed, dispatcher, ac.signal)
+      .then((response) => {
+        if (response !== null) {
+          process.stdout.write(`${JSON.stringify(response)}\n`);
+        }
+      })
+      .finally(() => {
+        if (idKey !== null) inFlight.delete(idKey);
+      });
+    pending.push(task);
   }
+  await Promise.allSettled(pending);
 }
 
 if (isExecutedAsMain(import.meta.url)) {

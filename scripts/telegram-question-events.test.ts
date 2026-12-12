@@ -59,8 +59,8 @@ const [
   { SessionKey },
 ] = await Promise.all([
   import("../agent/channels/telegram.ts"),
-  import("../node_modules/eve/dist/src/context/container.js"),
-  import("../node_modules/eve/dist/src/context/keys.js"),
+  import("eve/core/context"),
+  import("eve/core/context"),
 ]);
 type Adapter = {
   state: QuestionState;

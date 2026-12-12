@@ -56,6 +56,7 @@ import type { ReminderTurn } from "../lib/reminder-turn.ts";
 import type { Source, SourceResult, Systemctl, WatchItem } from "./precheck.ts";
 import type { ProactiveState } from "./state.ts";
 import type { TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const SEED = Number(process.env.FC_SEED ?? Date.now() % 2 ** 31);
 const MIN = 60_000;
@@ -223,7 +224,7 @@ type TurnSpec =
     }
   | {
       readonly kind:
-        "throw" | "failed" | "sessionLimit" | "cancelled" | "noMessage";
+        "throw" | "failed" | "cancelled" | "noMessage";
     };
 
 const turnSpec: fc.Arbitrary<TurnSpec> = fc.oneof(
@@ -237,7 +238,6 @@ const turnSpec: fc.Arbitrary<TurnSpec> = fc.oneof(
       .constantFrom(
         "throw" as const,
         "failed" as const,
-        "sessionLimit" as const,
         "cancelled" as const,
         "noMessage" as const,
       )
@@ -666,6 +666,7 @@ class World {
       extra = {},
     ) =>
       Promise.resolve({
+      outcome: outcomeForDouble(status, message, undefined, undefined),
         status,
         message,
         feedback: () => Promise.resolve(),
@@ -679,8 +680,6 @@ class World {
         return Promise.reject(new Error("502 Bad Gateway"));
       case "failed":
         return done("failed", "provider 502");
-      case "sessionLimit":
-        return done("failed", "session limit", { sessionLimit: true });
       case "cancelled":
         return done("completed", "", { cancelled: true });
       case "noMessage":

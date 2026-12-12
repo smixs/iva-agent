@@ -86,6 +86,11 @@ export const COMMANDS: ReadonlyArray<Command> = [
     ru: "начать диалог заново",
   },
   {
+    command: "compact",
+    en: "compress the conversation history",
+    ru: "сжать историю разговора",
+  },
+  {
     command: "restart",
     en: "restart the agent if it's stuck",
     ru: "перезапустить зависшего агента",

@@ -1,7 +1,7 @@
 // Одноразовое приложение Ивы для смоуков: те же деревья, что у рантайма, сборка и старт eve.
 // Общая раскладка герметичных смоуков и live-turn.
 import { spawn } from "node:child_process";
-import { cp, mkdir, symlink } from "node:fs/promises";
+import { cp, mkdir, readFile, symlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
@@ -25,7 +25,31 @@ export function freePort(): Promise<number> {
   });
 }
 
+// Смоук гоняет eve из node_modules корня. Чужая установка (проверка после выкладки
+// симлинкует node_modules основного клона) подменяет проверяемый eve молча: 06.12
+// restart-mid-compaction на 584aa0da (закреплён iva.18) собрался с iva.13, где пересказ
+// ещё шёл внутри хода, и упал на «the first turn did not complete». Расхождение
+// называем сразу, а не через таймаут сценария.
+export async function assertInstalledEve(root = ROOT): Promise<void> {
+  const lock = JSON.parse(
+    await readFile(join(root, "package-lock.json"), "utf8"),
+  ) as { packages?: Record<string, { version?: string }> };
+  const pinned =
+    lock.packages?.["packages/iva-core"]?.version ??
+    lock.packages?.["node_modules/eve"]?.version;
+  const installed = (
+    JSON.parse(
+      await readFile(join(root, "node_modules/eve/package.json"), "utf8"),
+    ) as { version?: string }
+  ).version;
+  if (pinned !== installed)
+    throw new Error(
+      `node_modules/eve is ${String(installed)}, package-lock.json pins ${String(pinned)}: run npm ci in ${root}`,
+    );
+}
+
 export async function prepareApp(sandbox: string): Promise<string> {
+  await assertInstalledEve();
   const app = join(sandbox, "app");
   await mkdir(app, { recursive: true });
   // Деревья те же, что у промоутнутого рантайма; полноту списка держит страж.

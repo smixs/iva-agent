@@ -1,12 +1,11 @@
 /* eslint-disable @typescript-eslint/require-await -- Async client doubles preserve the external I/O boundary. */
-// Контракт хода напоминания: он длится, пока идут события (потолка длительности нет),
-// молчащий стрим гасится на окне тишины, а пока ход идёт — чат видит его сессию, чтобы
-// ⏹ и /stop гасили её тем же путём, что и ход канала. Самой записи в run-status ход не
-// знает: её передаёт хозяин хода (scripts/reminders/fire.ts) зависимостью, иначе модуль
-// не загрузился бы на установке без agent/.
+// Контракт хода напоминания: потолка длительности и сторожа тишины нет (D4849, W1078),
+// ход кончается ответом, ошибкой, закрытием потока, сроком (signal) или стопом владельца,
+// а пока ход идёт — чат видит его сессию, чтобы ⏹ и /stop гасили её тем же путём, что и
+// ход канала. Самой записи в run-status ход не знает: её передаёт хозяин хода
+// (scripts/reminders/fire.ts) зависимостью, иначе модуль не загрузился бы без agent/.
 import assert from "node:assert/strict";
 import test from "node:test";
-import fc from "fast-check";
 import type {
   CreateClient,
   ReminderClient,
@@ -15,8 +14,11 @@ import type {
   TurnWatch,
 } from "./reminder-turn.ts";
 
-const { ReminderTurnError, runReminderTurn } =
-  await import("./reminder-turn.ts");
+const {
+  failedTurnOutcome,
+  outcomeFromFinalText,
+  runReminderTurn,
+} = await import("./reminder-turn.ts");
 
 const OPTIONS: ReminderClientOptions = {
   host: "http://127.0.0.1:8723",
@@ -64,6 +66,58 @@ function watchSpy(claim = true): { watch: TurnWatch; calls: WatchCalls } {
   };
 }
 
+// Доводит старые сценарные потоки до контракта нового ядра: перед границей сессии есть
+// терминальное событие с тем же итогом, который ядро теперь пишет атомарно.
+async function* withCoreOutcomes(
+  stream: AsyncGenerator<TurnStreamEvent>,
+): AsyncGenerator<TurnStreamEvent> {
+  let finalText: string | undefined;
+  let terminalSeen = false;
+  for await (const event of stream) {
+    if (event.type === "message.completed") {
+      const text = (event.data as { readonly message?: unknown } | undefined)?.message;
+      if (typeof text === "string") finalText = text;
+    }
+    if (
+      event.type === "turn.completed" ||
+      event.type === "turn.failed" ||
+      event.type === "turn.cancelled"
+    ) {
+      terminalSeen = true;
+      const data =
+        typeof event.data === "object" && event.data !== null
+          ? { ...(event.data as Record<string, unknown>) }
+          : {};
+      if (data.outcome === undefined) {
+        if (event.type === "turn.completed" && finalText !== undefined)
+          data.outcome = outcomeFromFinalText(finalText);
+        if (event.type === "turn.failed" && typeof data.message === "string")
+          data.outcome = failedTurnOutcome(data.message);
+        if (event.type === "turn.cancelled")
+          data.outcome = failedTurnOutcome("the owner stopped the turn", {
+            cancelled: true,
+          });
+      }
+      yield { ...event, data };
+      continue;
+    }
+    if (
+      !terminalSeen &&
+      finalText !== undefined &&
+      (event.type === "session.waiting" ||
+        event.type === "session.completed" ||
+        event.type === "session.failed")
+    ) {
+      terminalSeen = true;
+      yield {
+        type: "turn.completed",
+        data: { outcome: outcomeFromFinalText(finalText) },
+      };
+    }
+    yield event;
+  }
+}
+
 // A turn reads its response as a stream and cancels it cooperatively, the way eve's
 // MessageResponse does; the session records what the turn told it to do.
 function spyTurn(
@@ -81,7 +135,7 @@ function spyTurn(
   const cancelled = new Promise<void>((resolve) => {
     releaseCancel = resolve;
   });
-  const response = Object.assign(events(cancelled), {
+  const response = Object.assign(withCoreOutcomes(events(cancelled)), {
     cancel: () => {
       cancels += 1;
       releaseCancel();
@@ -144,11 +198,29 @@ for (const data of [undefined, null, { message: 42 }] as const) {
       createClient: spy.createClient,
     });
     assert.equal(turn.status, "failed");
-    assert.equal(turn.message, "ход упал");
+    assert.equal(turn.failure, "the turn ended without its core outcome");
+    assert.equal(turn.message, undefined);
     assert.equal(turn.cancelled, false);
     assert.deepEqual(spy.resets, ["Reminder finished"]);
   });
 }
+
+// D7 (T2387): восстановимый провал кончается session.waiting, а не session.failed; причина
+// сбоя — из turn.failed, не промежуточный текст и не «ход не дал ответа».
+void test("TurnLifecycle FailurePreserved: recoverable turn.failed then session.waiting is failed with its cause", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.completed", data: { message: "intermediate" } };
+    yield { type: "turn.failed", data: { message: "provider overloaded" } };
+    yield { type: "session.waiting" };
+  });
+  const turn = await runReminderTurn("fixture", OPTIONS, {
+    createClient: spy.createClient,
+  });
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.failure, "provider overloaded");
+  assert.equal(turn.message, undefined);
+  assert.equal(turn.cancelled, false);
+});
 
 for (const mode of [
   "accepted",
@@ -156,13 +228,8 @@ for (const mode of [
   "hanging",
   "reset-hanging",
 ] as const) {
-  void test(`TurnLifecycle CancelBeforeStart, ResetReached: silence-before-turn-start cancels the known session: ${mode}`, async (t) => {
-    const { MessageResponse } = (await import(
-      new URL(
-        "../../node_modules/eve/dist/src/client/message-response.js",
-        import.meta.url,
-      ).href
-    )) as typeof import("../../node_modules/eve/dist/src/client/message-response.js");
+  void test(`TurnLifecycle CancelBeforeStart, ResetReached: deadline-before-turn-start cancels the known session: ${mode}`, async (t) => {
+    const { MessageResponse } = await import("eve/client");
     let release = () => {};
     let releaseReset = () => {};
     const gate = new Promise<void>((resolve) => {
@@ -174,6 +241,7 @@ for (const mode of [
     const calls: string[] = [];
     const logs: unknown[][] = [];
     let finished = false;
+    const controller = new AbortController();
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const flush = async () => {
       for (let i = 0; i < 10; i++)
@@ -199,53 +267,51 @@ for (const mode of [
         };
       },
     });
-    const work = failureOf(
-      runReminderTurn("fixture", OPTIONS, {
-        inactivityMs: 15,
-        log: (...parts) => {
-          logs.push(parts);
+    const work = runReminderTurn("fixture", OPTIONS, {
+      signal: controller.signal,
+      log: (...parts) => {
+        logs.push(parts);
+      },
+      watch: {
+        claim: async () => true,
+        pulse: () => {},
+        release: () => {
+          calls.push("release");
         },
-        watch: {
-          claim: async () => true,
-          pulse: () => {},
-          release: () => {
-            calls.push("release");
-          },
-        },
-        createClient: async () => ({
-          sessions: {
-            create: async () => ({
-              response,
-              session: {
-                send: async () => {},
-                cancel: async ({ tasks }) => {
-                  calls.push(`session.cancel tasks=${String(tasks)}`);
-                  if (mode === "rejected")
-                    throw new Error("cancel unavailable");
-                  if (mode === "hanging") await new Promise(() => {});
-                },
-                reset: async () => {
-                  calls.push("reset");
-                  if (mode === "reset-hanging") await resetGate;
-                },
+      },
+      createClient: async () => ({
+        sessions: {
+          create: async () => ({
+            response,
+            session: {
+              send: async () => {},
+              cancel: async ({ tasks }) => {
+                calls.push(`session.cancel tasks=${String(tasks)}`);
+                if (mode === "rejected")
+                  throw new Error("cancel unavailable");
+                if (mode === "hanging") await new Promise(() => {});
               },
-            }),
-          },
-        }),
+              reset: async () => {
+                calls.push("reset");
+                if (mode === "reset-hanging") await resetGate;
+              },
+            },
+          }),
+        },
       }),
-    ).then((error) => {
+    }).then((turn) => {
       finished = true;
-      return error;
+      return turn;
     });
     try {
       await flush();
-      t.mock.timers.tick(15);
+      controller.abort();
       await flush();
       assert.deepEqual(
         calls,
         mode === "hanging"
           ? ["session.cancel tasks=true"]
-          : ["session.cancel tasks=true", "release", "reset"],
+          : ["session.cancel tasks=true", "reset"],
       );
       if (mode === "hanging" || mode === "reset-hanging") {
         t.mock.timers.tick(30_000);
@@ -254,16 +320,12 @@ for (const mode of [
       assert.equal(
         finished,
         true,
-        "the watchdog returns before turn.started is released",
+        "the deadline returns before turn.started is released",
       );
-      const error = await work;
-      assert.ok(error instanceof ReminderTurnError);
-      assert.equal(error.message, "no activity for 15ms");
-      assert.deepEqual(calls, [
-        "session.cancel tasks=true",
-        "release",
-        "reset",
-      ]);
+      const turn = await work;
+      assert.equal(turn.status, "failed");
+      assert.equal(turn.failure, "the turn ran past its deadline");
+      assert.deepEqual(calls, ["session.cancel tasks=true", "reset"]);
       assert.equal(
         logs.length,
         mode === "rejected" || mode === "hanging" ? 1 : 0,
@@ -278,29 +340,45 @@ for (const mode of [
   });
 }
 
-for (const mark of ["cancel", "limit", "cancel-and-limit"] as const) {
-  void test(`TurnLifecycle OwnerFirst, LimitFirst: recoverable failure preserves ${mark} priority`, async () => {
-    const spy = spyTurn(async function* () {
-      yield { type: "message.completed", data: { message: "intermediate" } };
-      yield { type: "turn.failed", data: { message: "provider unavailable" } };
-      if (mark !== "limit") yield { type: "turn.cancelled" };
-      if (mark !== "cancel") yield SESSION_LIMIT_REQUESTED;
-      yield { type: "session.waiting" };
-    });
-    const turn = await runReminderTurn("fixture", OPTIONS, {
-      createClient: spy.createClient,
-    });
-    assert.equal(turn.cancelled, mark !== "limit");
-    assert.equal(turn.sessionLimit, mark === "limit" ? true : undefined);
-    assert.equal(turn.status, mark === "limit" ? "failed" : "waiting");
-    assert.equal(
-      turn.message,
-      mark === "limit"
-        ? "the turn hit the eve session token limit"
-        : "intermediate",
-    );
+void test("BackgroundTurnResult OneOutcome: the first terminal outcome is the only one", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.completed", data: { message: "intermediate" } };
+    yield { type: "turn.failed", data: { message: "provider unavailable" } };
+    // Повторное терминальное событие — уже не второй итог: контракт ядра ровно один.
+    yield { type: "turn.cancelled" };
+    yield { type: "session.waiting" };
   });
-}
+  const turn = await runReminderTurn("fixture", OPTIONS, {
+    createClient: spy.createClient,
+  });
+  assert.equal(turn.cancelled, false);
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.failure, "provider unavailable");
+  assert.deepEqual(turn.outcome, {
+    kind: "failed",
+    reason: "provider unavailable",
+  });
+  assert.equal(turn.message, undefined, "промежуточный текст не ответ");
+});
+
+void test("a failed turn keeps the current step's streamed draft without making it the answer", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.appended", data: { delta: "старый шаг" } };
+    yield { type: "step.started" };
+    yield { type: "message.appended", data: { delta: "черновик " } };
+    yield { type: "message.appended", data: { messageDelta: "ответа" } };
+    yield { type: "turn.failed", data: { message: "prompt timeout" } };
+    yield { type: "session.waiting" };
+  });
+
+  const turn = await runReminderTurn("fixture", OPTIONS, {
+    createClient: spy.createClient,
+  });
+
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.message, undefined);
+  assert.equal(turn.draft, "черновик ответа");
+});
 
 for (const kind of [
   "reminder",
@@ -352,7 +430,6 @@ void test("the last message.completed text is returned and the session is reset"
 
   const turn = await runReminderTurn("сформулируй напоминание", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 200,
   });
 
   assert.deepEqual(spy.prompts, ["сформулируй напоминание"]);
@@ -364,32 +441,62 @@ void test("the last message.completed text is returned and the session is reset"
   assert.deepEqual(spy.resets, ["Reminder finished"]);
 });
 
-void test("a silent stream is cancelled at the idle window, never swallowed", async () => {
-  const silent = spyTurn(async function* (cancelled) {
-    await delay(40);
-    yield { type: "step.started" };
-    // The turn hangs here; the window has to cut the silence, and cancel() is the only
-    // thing that ends the wait.
-    await Promise.race([cancelled, delay(400)]);
+void test("a stream ending after turn.completed keeps the core outcome without a second reading", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.completed", data: { message: "Договорённости: новых нет" } };
+    yield { type: "turn.completed" };
+    // session.waiting потеряна: готовый ответ всё равно не выбрасывается.
   });
 
-  const idle = await failureOf(
-    runReminderTurn("зависни", OPTIONS, {
-      createClient: silent.createClient,
-      inactivityMs: 80,
-    }),
-  );
+  const turn = await runReminderTurn("проверь договорённости", OPTIONS, {
+    createClient: spy.createClient,
+  });
 
-  assert.ok(idle instanceof ReminderTurnError);
-  assert.match(idle.message, /no activity for 80ms/u);
-  assert.deepEqual(silent.sessionCalls, ["cancel tasks=true", "reset"]);
-  assert.deepEqual(silent.resets, ["Reminder finished"]);
+  assert.equal(turn.status, "waiting");
+  assert.equal(turn.message, "Договорённости: новых нет");
+  assert.equal(turn.failure, undefined);
+  assert.deepEqual(turn.outcome, {
+    kind: "text",
+    text: "Договорённости: новых нет",
+  });
 });
 
-void test("a turn that keeps sending events lasts many idle windows and ends on its own boundary", async () => {
+void test("a stream error after turn.completed keeps the core outcome", async () => {
+  const spy = spyTurn(async function* () {
+    yield { type: "message.completed", data: { message: "готовый ответ" } };
+    yield { type: "turn.completed" };
+    throw new Error("stream reset by peer");
+  });
+
+  const turn = await runReminderTurn("проверь договорённости", OPTIONS, {
+    createClient: spy.createClient,
+  });
+
+  assert.equal(turn.status, "waiting");
+  assert.equal(turn.message, "готовый ответ");
+  assert.equal(turn.failure, undefined);
+});
+
+void test("a stream that closes without a session boundary fails with a cause", async () => {
+  const { watch, calls } = watchSpy();
+  const closed = spyTurn(async function* () {
+    yield { type: "step.started" };
+  }, "sess-closed");
+
+  const turn = await runReminderTurn("обрыв потока", OPTIONS, {
+    createClient: closed.createClient,
+    watch,
+  });
+
+  assert.equal(turn.status, "failed");
+  assert.equal(turn.failure, "stream ended without a session boundary");
+  assert.deepEqual(calls.released, ["sess-closed"]);
+  assert.deepEqual(closed.sessionCalls, ["reset"]);
+  assert.deepEqual(closed.resets, ["Reminder finished"]);
+});
+
+void test("a turn that keeps sending events ends on its own boundary without any watchdog cut", async () => {
   const talkative = spyTurn(async function* () {
-    // Events arrive faster than the idle window, so the turn outlives it many times over
-    // and only the stream's own boundary may end it: no wall-clock cap cuts a working turn.
     for (let count = 0; count < 40; count += 1) {
       await delay(5);
       yield { type: "step.started" };
@@ -400,7 +507,6 @@ void test("a turn that keeps sending events lasts many idle windows and ends on 
 
   const long = await runReminderTurn("работай долго", OPTIONS, {
     createClient: talkative.createClient,
-    inactivityMs: 60,
   });
 
   assert.equal(long.status, "completed");
@@ -424,7 +530,6 @@ void test("the turn claims the chat for the whole run and releases it when it en
 
   const turn = await runReminderTurn("напиши статью", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 1_000,
     watch,
   });
 
@@ -441,23 +546,24 @@ void test("the turn claims the chat for the whole run and releases it when it en
   );
 });
 
-void test("a stalled turn releases the chat too", async () => {
+void test("a stream error releases the chat and resets the session", async () => {
   const { watch, calls } = watchSpy();
-  const spy = spyTurn(async function* (cancelled) {
+  const spy = spyTurn(async function* () {
     yield { type: "step.started" };
-    await Promise.race([cancelled, delay(400)]);
-  }, "sess-stall");
+    throw new Error("agy exited unexpectedly");
+  }, "sess-err");
 
-  const stalled = await failureOf(
-    runReminderTurn("зависни", OPTIONS, {
+  const failed = await failureOf(
+    runReminderTurn("упади", OPTIONS, {
       createClient: spy.createClient,
-      inactivityMs: 40,
       watch,
     }),
   );
 
-  assert.ok(stalled instanceof ReminderTurnError);
-  assert.deepEqual(calls.released, ["sess-stall"], "запись снята и на провале");
+  assert.ok(failed instanceof Error);
+  assert.equal(failed.message, "agy exited unexpectedly");
+  assert.deepEqual(calls.released, ["sess-err"], "запись снята и на провале");
+  assert.deepEqual(spy.resets, ["Reminder finished"]);
 });
 
 void test("a chat taken by another turn is left alone: no record, no release", async () => {
@@ -470,7 +576,6 @@ void test("a chat taken by another turn is left alone: no record, no release", a
 
   const turn = await runReminderTurn("напиши статью", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 1_000,
     watch,
   });
 
@@ -490,7 +595,6 @@ void test("a cancelled turn is a cancellation even when the stream has no bounda
 
   const turn = await runReminderTurn("долгая работа", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 1_000,
   });
 
   assert.equal(turn.cancelled, true);
@@ -509,7 +613,6 @@ void test("a stream that breaks right after the cancellation still comes back ca
 
   const turn = await runReminderTurn("долгая работа", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 1_000,
   });
 
   assert.equal(turn.cancelled, true, "отмену видно вызывающему и на обрыве");
@@ -528,13 +631,12 @@ void test("the owner's stop ends the turn as cancelled, not as a failure", async
 
   const turn = await runReminderTurn("долгая работа", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 1_000,
     watch,
   });
 
   assert.equal(turn.status, "waiting");
   assert.equal(turn.cancelled, true, "отмену видно вызывающему");
-  assert.equal(spy.cancelCount(), 0, "гасил владелец, а не сторож тишины");
+  assert.equal(spy.cancelCount(), 0, "гасил владелец");
   assert.deepEqual(
     calls.released,
     ["sess-cancel"],
@@ -542,94 +644,7 @@ void test("the owner's stop ends the turn as cancelled, not as a failure", async
   );
 });
 
-// Запрос лимита сессии eve ровно в той форме, в какой его шлёт стрим
-// (eve/dist/src/harness/session-limit-continuation.js): вопрос «Approve/Stop» к человеку.
-const SESSION_LIMIT_REQUESTED: TurnStreamEvent = {
-  type: "input.requested",
-  data: {
-    requests: [
-      {
-        kind: "session-limit",
-        requestId: "sess-limit:limit:input:40064924",
-        display: "confirmation",
-        options: [
-          { id: "continue", label: "Approve" },
-          { id: "stop", label: "Stop" },
-        ],
-      },
-    ],
-    sequence: 1424,
-    stepIndex: 712,
-    turnId: "turn-1",
-  },
-};
-
-void test("a turn parked on the eve session limit fails with the reason, not the stale step text", async () => {
-  const { watch, calls } = watchSpy();
-  const spy = spyTurn(async function* (cancelled) {
-    await delay(0);
-    yield { type: "message.completed", data: { message: "текст шага 6" } };
-    yield SESSION_LIMIT_REQUESTED;
-    // Дальше eve молчит: ход стоит на вопросе, который в фоне некому показать. Ждать
-    // сторожа тишины нельзя — окно ниже на порядок длиннее теста.
-    await Promise.race([cancelled, delay(5_000)]);
-    yield { type: "turn.completed" };
-    yield { type: "session.waiting" };
-  }, "sess-limit");
-
-  const started = Date.now();
-  const turn = await runReminderTurn("долгая работа", OPTIONS, {
-    createClient: spy.createClient,
-    inactivityMs: 60_000,
-    watch,
-    log: () => {},
-  });
-
-  assert.ok(Date.now() - started < 2_000, "ход не ждёт тишины после вопроса");
-  assert.equal(turn.status, "failed");
-  assert.equal(turn.sessionLimit, true);
-  assert.equal(turn.cancelled, false);
-  assert.match(turn.message ?? "", /session token limit/u);
-  assert.doesNotMatch(turn.message ?? "", /текст шага 6/u);
-  assert.deepEqual(
-    spy.sessionCalls,
-    ["cancel tasks=true", "reset"],
-    "ход гасится с задачами, как у сводки, и только потом сессия снимается",
-  );
-  assert.deepEqual(calls.released, ["sess-limit"]);
-});
-
-void test("a failed stop of the parked turn keeps the honest failure and still resets", async () => {
-  const logged: unknown[][] = [];
-  const spy = spyTurn(
-    async function* () {
-      await delay(0);
-      yield SESSION_LIMIT_REQUESTED;
-      yield { type: "turn.completed" };
-      yield { type: "session.waiting" };
-    },
-    "sess-limit-down",
-    () => Promise.reject(new Error("eve is down")),
-  );
-
-  const turn = await runReminderTurn("долгая работа", OPTIONS, {
-    createClient: spy.createClient,
-    inactivityMs: 1_000,
-    log: (...args) => logged.push(args),
-  });
-
-  assert.equal(turn.status, "failed");
-  assert.equal(turn.sessionLimit, true);
-  assert.deepEqual(spy.sessionCalls, ["cancel tasks=true", "reset"]);
-  assert.ok(
-    logged.some((line) =>
-      /session-limit turn cancel failed/u.test(String(line[0])),
-    ),
-    "отказ остановки виден в журнале",
-  );
-});
-
-void test("another input request is not the session limit: the turn ends as before", async () => {
+void test("an input request does not end or fail the turn", async () => {
   const spy = spyTurn(async function* () {
     await delay(0);
     yield {
@@ -642,35 +657,11 @@ void test("another input request is not the session limit: the turn ends as befo
 
   const turn = await runReminderTurn("долгая работа", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 1_000,
   });
 
   assert.equal(turn.status, "waiting");
-  assert.equal(turn.sessionLimit, undefined);
   assert.equal(turn.message, "готово");
   assert.deepEqual(spy.sessionCalls, ["reset"], "чужой вопрос ход не гасит");
-});
-
-void test("the owner's stop before the limit question stays a cancellation", async () => {
-  const spy = spyTurn(async function* () {
-    await delay(0);
-    yield { type: "turn.cancelled" };
-    yield SESSION_LIMIT_REQUESTED;
-    yield { type: "session.waiting" };
-  }, "sess-stop-limit");
-
-  const turn = await runReminderTurn("долгая работа", OPTIONS, {
-    createClient: spy.createClient,
-    inactivityMs: 1_000,
-  });
-
-  assert.equal(
-    turn.cancelled,
-    true,
-    "владелец погасил ход сам — текста не ждут",
-  );
-  assert.notEqual(turn.status, "failed");
-  assert.deepEqual(spy.sessionCalls, ["reset"]);
 });
 
 // ── Вид хода (D1): заголовок x-iva-turn на проводе и одно место списка ─────────────────────
@@ -766,7 +757,7 @@ function deadlineClient(
     yield { type: "session.waiting" };
   }
   const created = () => ({
-    response: Object.assign(stream(), {
+    response: Object.assign(withCoreOutcomes(stream()), {
       cancel: () => {
         calls.push("response.cancel");
         return Promise.resolve();
@@ -818,7 +809,6 @@ void test("a deadline in the middle of a turn: cancel with tasks once, reset onc
   const controller = new AbortController();
   const running = runReminderTurn("инсайт", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 60_000,
     signal: controller.signal,
     log: () => {},
   });
@@ -827,7 +817,7 @@ void test("a deadline in the middle of a turn: cancel with tasks once, reset onc
   const turn = await running;
   assert.equal(turn.status, "failed");
   assert.equal(turn.cancelled, false);
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.deepEqual(
     spy.calls.filter((call) => call !== "client" && call !== "create"),
     ["cancel tasks=true", "reset"],
@@ -843,7 +833,7 @@ void test("a signal already aborted: no client and no session at all", async () 
     signal: controller.signal,
   });
   assert.equal(turn.status, "failed");
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.deepEqual(spy.calls, []);
 });
 
@@ -861,7 +851,7 @@ void test(
     await flush();
     controller.abort();
     const turn = await running;
-    assert.equal(turn.message, DEADLINE);
+    assert.equal(turn.failure, DEADLINE);
     assert.deepEqual(spy.calls, ["client", "create"]);
     spy.releaseCreate();
     await delay(10);
@@ -882,7 +872,7 @@ void test("create comes back with the signal already aborted: cancel with tasks,
     signal: controller.signal,
     log: () => {},
   });
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.deepEqual(spy.calls, [
     "client",
     "create",
@@ -905,7 +895,7 @@ void test("a failed stop on the deadline is logged as a deadline cancel, not as 
   await delay(10);
   controller.abort();
   const turn = await running;
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.ok(spy.calls.includes("reset"), "the session is reset anyway");
   assert.deepEqual(logged, ["remind: deadline turn cancel failed:"]);
 });
@@ -919,7 +909,6 @@ void test("after the deadline a hanging cancel and a hanging reset each wait 30 
   let done = false;
   const running = runReminderTurn("инсайт", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 600_000,
     signal: controller.signal,
     log: (...args) => logged.push(String(args[0])),
   }).finally(() => {
@@ -939,7 +928,7 @@ void test("after the deadline a hanging cancel and a hanging reset each wait 30 
   for (let i = 0; i < 5; i += 1) await flush();
   assert.equal(done, true);
   const turn = await running;
-  assert.equal(turn.message, DEADLINE);
+  assert.equal(turn.failure, DEADLINE);
   assert.deepEqual(
     spy.calls.filter((call) => call !== "client" && call !== "create"),
     ["cancel tasks=true", "reset"],
@@ -959,7 +948,6 @@ void test("a reset begun before the deadline waits 30 s after the deadline, no l
   let done = false;
   const running = runReminderTurn("инсайт", OPTIONS, {
     createClient: spy.createClient,
-    inactivityMs: 600_000,
     signal: controller.signal,
     log: () => {},
   }).finally(() => {
@@ -995,7 +983,7 @@ void test(
     });
     await flush();
     controller.abort();
-    assert.equal((await running).message, DEADLINE);
+    assert.equal((await running).failure, DEADLINE);
     let settled = false;
     const settling = settleLateTurns(60_000).then(() => {
       settled = true;
@@ -1053,80 +1041,7 @@ const drainEvents = async () => {
   for (let i = 0; i < 12; i += 1) await flush();
 };
 
-void test("tool timeouts above the bash maximum use 120 seconds (seed=20261021)", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  await fc.assert(
-    fc.asyncProperty(
-      fc.oneof(
-        fc.constant(9e15),
-        fc.integer({ min: 2_147_483_648, max: Number.MAX_SAFE_INTEGER }),
-      ),
-      async (timeout) => {
-        const controller = new AbortController();
-        const spy = spyTurn(async function* (cancelled) {
-          yield requestedTool("oversized", timeout);
-          await cancelled;
-        });
-        const outcome = runReminderTurn("oversized", OPTIONS, {
-          createClient: spy.createClient,
-          signal: controller.signal,
-        }).catch((error: unknown) => error);
-        try {
-          await drainEvents();
-          t.mock.timers.tick(299_999);
-          await drainEvents();
-          assert.deepEqual(spy.sessionCalls, []);
-          t.mock.timers.tick(1);
-          await drainEvents();
-          assert.deepEqual(spy.sessionCalls, ["cancel tasks=true", "reset"]);
-          assert.ok((await outcome) instanceof ReminderTurnError);
-        } finally {
-          controller.abort();
-          await outcome;
-        }
-      },
-    ),
-    { seed: 20261021, numRuns: 50, examples: [[2_147_483_648], [9e15]] },
-  );
-});
-
-for (const { name, event, waitMs } of [
-  {
-    name: "missing actions",
-    event: { type: "actions.requested", data: {} },
-    waitMs: 180_000,
-  },
-  {
-    name: "missing tool input",
-    event: {
-      type: "actions.requested",
-      data: {
-        actions: [{ kind: "tool-call", callId: "no-input", toolName: "bash" }],
-      },
-    },
-    waitMs: 300_000,
-  },
-]) {
-  void test(`tool events with ${name} retain the default silence deadline`, async (t) => {
-    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-    const spy = spyTurn(async function* (cancelled) {
-      yield event;
-      await cancelled;
-    });
-    const outcome = runReminderTurn(name, OPTIONS, {
-      createClient: spy.createClient,
-    }).catch((error: unknown) => error);
-    await drainEvents();
-    t.mock.timers.tick(waitMs - 1);
-    await drainEvents();
-    assert.deepEqual(spy.sessionCalls, []);
-    t.mock.timers.tick(1);
-    assert.ok((await outcome) instanceof ReminderTurnError);
-    assert.deepEqual(spy.sessionCalls, ["cancel tasks=true", "reset"]);
-  });
-}
-
-void test("a four-minute command returns the reminder result after the ordinary silence window", async (t) => {
+void test("a long silent wait without events finishes with the reminder result (no silence watchdog)", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   let finish = () => {};
   const command = new Promise<void>((resolve) => {
@@ -1145,71 +1060,17 @@ void test("a four-minute command returns the reminder result after the ordinary 
   const running = runReminderTurn("four minutes", OPTIONS, {
     createClient: spy.createClient,
   });
-  const outcome = running.catch((error: unknown) => error);
   await drainEvents();
-  t.mock.timers.tick(240_000);
+  t.mock.timers.tick(600_000);
   await drainEvents();
-  assert.deepEqual(spy.sessionCalls, [], "the command still owns its timeout");
+  assert.deepEqual(spy.sessionCalls, [], "no silence watchdog cuts the turn");
   finish();
-  const turn = await outcome;
-  assert.ok(!(turn instanceof Error));
-  assert.equal(
-    (turn as { message: string }).message,
-    "command result delivered",
-  );
+  const turn = await running;
+  assert.equal(turn.message, "command result delivered");
   assert.deepEqual(spy.sessionCalls, ["reset"]);
 });
 
-void test("a tool that never returns is cancelled at its timeout plus the silence grace", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  const spy = spyTurn(async function* (cancelled) {
-    yield requestedTool("hung");
-    await cancelled;
-  });
-  const outcome = runReminderTurn("hung", OPTIONS, {
-    createClient: spy.createClient,
-  }).catch((error: unknown) => error);
-  await drainEvents();
-  t.mock.timers.tick(419_999);
-  await drainEvents();
-  assert.deepEqual(spy.sessionCalls, []);
-  t.mock.timers.tick(1);
-  assert.ok((await outcome) instanceof ReminderTurnError);
-  assert.deepEqual(spy.sessionCalls, ["cancel tasks=true", "reset"]);
-});
-
-void test("a result removes only its callId; after all results the ordinary silence window applies", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  let finish = () => {};
-  const command = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const spy = spyTurn(async function* (cancelled) {
-    yield requestedTool("long");
-    yield requestedTool("short", 100);
-    yield toolResult("short");
-    yield toolResult("unknown");
-    await command;
-    yield toolResult("long");
-    await cancelled;
-  });
-  const outcome = runReminderTurn("parallel", OPTIONS, {
-    createClient: spy.createClient,
-  }).catch((error: unknown) => error);
-  await drainEvents();
-  t.mock.timers.tick(240_000);
-  await drainEvents();
-  assert.deepEqual(spy.sessionCalls, []);
-  finish();
-  await drainEvents();
-  t.mock.timers.tick(179_999);
-  await drainEvents();
-  assert.deepEqual(spy.sessionCalls, []);
-  t.mock.timers.tick(1);
-  assert.ok((await outcome) instanceof ReminderTurnError);
-});
-
-void test("the job deadline cancels a tool even while its command timeout is running", async (t) => {
+void test("the job deadline cancels a turn even while waiting silently", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const controller = new AbortController();
   const spy = spyTurn(async function* (cancelled) {
@@ -1222,40 +1083,8 @@ void test("the job deadline cancels a tool even while its command timeout is run
   });
   await drainEvents();
   controller.abort();
-  assert.equal((await running).message, DEADLINE);
+  assert.equal((await running).failure, DEADLINE);
   assert.deepEqual(spy.sessionCalls, ["cancel tasks=true", "reset"]);
-});
-
-void test("tool deadlines preserve random timeouts, duplicate calls and timer overflow (seed=20261020)", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  await fc.assert(
-    fc.asyncProperty(
-      fc.oneof(
-        fc.integer({ min: 100, max: 500_000 }),
-        fc.constant(2_147_483_647),
-      ),
-      async (timeout) => {
-        const spy = spyTurn(async function* (cancelled) {
-          yield requestedTool("same", timeout);
-          yield requestedTool("same", timeout * 2);
-          await cancelled;
-        });
-        const outcome = runReminderTurn("property", OPTIONS, {
-          createClient: spy.createClient,
-        }).catch((error: unknown) => error);
-        await drainEvents();
-        t.mock.timers.tick(timeout);
-        await drainEvents();
-        assert.deepEqual(spy.sessionCalls, []);
-        t.mock.timers.tick(179_999);
-        await drainEvents();
-        assert.deepEqual(spy.sessionCalls, []);
-        t.mock.timers.tick(1);
-        assert.ok((await outcome) instanceof ReminderTurnError);
-      },
-    ),
-    { seed: 20261020, numRuns: 50 },
-  );
 });
 
 // Лиза, 03.11.2026: «no Telegram tools» модель прочла как запрет и на чтение, сводка вышла без чатов.

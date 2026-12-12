@@ -111,7 +111,7 @@ test("root exposes the top-level screen contract", () => {
   assert.equal(root.on("ignored", [], {}, makeCtx("en")), undefined);
 });
 
-test("every one of the 16 legacy items, Plugins, and menu-style switch is reachable from root", () => {
+test("every one of the 16 legacy items, Colleagues, Plugins, and menu-style switch is reachable from root", () => {
   const prev = process.env.ASSISTANT_DATA_DIR;
   const dir = tempDir("iva-menu-walk-");
   try {
@@ -164,6 +164,7 @@ test("every one of the 16 legacy items, Plugins, and menu-style switch is reacha
       gcon: [
         ["🔗 Google", "iva_menu:gws:o"],
         ["📡 Userbot", "iva_menu:ub:o"],
+        ["🤝 Коллеги", "iva_menu:col:o"],
         ["‹ Меню", "iva_menu:r:o"],
       ],
       gsch: [
@@ -242,6 +243,7 @@ test("every one of the 16 legacy items, Plugins, and menu-style switch is reacha
         `legacy item ${target} is missing from the six groups`,
       );
     }
+    assert.equal(discovered.get("iva_menu:col:o"), "gcon");
     assert.equal(SCREENS.plg.parent, "r");
     assert.equal(discovered.get("iva_menu:svc:menu:rich"), "gsys");
 
@@ -258,7 +260,7 @@ test("every one of the 16 legacy items, Plugins, and menu-style switch is reacha
   }
 });
 
-test("createMenu engine navigates from root into every one of the 16 legacy items and Plugins", async () => {
+test("createMenu engine navigates from root into every one of the 16 legacy items, Colleagues, and Plugins", async () => {
   const prevData = process.env.ASSISTANT_DATA_DIR;
   const prevVault = process.env.ASSISTANT_VAULT_DIR;
   const rootDir = tempDir("iva-menu-e2e-");
@@ -329,7 +331,7 @@ test("createMenu engine navigates from root into every one of the 16 legacy item
         ],
       ],
       ["gmem", ["iva_menu:core:o", "iva_menu:sk:o"]],
-      ["gcon", ["iva_menu:gws:o", "iva_menu:ub:o"]],
+      ["gcon", ["iva_menu:gws:o", "iva_menu:ub:o", "iva_menu:col:o"]],
       ["gsch", ["iva_menu:cron:o", "iva_menu:ntc:o"]],
       ["gsys", ["iva_menu:st:o", "iva_menu:svc:o"]],
     ];
@@ -353,8 +355,19 @@ test("createMenu engine navigates from root into every one of the 16 legacy item
       assert.equal(st.screen, "r");
     }
 
-    assert.equal(visitedLeaves, 16);
+    assert.equal(visitedLeaves, 17); // 16 legacy items + Colleagues
     assert.deepEqual(handoffs, ["mdl", "thk"]);
+
+    // Toggle Colleagues via Connections → Colleagues → On → Off.
+    await tap("iva_menu:gcon:o");
+    await tap("iva_menu:col:o");
+    assert.equal(st.screen, "col");
+    await tap("iva_menu:col:set:1");
+    assert.equal(st.screen, "col");
+    await tap("iva_menu:col:set:0");
+    assert.equal(st.screen, "col");
+    await tap("iva_menu:r:o");
+    assert.equal(st.screen, "r");
 
     // Open Plugins directly from root and return back.
     await tap("iva_menu:plg:o");

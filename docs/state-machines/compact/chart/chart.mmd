@@ -1,0 +1,57 @@
+---
+title: "Сергей шлёт /compact, разговор свёрнут"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: eve #8212; работало
+    lg1: iva-core сейчас
+    lg2: Breaks SingleCompactionPerSession
+    lg3: Path to the SingleCompactionPerSession bug
+  }
+  class lg0 teal
+  class lg1 blue
+  class lg2 breaks
+  class lg3 bugPath
+  state "eve #8212; работало" as s0 {
+    s1: Сергей шлёт /compact
+    s2: Сергей шлёт /compact, фоновая свёртка ещё идёт
+    s3: В чате #171;Сожму разговор перед следующим ответом#187;
+    s4: Пересказчик читает старую историю
+    s5: История #8212; пересказ и свежий хвост, Ива отвечает
+  }
+  state "iva-core сейчас" as s6 {
+    s7: Сергей шлёт /compact
+    s8: Сергей шлёт /compact, фоновая свёртка ещё идёт
+    s9: Пересказчик читает старую историю
+    s10: Две свёртки одной сессии идут разом
+    s11: История #8212; пересказ и свежий хвост, в чате #171;было #8594; стало#187;
+    s12: В чате #171;было #8594; стало#187;, а ACP может взять фоновый пересказ
+  }
+  [*] --> s1
+  [*] --> s7
+  [*] --> s2
+  [*] --> s8
+  s1 --> s3: ставит пометку
+  s7 --> s9: ядро сворачивает сразу
+  s2 --> s3: ставит пометку
+  s8 --> s10: ядро сворачивает сразу, фоновую не видит (limit-compaction 5, I-20)
+  s3 --> s4: Сергей пишет, свёртка перед шагом ждёт фоновую
+  s9 --> s11: стенограмма ужата со старых, прошлый пересказ целым блоком
+  s10 --> s12: обе пишут пересказ, поздний побеждает
+  s4 --> s5: стенограмма ужата со старых, прошлый пересказ целым блоком
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s1 teal
+  class s2 teal
+  class s3 teal
+  class s4 teal
+  class s5 teal
+  class s7 blue
+  class s8 blue
+  class s8 bugPath
+  class s9 blue
+  class s10 blue
+  class s10 breaks
+  class s10 bugPath
+  class s11 blue
+  class s12 blue
+  class s12 breaks

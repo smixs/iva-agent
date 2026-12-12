@@ -38,6 +38,7 @@ import type { ReminderTurn } from "../lib/reminder-turn.ts";
 import type { Source, SourceResult, WatchItem } from "./precheck.ts";
 import type { ProactiveState } from "./state.ts";
 import type { TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -47,7 +48,7 @@ const DAY = "2026-10-05";
 const noBirthdays: NonNullable<TickDeps["birthdays"]> = () =>
   Promise.resolve({ status: "not-connected", items: [] });
 
-test("empty-response turn.failed stays quiet in Watch and logs the cause", async () => {
+test("empty-response turn.failed tells the owner the Watch failure cause", async () => {
   const { reminderFromEvents } =
     await import("../fixtures/reminder-events.test-fixture.ts");
   const h = harness();
@@ -58,13 +59,15 @@ test("empty-response turn.failed stays quiet in Watch and logs the cause", async
       type: "turn.failed",
       data: {
         message: "The model did not return a response",
-        details: { semanticErrorId: "empty-model-response" },
+        outcome: { kind: "failed", reason: "The model did not return a response" },
       },
     },
     { type: "session.waiting" },
   ]);
   assert.equal(await runProactiveTick(NOON, h.deps), 1);
-  assert.deepEqual(h.sent, []);
+  assert.deepEqual(h.sent, [
+    "Обзор не собран — итог не получен: ход упал: The model did not return a response.",
+  ]);
   assert.ok(
     h.logs.includes(
       "proactive: watch turn failed: The model did not return a response",
@@ -147,6 +150,7 @@ function turn(
   status: ReminderTurn["status"] = "completed",
 ): ReminderTurn {
   return {
+      outcome: outcomeForDouble(status, message, undefined, undefined),
     status,
     ...(message === undefined ? {} : { message }),
     feedback: () => Promise.resolve(),
@@ -662,21 +666,18 @@ test("the wakes write after delivery fails: the messages are out, the cap did no
 for (const [name, reply] of [
   ["throws", new Error("no activity for 180000ms")],
   ["fails", turn("provider down", "failed")],
-  [
-    "hits the session limit",
-    {
-      ...turn("the turn hit the eve session token limit", "failed"),
-      sessionLimit: true,
-    },
-  ],
 ] as const)
-  test(`the model turn ${name}: nothing is sent, the run fails, the items stay reported`, async () => {
+  test(`the model turn ${name}: the cause is sent, the run fails, the items stay reported`, async () => {
     const h = harness();
     writeState(h, staleSeen(chat(1, 1)));
     h.tg = { items: [chat(1, 1)], error: null };
     h.reply = reply;
     assert.equal(await runProactiveTick(NOON, h.deps), 1);
-    assert.deepEqual(h.sent, []);
+    assert.deepEqual(h.sent, [
+      name === "throws"
+        ? "Обзор не собран — итог не получен: ход молчал слишком долго."
+        : "Обзор не собран — итог не получен: ход упал: provider down.",
+    ]);
     assert.equal(readState(h).seen["tg:1"]?.reported, true);
     assert.ok(h.logs.some((l) => /watch turn failed/u.test(l)));
   });
@@ -933,6 +934,7 @@ const hangsUntil = (signal: AbortSignal | undefined): Promise<ReminderTurn> =>
   new Promise((resolve) => {
     signal?.addEventListener("abort", () =>
       resolve({
+      outcome: outcomeForDouble("failed", DEADLINE, undefined, undefined),
         status: "failed",
         message: DEADLINE,
         feedback: () => Promise.resolve(),
@@ -965,7 +967,9 @@ test(
     assert.deepEqual(kinds, ["brief"], "Watch did not wake the model");
     assert.equal(h.checks, 0, "Watch did not even check its sources");
     assert.ok(h.logs.includes(`proactive: brief turn failed: ${DEADLINE}`));
-    assert.deepEqual(h.sent, []);
+    assert.deepEqual(h.sent, [
+      "Обзор не собран — итог не получен: ход не уложился в срок.",
+    ]);
   },
 );
 
@@ -1380,7 +1384,7 @@ test(`spentToday equals a hand filter: today in the owner's zone and a kind of w
 });
 
 for (const english of [false, true])
-  test(`r339 watch step ceiling reaches the owner, English=${english}`, async () => {
+  test(`r339 watch failure cause reaches the owner, English=${english}`, async () => {
     const { failedModelEvents, reminderFromEvents } =
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness({
@@ -1393,8 +1397,8 @@ for (const english of [false, true])
     assert.equal(await runProactiveTick(NOON, h.deps), 1);
     assert.deepEqual(h.sent, [
       english
-        ? "The review was not prepared. Stopped after 40 steps without a final summary."
-        : "Обзор не собран. Остановилась на 40 шагах и не успела подвести итог.",
+        ? "The review was not prepared — outcome not received: the turn failed: upstream failure."
+        : "Обзор не собран — итог не получен: ход упал: upstream failure.",
     ]);
   });
 

@@ -219,80 +219,17 @@ void test("eve archive npm ci accepts the 0.5.0 and 0.5.1 package/lock manifest 
   assert.ok(archive.requests.includes("/asset.tgz"));
 });
 
-void test("eve release manifest writer preserves Iva 0.5.0 independently of eve's archive version", (t) => {
-  const root = workspace(t);
-  const script = readFileSync(join(ROOT, "scripts/eve-release.sh"), "utf8");
-  const program = /<<'JS'\n([\s\S]*?)\nJS\n/u.exec(script)?.[1];
-  const version = /^version="([^"]+)"$/mu.exec(script)?.[1];
-  assert.ok(program);
-  assert.ok(version);
-  const buildVersion = /^version="([^"]+)"$/mu.exec(
-    readFileSync(join(ROOT, "scripts/build-eve.sh"), "utf8"),
-  )?.[1];
-  assert.equal(buildVersion, version);
-  for (const ivaVersion of ["0.4.17", "0.4.9", "0.5.0", "0.5.1"]) {
-    const dir = join(root, ivaVersion);
-    const pkg = {
-      name: "iva",
-      version: ivaVersion,
-      dependencies: { eve: "old" },
-    };
-    write(dir, "package.json", JSON.stringify(pkg));
-    write(
-      dir,
-      "package-lock.json",
-      JSON.stringify({
-        version: ivaVersion,
-        packages: { "": pkg, "node_modules/eve": {} },
-      }),
-    );
-    write(dir, "archive.tgz", "fixture archive bytes");
-    write(
-      dir,
-      "package/BUILD.json",
-      JSON.stringify({
-        sourceTreeHash: "source",
-        packedTreeHash: "packed",
-        packageVersion: version,
-      }),
-    );
-    write(
-      dir,
-      "package/package.json",
-      JSON.stringify({ name: "eve", version }),
-    );
-    const url: string = `https://github.com/smixs/iva-agent/releases/download/eve-${version}/eve-${version}.tgz`;
-    const args = [
-      "--input-type=module",
-      "-",
-      join(dir, "archive.tgz"),
-      join(dir, "package"),
-      version,
-      url,
-      "source",
-      "packed",
-    ];
-    execFileSync(process.execPath, [...args, "false"], {
-      cwd: dir,
-      input: program,
-    });
-    // The read-only publish preflight must accept the same manifests too.
-    execFileSync(process.execPath, [...args, "true"], {
-      cwd: dir,
-      input: program,
-    });
-    const actual = JSON.parse(
-      readFileSync(join(dir, "package.json"), "utf8"),
-    ) as { version: string; dependencies: { eve: string } };
-    const lock = JSON.parse(
-      readFileSync(join(dir, "package-lock.json"), "utf8"),
-    ) as { version: string; packages: Record<string, { version: string }> };
-    assert.equal(actual.version, ivaVersion);
-    assert.equal(lock.version, ivaVersion);
-    assert.equal(lock.packages[""].version, ivaVersion);
-    assert.equal(lock.packages["node_modules/eve"].version, version);
-    assert.equal(actual.dependencies.eve, url);
-  }
+void test("in-repo iva-core runtime version is independent of Iva package version", () => {
+  const ivaPkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+    version: string;
+    dependencies: { eve: string };
+  };
+  const corePkg = JSON.parse(
+    readFileSync(join(ROOT, "packages/iva-core/package.json"), "utf8"),
+  ) as { name: string; version: string };
+  assert.equal(corePkg.name, "eve");
+  assert.equal(ivaPkg.dependencies.eve, "file:packages/iva-core");
+  assert.notEqual(ivaPkg.version, corePkg.version);
 });
 
 void test("agent User-Agent reads 0.5.0, its beta and 0.5.1 from the installation manifest", (t) => {

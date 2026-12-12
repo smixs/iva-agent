@@ -28,22 +28,7 @@ const SEED = 20_260_924;
 
 // Внутренний модуль eve: публичного экспорта у компактации нет, а проверить нужно именно
 // её вызов модели, а не наш пересказ этого вызова.
-const { compactMessages } = (await import(
-  new URL(
-    "../../node_modules/eve/dist/src/harness/compaction.js",
-    import.meta.url,
-  ).href
-)) as {
-  compactMessages: (
-    messages: unknown[],
-    model: unknown,
-    config: Record<string, number>,
-    providerOptions?: unknown,
-    telemetry?: unknown,
-    headers?: unknown,
-    abortSignal?: unknown,
-  ) => Promise<unknown[] | null>;
-};
+import { compactMessages } from "eve/core/compaction";
 
 type Usage = {
   inputTokens: {

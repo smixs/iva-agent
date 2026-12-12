@@ -10,6 +10,10 @@ import {
   type ReminderTurn,
 } from "./remind.ts";
 import { createCliRuntime } from "./runtime.ts";
+import {
+  eventsWithCoreOutcomes,
+  outcomeForDouble,
+} from "../fixtures/turn-outcome.test-fixture.ts";
 
 // REPRODUCING A FAILURE: fast-check prints
 // `Property failed after N tests { seed: -1234567, path: "12:3:0", endOnFailure: true }`.
@@ -31,6 +35,7 @@ void test("iva remind delivers model buttons through sendRichMessage", async () 
       }),
     runAgentTurn: () =>
       Promise.resolve({
+      outcome: outcomeForDouble("completed", text, undefined, undefined),
         status: "completed",
         message: text,
         feedback: () => Promise.resolve(),
@@ -75,6 +80,7 @@ void test("iva remind ignores the iva:none marker and sends the original text", 
       }),
     runAgentTurn: () =>
       Promise.resolve({
+      outcome: outcomeForDouble("completed", "<!-- iva:none -->\nнового нет", undefined, undefined),
         status: "completed",
         message: "<!-- iva:none -->\nнового нет",
         feedback: () => Promise.resolve(),
@@ -101,6 +107,7 @@ type SendCall = readonly [
 // The turn reads its client's response as a stream, so a fake client answers with an async
 // iterable of events plus eve's cooperative cancel and the session id a stop would use.
 function fakeTurnResponse(events: readonly TurnStreamEvent[]) {
+  events = eventsWithCoreOutcomes(events);
   let index = 0;
   return Object.assign(
     {
@@ -154,13 +161,16 @@ function remindCommand(
       try {
         if (agentOutcome === "failed")
           return {
+      outcome: outcomeForDouble("failed", "ignore me", undefined, undefined),
             status: "failed",
             message: "ignore me",
             feedback: async () => {},
           };
         if (agentOutcome === "empty")
-          return { status: "waiting", message: "", feedback: async () => {} };
+          return {
+      outcome: outcomeForDouble("waiting", "", undefined, undefined), status: "waiting", message: "", feedback: async () => {} };
         return {
+      outcome: outcomeForDouble("waiting", "Короткое напоминание", undefined, undefined),
           status: "waiting",
           message: "Короткое напоминание",
           feedback: (message) => {
@@ -465,7 +475,7 @@ void test("a lost agent turn names its cause on stderr and still delivers the ra
   for (const { outcome, cause } of [
     { outcome: "throw", cause: /eve unavailable/u },
     { outcome: "failed", cause: /status "failed".*ignore me/u },
-    { outcome: "empty", cause: /no text \(status "waiting"\)/u },
+    { outcome: "empty", cause: /the model returned an empty reply/u },
   ] as const) {
     error.mock.resetCalls();
     const remind = remindCommand(outcome);

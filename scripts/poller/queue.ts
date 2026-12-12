@@ -45,6 +45,11 @@ import {
 import { tr } from "#lib/i18n.ts";
 import { appendTrace, type TraceInput } from "#lib/trace.ts";
 import { DATA_DIR, SECRET, RESET_ROUTE, TOKEN, log } from "./config.ts";
+import {
+  botIdFromUpdate,
+  parseBotScopedKey,
+  resolveTelegramBot,
+} from "../../packages/telegram-bots/index.ts";
 import { tg } from "./transport.ts";
 
 type ErrorLike = {
@@ -616,7 +621,7 @@ export function resetEpochFor(chatKey: string): number | undefined {
   const pending = pendingResetEpoch(chatKey);
   if (pending !== undefined) return pending;
   const epoch = getChatStatus(chatKey)?.resetEpoch;
-  return Number.isSafeInteger(epoch) ? (epoch) : undefined;
+  return Number.isSafeInteger(epoch) ? epoch : undefined;
 }
 
 const requestResetFromIntent: ResetRequestImpl = ({
@@ -1006,24 +1011,40 @@ export async function reconcileScopedResetIntents({
 
 function telegramTargetOf(
   chatKey: string,
-): { chat_id: string; message_thread_id?: number } | null {
-  const separator = chatKey.indexOf(":");
+): { chat_id: string; message_thread_id?: number; botId?: string } | null {
+  const { botId, key } = parseBotScopedKey(chatKey);
+  const separator = key.indexOf(":");
   if (separator <= 0) return null;
-  const chatId = chatKey.slice(0, separator);
+  const chatId = key.slice(0, separator);
   if (!/^-?\d+$/.test(chatId)) return null;
-  const thread = chatKey.slice(separator + 1);
-  if (thread === "") return { chat_id: chatId };
+  const thread = key.slice(separator + 1);
+  if (thread === "")
+    return botId ? { chat_id: chatId, botId } : { chat_id: chatId };
   if (!/^\d+$/.test(thread)) return null;
   const messageThreadId = Number(thread);
   if (!Number.isSafeInteger(messageThreadId) || messageThreadId <= 0)
     return null;
-  return { chat_id: chatId, message_thread_id: messageThreadId };
+  return {
+    chat_id: chatId,
+    message_thread_id: messageThreadId,
+    ...(botId ? { botId } : {}),
+  };
+}
+
+function tokenForBotId(botId: string | undefined): string {
+  if (!botId) return TOKEN ?? "";
+  return resolveTelegramBot(botId)?.token ?? TOKEN ?? "";
 }
 
 async function sendStaleRunNotice(chatKey: string, text: string) {
   const target = telegramTargetOf(chatKey);
   if (!target) throw new Error(`invalid Telegram chat key: ${chatKey}`);
-  const data = await tg("sendMessage", { ...target, text });
+  const { botId, ...body } = target;
+  const data = await tg(
+    "sendMessage",
+    { ...body, text },
+    botId ? { token: tokenForBotId(botId) } : undefined,
+  );
   const response = data as { ok?: unknown; description?: unknown } | null;
   if (!response?.ok)
     throw new Error(
@@ -1039,14 +1060,19 @@ export async function sendInterruptedTurnNotice(chatKey: string, text: string) {
   const target = telegramTargetOf(chatKey);
   if (!target) throw new Error(`invalid Telegram chat key: ${chatKey}`);
   const signal = AbortSignal.timeout(30_000);
-  const result = await sendTelegramHtml(TOKEN ?? "", target.chat_id, text, {
-    rich: true,
-    trace: { source: "restart-notice" },
-    fetchImpl: (input, init) => fetch(input, { ...init, signal }),
-    ...(target.message_thread_id === undefined
-      ? {}
-      : { threadId: String(target.message_thread_id) }),
-  });
+  const result = await sendTelegramHtml(
+    tokenForBotId(target.botId),
+    target.chat_id,
+    text,
+    {
+      rich: true,
+      trace: { source: "restart-notice" },
+      fetchImpl: (input, init) => fetch(input, { ...init, signal }),
+      ...(target.message_thread_id === undefined
+        ? {}
+        : { threadId: String(target.message_thread_id) }),
+    },
+  );
   if (!result.ok) throw new Error(result.error);
 }
 
@@ -1427,25 +1453,33 @@ export function queuedNoticeText(
 
 async function acknowledgeQueued(update: TelegramQueueUpdate, count: number) {
   const message = update.message as TelegramQueueMessage;
-  await tg("setMessageReaction", {
-    chat_id: message.chat?.id,
-    message_id: message.message_id,
-    reaction: [{ type: "emoji", emoji: "👀" }],
-  }).catch((error: unknown) => log("reaction failed:", errorMessage(error)));
-  await tg("sendMessage", {
-    chat_id: message.chat?.id,
-    text: queuedNoticeText(
-      count,
-      getChatStatus(
-        chatKeyOf(String(message.chat?.id), message.message_thread_id),
+  const botId = botIdFromUpdate(update);
+  const tokenOpt = botId ? { token: tokenForBotId(botId) } : undefined;
+  await tg(
+    "setMessageReaction",
+    {
+      chat_id: message.chat?.id,
+      message_id: message.message_id,
+      reaction: [{ type: "emoji", emoji: "👀" }],
+    },
+    tokenOpt,
+  ).catch((error: unknown) => log("reaction failed:", errorMessage(error)));
+  await tg(
+    "sendMessage",
+    {
+      chat_id: message.chat?.id,
+      text: queuedNoticeText(
+        count,
+        getChatStatus(
+          chatKeyOf(String(message.chat?.id), message.message_thread_id, botId),
+        ),
       ),
-    ),
-    ...(message.message_thread_id === undefined
-      ? {}
-      : { message_thread_id: message.message_thread_id }),
-  }).catch((error: unknown) =>
-    log("queue status failed:", errorMessage(error)),
-  );
+      ...(message.message_thread_id === undefined
+        ? {}
+        : { message_thread_id: message.message_thread_id }),
+    },
+    tokenOpt,
+  ).catch((error: unknown) => log("queue status failed:", errorMessage(error)));
 }
 
 export {

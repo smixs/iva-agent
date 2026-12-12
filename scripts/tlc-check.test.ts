@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +19,17 @@ import fc from "fast-check";
 
 const specs = new URL("../specs/", import.meta.url);
 const scripts = readdirSync(specs).filter((name) => name.endsWith("-check.sh"));
+// Aggregators only run other *-check.sh scripts and have no check lines of their own. Their
+// children get the verdict probe; the aggregator gets its own test below. A new script
+// without check lines fails the probe until it is listed here.
+const aggregators: Record<string, string[]> = {
+  "delivery-auth-hooks-check.sh": [
+    "channel-delivery-check.sh",
+    "broker-grant-check.sh",
+    "hook-order-check.sh",
+  ],
+};
+const probed = scripts.filter((name) => !(name in aggregators));
 type Rule = { cfg: string; expected: string };
 
 // Exercise the actual shell entry points. Java and model exploration are deliberately absent.
@@ -26,11 +38,23 @@ function probe(script: string, mode: string, mutate?: (dir: string) => void) {
   try {
     const dir = join(root, "specs");
     cpSync(specs, dir, { recursive: true });
+    // limit-compaction-replay.ts and compaction-fallback.ts replay findings on real iva-core from ../packages and ../docs.
+    symlinkSync(
+      fileURLToPath(new URL("../packages", import.meta.url)),
+      join(root, "packages"),
+    );
+    symlinkSync(
+      fileURLToPath(new URL("../docs", import.meta.url)),
+      join(root, "docs"),
+    );
     const source = readFileSync(join(dir, script), "utf8");
     const rules: Rule[] = [
       ...source.matchAll(/\bcheck\s+([A-Z][\w-]*)\s+(\w+)/g),
     ].map((match) => ({ cfg: match[1], expected: match[2] }));
-    assert.ok(rules.length, script);
+    assert.ok(
+      rules.length,
+      `${script}: no "check <Config> <expected>" lines; list it in aggregators if it only runs other checks`,
+    );
     mutate?.(dir);
     const fake = join(root, "fake-tlc");
     writeFileSync(
@@ -103,7 +127,7 @@ process.exit(code);
   }
 }
 
-for (const script of scripts) {
+for (const script of probed) {
   test(`${script}: accepts valid verdicts and rejects corrupt TLC results`, () => {
     const clean = probe(script, "clean");
     assert.equal(clean.status, 0, clean.output);
@@ -121,6 +145,40 @@ for (const script of scripts) {
         0,
         `${script}: accepted ${mode}\n${result.output}`,
       );
+    }
+  });
+}
+
+for (const [script, children] of Object.entries(aggregators)) {
+  test(`${script}: runs every probed child and fails when any child fails`, () => {
+    const source = readFileSync(new URL(script, specs), "utf8");
+    const named = new Set(source.match(/[\w-]+-check\.sh/g));
+    named.delete(script);
+    assert.deepEqual([...named].sort(), [...children].sort());
+    for (const child of children) assert.ok(probed.includes(child), child);
+    for (const failing of [undefined, ...children]) {
+      const root = mkdtempSync(join(tmpdir(), "iva-tlc-aggregator-"));
+      try {
+        cpSync(specs, root, { recursive: true });
+        for (const child of children) {
+          const code = child === failing ? 1 : 0;
+          writeFileSync(join(root, child), `echo ran ${child}\nexit ${code}\n`);
+        }
+        const result = spawnSync("sh", [script], {
+          cwd: root,
+          encoding: "utf8",
+        });
+        assert.ifError(result.error);
+        for (const child of children)
+          assert.ok(result.stdout.includes(`ran ${child}`), result.stdout);
+        assert.equal(
+          result.status === 0,
+          failing === undefined,
+          `${script} with failing ${failing ?? "none"}: exit ${result.status}\n${result.stdout}`,
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 }

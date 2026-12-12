@@ -22,11 +22,13 @@ const ROOT = join(import.meta.dirname, "../..");
 // Весь статический граф обоих входов: сам ход, его политика (node:fs) и то, что тянет CLI.
 const ISLAND_FILES = [
   "packages/alert-state/index.ts",
+  "packages/iva-core/src/turn-outcome.ts",
   "scripts/lib/reminder-turn.ts",
   "scripts/lib/notice-policy.ts",
   "scripts/lib/env-file.ts",
   "scripts/lib/link-target.ts",
   "packages/notification-chat/index.ts",
+  "packages/telegram-bots/index.ts",
   "scripts/cli/remind.ts",
 ];
 
@@ -35,7 +37,7 @@ const turn = await import(process.env.__TURN_URL);
 const cli = await import(process.env.__CLI_URL);
 const response = Object.assign(
   (async function* () {
-    yield { type: "message.completed", data: { message: "ок" } };
+    yield { type: "turn.completed", data: { outcome: { kind: "text", text: "ок" } } };
     yield { type: "session.completed" };
   })(),
   { cancel: () => Promise.resolve(), sessionId: "island-sess" },
@@ -57,7 +59,7 @@ const createClient = () =>
 const turnResult = await turn.runReminderTurn(
   "текст",
   { host: "http://127.0.0.1:1", auth: { bearer: () => Promise.resolve("b") } },
-  { createClient, inactivityMs: 1000 },
+  { createClient },
 );
 const reported = [];
 const cmd = cli.createRemindCommand(
@@ -74,6 +76,7 @@ const cmd = cli.createRemindCommand(
       Promise.resolve({
         status: "waiting",
         message: "ок",
+        outcome: { kind: "text", text: "ок" },
         feedback: () => Promise.resolve(),
       }),
   },

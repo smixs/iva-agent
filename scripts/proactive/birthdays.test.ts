@@ -16,6 +16,7 @@ import {
 import type { GwsRun } from "./precheck.ts";
 import { initialState, writeProactiveState } from "./state.ts";
 import { runProactiveTick, type TickDeps } from "./tick.ts";
+import { outcomeForDouble } from "../fixtures/turn-outcome.test-fixture.ts";
 
 const NOW = Date.parse("2026-12-29T03:30:00Z");
 const ZONE = "Asia/Tashkent";
@@ -235,6 +236,9 @@ async function scenario(
     runTurn: async (prompt) => {
       prompts.push(prompt);
       return Promise.resolve({
+      outcome: outcomeForDouble("completed", (await read()).items
+            .map((item) => `<!-- iva:item ${item.key} -->\n${item.name}`)
+            .join("\n<!-- iva:next -->\n") || "QUIET", undefined, undefined),
         status: "completed",
         message:
           (await read()).items

@@ -21,7 +21,6 @@ import test from "node:test";
 import {
   authFilePath,
   CLIENT_ID,
-  CLIENT_VERSION,
   type CodexAuth,
   codexAuthHeaders,
   forceRefreshAccessToken,
@@ -123,7 +122,7 @@ test("a token with time left is served straight off the file", async (t) => {
   assert.deepEqual(headers, {
     Authorization: `Bearer ${stored.access_token}`,
     originator: ORIGINATOR,
-    "User-Agent": `${ORIGINATOR}/${CLIENT_VERSION}`,
+    "User-Agent": `${ORIGINATOR}/0.177.1`,
     "ChatGPT-Account-ID": "acc_1",
   });
 

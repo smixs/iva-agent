@@ -13,6 +13,7 @@ import {
   MODEL_PROVIDER_NAMES,
   MODEL_PROVIDERS,
 } from "../agent/lib/model-provider.ts";
+import { COLLEAGUE_ROLE_SPECS } from "../agent/lib/colleagues.ts";
 import { providerContextWindow } from "../packages/context-window/index.ts";
 import {
   ANTIGRAVITY_CONTEXT_WINDOW,
@@ -77,6 +78,17 @@ test("antigravity provider is wired consistently across runtime, catalog, contex
     providerContextWindow("antigravity", ANTIGRAVITY_DEFAULT_MODEL),
     ANTIGRAVITY_CONTEXT_WINDOW,
   );
+  for (const [role, spec] of Object.entries(COLLEAGUE_ROLE_SPECS)) {
+    assert.ok(
+      spec.preferredProviders.includes("antigravity"),
+      `colleague role ${role} missing antigravity in preferredProviders`,
+    );
+    assert.ok(
+      typeof spec.recommendedModels.antigravity === "string" &&
+        isGeminiModelId(spec.recommendedModels.antigravity),
+      `colleague role ${role} recommendedModels.antigravity must be a Gemini model`,
+    );
+  }
   for (const specFile of [
     "specs/AcpSessionLifecycle.tla",
     "specs/AcpSessionLifecycle.cfg",

@@ -30,17 +30,25 @@ process.env.ASSISTANT_DATA_DIR = join(root, "data");
 mkdirSync(process.env.ASSISTANT_DATA_DIR, { recursive: true });
 
 const {
+  ABANDONED_RETRY_LIMIT,
+  REMINDER_ABANDONED,
   REMINDER_FIRED_KEEP_MS,
   REMINDER_SCHEMA_VERSION,
   ReminderStoreError,
   add,
+  claimAbandonedRetry,
+  clearAbandonedRetry,
+  closeAbandoned,
+  cronIntervalMs,
   fireDue,
   list,
   recordDelivery,
   reminderFile,
   reminderPhase,
+  reminderRetryFile,
   remove,
   recordTurnSession,
+  shouldSkipAbandonedRetry,
   sweepFired,
 } = await import("./reminder-store.ts");
 const { saveJsonAtomic } = await import("./json-store.ts");
@@ -802,4 +810,159 @@ test("failed damaged-record publication preserves source and blocks reminder mut
   await assert.rejects(remove("keep"), /copy failed/);
   assert.equal(readFileSync(reminderFile(), "utf8"), before);
   assert.deepEqual(files(), ["reminders.json"]);
+});
+
+test("recordDelivery сбрасывает REMINDER_ABANDONED при успешном исходе и при quietNote", async () => {
+  const now = 20_000_000;
+  await add({
+    id: "ok-retry",
+    text: "повтор",
+    schedule: { kind: "at", atMs: now },
+  });
+  await add({
+    id: "quiet-retry",
+    text: "проверка",
+    schedule: { kind: "at", atMs: now },
+  });
+  await fireDue(now, 10);
+  await closeAbandoned(now + 31 * 60_000);
+  const closed = await list();
+  assert.equal(
+    closed.every((r) => r.error === REMINDER_ABANDONED),
+    true,
+  );
+
+  const delivered = await recordDelivery("ok-retry", {
+    firedAt: now,
+    delivered: true,
+    error: null,
+  });
+  assert.equal(delivered.delivered, true);
+  assert.equal(delivered.error, null);
+  assert.equal(reminderPhase(delivered, now), "delivered");
+
+  const quiet = await recordDelivery("quiet-retry", {
+    firedAt: now,
+    delivered: false,
+    error: null,
+    quietNote: "всё чисто",
+  });
+  assert.equal(quiet.delivered, false);
+  assert.equal(quiet.error, null);
+  assert.equal(quiet.quietNote, "всё чисто");
+  assert.equal(reminderPhase(quiet, now), "quiet");
+});
+
+test("shouldSkipAbandonedRetry пропускает cron, когда следующий запуск ближе половины интервала", () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const oneShot = row({
+    id: "once",
+    schedule: { kind: "at", atMs: Date.UTC(2026, 11, 8, 8, 20) },
+    nextRunAtMs: Date.UTC(2026, 11, 8, 8, 20),
+    firedAt: Date.UTC(2026, 11, 8, 8, 20),
+  });
+  assert.equal(
+    shouldSkipAbandonedRetry(oneShot, Date.UTC(2026, 11, 8, 12, 0)),
+    false,
+    "разовая строка не пропускается никогда",
+  );
+
+  // Ежечасный cron: интервал 60 мин, половина 30 мин.
+  const hourly = row({
+    id: "hourly",
+    schedule: { kind: "cron", expr: "20 * * * *", tz: "UTC" },
+    firedAt: Date.UTC(2026, 11, 8, 8, 20),
+    nextRunAtMs: Date.UTC(2026, 11, 8, 9, 20),
+  });
+  assert.equal(cronIntervalMs(hourly), HOUR);
+  assert.equal(
+    shouldSkipAbandonedRetry(hourly, Date.UTC(2026, 11, 8, 8, 49)),
+    false,
+  );
+  assert.equal(
+    shouldSkipAbandonedRetry(hourly, Date.UTC(2026, 11, 8, 8, 50)),
+    false,
+  );
+  assert.equal(
+    shouldSkipAbandonedRetry(hourly, Date.UTC(2026, 11, 8, 8, 50, 1)),
+    true,
+  );
+  assert.equal(
+    shouldSkipAbandonedRetry(hourly, Date.UTC(2026, 11, 8, 9, 20)),
+    true,
+  );
+
+  // Ежедневный cron: интервал 24ч, половина 12ч.
+  const daily = row({
+    id: "daily",
+    schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
+    firedAt: Date.UTC(2026, 11, 8, 9, 0),
+    nextRunAtMs: Date.UTC(2026, 11, 9, 9, 0),
+  });
+  assert.equal(cronIntervalMs(daily), 24 * HOUR);
+  assert.equal(
+    shouldSkipAbandonedRetry(daily, Date.UTC(2026, 11, 8, 9, 30)),
+    false,
+  );
+  assert.equal(
+    shouldSkipAbandonedRetry(daily, Date.UTC(2026, 11, 8, 21, 1)),
+    true,
+  );
+
+  // Неравномерный cron 09:00 и 12:00: цикл 3ч -> половина 1.5ч.
+  const asym = row({
+    id: "asym",
+    schedule: { kind: "cron", expr: "0 9,12 * * *", tz: "UTC" },
+    firedAt: Date.UTC(2026, 11, 8, 9, 0),
+    nextRunAtMs: Date.UTC(2026, 11, 8, 12, 0),
+  });
+  assert.equal(cronIntervalMs(asym), 3 * HOUR);
+  assert.equal(
+    shouldSkipAbandonedRetry(asym, Date.UTC(2026, 11, 8, 10, 0)),
+    false,
+  );
+  assert.equal(
+    shouldSkipAbandonedRetry(asym, Date.UTC(2026, 11, 8, 10, 31)),
+    true,
+  );
+});
+
+test("claimAbandonedRetry считает до 3 попыток, сбрасывается на новом firedAt и убирается при очистке", async () => {
+  const now = 30_000_000;
+  await add({ id: "r1", text: "повтор", schedule: { kind: "at", atMs: now } });
+  assert.equal(
+    existsSync(reminderRetryFile()),
+    false,
+    "файл не создаётся без повторов",
+  );
+
+  for (let expected = 1; expected <= ABANDONED_RETRY_LIMIT; expected++) {
+    assert.deepEqual(await claimAbandonedRetry("r1", now), {
+      attempt: expected,
+      exhausted: false,
+    });
+  }
+  assert.deepEqual(await claimAbandonedRetry("r1", now), {
+    attempt: ABANDONED_RETRY_LIMIT,
+    exhausted: true,
+  });
+  // Новый firedAt сбрасывает счётчик.
+  assert.deepEqual(await claimAbandonedRetry("r1", now + 60_000), {
+    attempt: 1,
+    exhausted: false,
+  });
+
+  await clearAbandonedRetry("r1");
+  assert.equal(
+    existsSync(reminderRetryFile()),
+    false,
+    "пустой файл повторов удаляется",
+  );
+
+  // remove чистит осиротевший счётчик.
+  await claimAbandonedRetry("r1", now + 60_000);
+  assert.equal(existsSync(reminderRetryFile()), true);
+  await remove("r1");
+  assert.equal(existsSync(reminderRetryFile()), false);
 });

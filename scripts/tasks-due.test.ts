@@ -34,7 +34,7 @@ type Answer = {
   removed?: Row;
 };
 const call = async (input: Input): Promise<Answer> =>
-  (await tool.execute(input, {} as never)) as Answer;
+  (await tool.execute(input, {} as never));
 const read = (): Row[] => JSON.parse(readFileSync(file, "utf8")) as Row[];
 const original = (due: string | null = "завтра"): Row => ({
   id: 117,

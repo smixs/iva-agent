@@ -2,8 +2,8 @@
  * ReminderLifecycle.tla, Kind="at", Fault="none": waiting -> captured/open ->
  * delivered/refused, or child death -> expired/abandoned -> Alert fact.
  * OneAttemptPerCapture: ticks never start another text after a capture/fact.
- * NoFalseAlert: a live child or a delivery fact prevents an abandonment Alert.
- * AbandonedAlerted: after recovery, an abandoned firing gets one Alert fact.
+ * NoFalseRetry: a live child or a delivery fact prevents an abandoned retry.
+ * AbandonedRetried: after recovery, an abandoned firing retries silently without a system Alert.
  * EveryFiringConcludes: with fair completion/recovery, no capture remains open.
  * The transport double refuses BEFORE acceptance (no lost answers); therefore
  * lostText/misses are zero. /stop is ChildRefused; /new preserves the original text when it interrupts a task.
@@ -49,13 +49,13 @@ const texts = (h: Harness, text: string) =>
   h.telegram.requests.filter(
     (r) => r.method === "sendMessage" && r.body.text === text,
   );
-// A failed task turn delivers the row's text followed by the not-done line (fire.ts).
+// A failed task turn delivers the direct outcome-not-received line with cause (fire.ts).
 const failedTexts = (h: Harness) =>
   h.telegram.requests.filter(
     (r) =>
       r.method === "sendMessage" &&
       typeof r.body.text === "string" &&
-      /^SMOKE_REMINDER_TEXT\n\n(?:Not done: the turn gave no answer\.|Не выполнено: ход не дал ответа\.)$/u.test(
+      /^(?:Reminder [^\s:]+: outcome not received|Напоминание [^\s:]+: итог не получен) — .+\.$/u.test(
         r.body.text,
       ),
   );
@@ -267,7 +267,7 @@ void test(
 );
 
 void test(
-  "SIGKILL reminder child: abandoned firing gets exactly one Alert, no repeated text",
+  "SIGKILL reminder child: abandoned firing retries silently once, no system Alert",
   { timeout: 90_000 },
   async (t) => {
     const h = await createHarness(t);
@@ -288,8 +288,7 @@ void test(
     assert.equal(child.signalCode, "SIGKILL");
     assert.equal((await rows(h))[0].delivered, null);
     // Recovery after agent death: stop its real second Schedule before advancing
-    // the separate recovery process by 31 minutes. Otherwise two agents with
-    // incompatible clocks race to alert, and alertDue treats the old clock as a rewind.
+    // the separate recovery process by 31 minutes.
     await kill(h.eve);
 
     await tick(h, row.nextRunAtMs + 31 * 60_000);
@@ -297,15 +296,11 @@ void test(
     const alerts = h.telegram.requests.filter(
       (r) =>
         r.method === "sendMessage" &&
-        String(r.body.text).includes("may not have reached you"),
+        /may not have reached you|могло не дойти/iu.test(String(r.body.text)),
     );
-    assert.equal(alerts.length, 1, "AbandonedAlerted + AlertOnce");
-    assert.match(String(alerts[0].body.text), /SMOKE_REMINDER_TEXT/u);
-    assert.equal(String(alerts[0].chat), String(OWNER));
+    assert.equal(alerts.length, 0, "NoSystemAlert");
     assert.equal(texts(h, TEXT).length, 0);
-    assert.equal(texts(h, ANSWER).length, 0);
     assert.equal((await rows(h))[0].firedAt, row.nextRunAtMs);
-    assert.equal((await rows(h))[0].error, store.REMINDER_ABANDONED);
     h.pass();
   },
 );
@@ -328,7 +323,8 @@ type Model = {
   delivered: boolean | null;
   abandoned: boolean;
   reason: boolean;
-  alerted: boolean;
+  retried: boolean;
+  retryAttempts: number;
   up: boolean;
   texts: number;
 };
@@ -363,12 +359,14 @@ async function invariant(m: Model, r: Real) {
   assert.equal(
     r.sends.filter((s) => s === ANSWER).length,
     m.texts,
-    "OneAttemptPerCapture",
+    "OneAttemptPerCapture / RetryOnce",
   );
-  assert.ok(m.texts <= 1, "OneAttemptPerCapture (no lost answers)");
-  const alerts = r.sends.filter((s) => s.includes("may not have reached you"));
-  assert.equal(alerts.length, m.alerted ? 1 : 0, "NoFalseAlert / AlertOnce");
-  if (m.alerted) assert.ok(m.abandoned && !m.active && m.delivered === null);
+  assert.ok(m.texts <= 1, "OneAttemptPerCapture / RetryOnce (no lost answers)");
+  const alerts = r.sends.filter((s) =>
+    /may not have reached you|могло не дойти/iu.test(s),
+  );
+  assert.equal(alerts.length, 0, "NoSystemAlert");
+  if (m.retried) assert.ok(m.abandoned && !m.active);
 }
 
 class ReminderCommand implements fc.AsyncCommand<Model, Real> {
@@ -456,16 +454,30 @@ class ReminderCommand implements fc.AsyncCommand<Model, Real> {
         r.up = false;
         r.finish(false);
         await r.pending;
+        r.crashed = false;
         r.up = m.up;
         m.active = false;
         break;
       }
       case "alert": {
+        const pending = m.abandoned && !m.retried && m.delivered === null;
         assert.equal(
           await runReminderFire(r.id, r.deps, "abandoned"),
-          m.abandoned && !m.alerted && !m.up ? 1 : 0,
+          pending && !m.up ? 1 : 0,
         );
-        if (m.abandoned && m.up) m.alerted = true;
+        if (pending) {
+          m.retryAttempts += 1;
+          if (m.up) {
+            m.retried = true;
+            m.delivered = true;
+            m.reason = false;
+            m.texts += 1;
+          } else if (m.retryAttempts >= store.ABANDONED_RETRY_LIMIT) {
+            m.retried = true;
+            m.delivered = false;
+            m.reason = true;
+          }
+        }
         break;
       }
       case "stale": {
@@ -527,7 +539,8 @@ void test(
               delivered: null,
               abandoned: false,
               reason: false,
-              alerted: false,
+              retried: false,
+              retryAttempts: 0,
               up: true,
               texts: 0,
             };
@@ -583,13 +596,10 @@ void test(
                             response: Object.assign(
                               (async function* () {
                                 ready.resolve();
-                                if (await finish.promise)
-                                  yield { type: "turn.cancelled" };
+                                if (!m.abandoned && (await finish.promise))
+                                  yield { type: "turn.cancelled", data: { outcome: { kind: "failed", reason: "cancelled", cancelled: true } } };
                                 else
-                                  yield {
-                                    type: "message.completed",
-                                    data: { message: ANSWER },
-                                  };
+                                  yield { type: "turn.completed", data: { outcome: { kind: "text", text: ANSWER } } };
                                 yield { type: "session.waiting" };
                               })(),
                               {
@@ -637,7 +647,7 @@ void test(
                 m.delivered !== null || m.reason,
                 "EveryFiringConcludes",
               );
-              if (m.abandoned) assert.ok(m.alerted, "AbandonedAlerted");
+              if (m.abandoned) assert.ok(m.retried, "AbandonedRetried");
             } finally {
               if (m.active) {
                 r.finish(true);

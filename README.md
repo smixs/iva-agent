@@ -198,7 +198,13 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.16 · 02.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.17 · 12.12.2026 — expand the latest releases</b></summary>
+
+### 12.12.2026
+
+#### v0.5.17
+
+- 🧠 **GPT-6.3 Astra on a ChatGPT subscription**: pick `gpt-6.3-astra` in `/model` or `iva config` when your subscription offers it.
 
 ### 02.12.2026
 

@@ -311,6 +311,10 @@ test("a model is named only as Iva's catalog names it; the default answers for a
     provider: "codex",
     model: "gpt-5.5",
   });
+  assert.equal(
+    body({ MODEL_PROVIDER: "codex", CODEX_MODEL: "gpt-6.3-astra" }).model,
+    "gpt-6.3-astra",
+  );
   // Names the owner gave on their own leave as "other", however public they look.
   for (const [provider, variable, own] of [
     ["openrouter", "OPENROUTER_MODEL", "TEAM/Private-Fine-Tune"],

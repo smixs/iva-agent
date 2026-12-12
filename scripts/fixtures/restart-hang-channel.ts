@@ -31,7 +31,7 @@ const MATRIX_FIXTURE = Object.freeze({
 let draftSeq = 0;
 
 // Только матрица обрыва включает эти барьеры. Они останавливают настоящий обработчик
-// до/после пересказа; родитель убивает всю группу процесса, не меняя код Ивы/eve.
+// событий свёртки; родитель убивает всю группу процесса, не меняя код Ивы/eve.
 async function checkpoint(point: string): Promise<void> {
   if (process.env.COMPACT_STEP1_MATRIX !== MATRIX_FIXTURE.enabledFlag) return;
   const dir = process.env.ASSISTANT_DATA_DIR ?? "data";
@@ -146,7 +146,7 @@ export default defineChannel({
       await checkpoint("after-summary");
     },
     // Пометка свёртки по парковке, как её ставит канал Telegram: без захвата чата —
-    // сама свёртка происходит в eve перед следующим шагом. Включается файлом
+    // сама свёртка готовится в eve в фоне. Включается файлом
     // data/compact-on-waiting; исход и время ожидания пишутся в журнал теста.
     async "session.waiting"(_data, _channel, ctx) {
       const dir = process.env.ASSISTANT_DATA_DIR ?? "data";
@@ -158,12 +158,11 @@ export default defineChannel({
       const startedAt = Date.now();
       let outcome: string;
       try {
-        outcome = String(
-          await requestSessionCompact({
-            url: localSessionCompactUrl(ctx.session.id),
-            bearer: process.env.ASSISTANT_BEARER ?? "",
-          }),
-        );
+        const compactResult = await requestSessionCompact({
+          url: localSessionCompactUrl(ctx.session.id),
+          bearer: process.env.ASSISTANT_BEARER ?? "",
+        });
+        outcome = compactResult.status;
       } catch (error) {
         outcome = `threw: ${String(error)}`;
       }

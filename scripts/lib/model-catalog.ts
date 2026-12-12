@@ -67,9 +67,9 @@ export interface FetchModelOptions {
   fetchFn?: typeof fetch;
 }
 
-// Runtime accepts the stable protocol vocabulary. Telegram only offers the live
-// model-specific subset; when the response is missing/broken it uses the conservative
-// three-button fallback. `ultra` is intentionally absent from both lists.
+// Runtime accepts the stable protocol vocabulary, including the levels that
+// Codex Responses can receive directly. Telegram offers the live model-specific
+// subset and uses the conservative fallback when capability data is missing.
 export const EFFORTS = CANONICAL_REASONING_EFFORTS;
 export const FALLBACK_EFFORTS = FALLBACK_REASONING_EFFORTS;
 
@@ -154,10 +154,15 @@ export const CATALOG: Record<string, ProviderCatalogEntry> = {
     // Картинку смотрит выбранная текстовая модель подписки — своей переменной нет.
     visionVar: null,
     visionDef: null,
-    // Кнопки экрана берутся из живого /models подписки (listCodexModelCatalog); здесь только
-    // подпись того же списка. Живьём 03.10.2026 (client_version 0.159.2): gpt-6.1-sol, gpt-6-sol,
-    // gpt-6-luna, gpt-6-astra, gpt-5.6-*, gpt-5.5.
-    models: ["gpt-5.5", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol"],
+    // Кнопки берутся из живого /models подписки (listCodexModelCatalog).
+    // Этот список задаёт известные имена для переклички.
+    models: [
+      "gpt-5.5",
+      "gpt-6-sol",
+      "gpt-6-luna",
+      "gpt-6.1-sol",
+      "gpt-6.3-astra",
+    ],
   },
   claude: {
     label: "Claude (подписка)",

@@ -10,7 +10,12 @@
 import { dataDir } from "./data-dir.ts";
 import { jobFactsFile, readFactsSync, type JobFact } from "./job-facts.ts";
 import { jobState } from "./job-state.ts";
-import { list, owesAlert, type Reminder } from "./reminder-store.ts";
+import {
+  commandFile,
+  list,
+  reminderFile,
+  type Reminder,
+} from "./reminder-store.ts";
 import { isLiveSchedule } from "./schedule-table.ts";
 
 /** Окно провала напоминания: строку разовой напоминалки уборка снимает через сутки. */
@@ -54,11 +59,11 @@ export function openReminderFailures(
   // срабатывание перезапишет error, а разовую строку уборка снимет через сутки.
   const failures: OpenFailure[] = [];
   for (const row of reminders) {
-    // Провал напоминания — именно недоставка (спека T20 п.3): ход пробуждения мог упасть и
-    // ПОСЛЕ того, как текст ушёл владельцу, и такая строка несёт причину при delivered=true
-    // — висеть открытым провалом каждый ход ей не за что (проверка T20, раунд 3). Брошенное
-    // срабатывание, закрытое тиком, — тоже: дошёл ли текст, неизвестно.
-    if (row.delivered !== false && !owesAlert(row)) continue;
+    // Провал хода — открытый провал и тогда, когда запасной текст дошёл (delivered=true):
+    // Ива обязана видеть свой сбой следующим ходом. Чистый отказ доставки — delivered=false.
+    // Брошенное срабатывание (delivered=null, error=REMINDER_ABANDONED) молча повторяется
+    // до 3 попыток и попадает сюда только после 3 неудач (когда delivered станет false).
+    if (row.delivered !== false && !(row.error ?? "").startsWith("agent turn ")) continue;
     if (row.error === null || row.error.length === 0) continue;
     if (row.firedAt === null) continue;
     if (now - row.firedAt > OPEN_FAILURES_WINDOW_MS) continue;
@@ -83,18 +88,26 @@ export function openFailuresFrom(
   ].sort(byTime);
 }
 
-/** Чтение для хода: факты обязательны (битый файл — явная ошибка), напоминания рядом. */
+async function readAllReminders(dir: string): Promise<Reminder[]> {
+  const [reminders, commands] = await Promise.all([
+    list(reminderFile(dir)),
+    list(commandFile(dir)),
+  ]);
+  return [...reminders, ...commands];
+}
+
+/** Чтение для хода: факты обязательны (битый файл — явная ошибка), напоминания и команды рядом. */
 export async function openFailures({
   dir = dataDir(),
   now = Date.now(),
-  readReminders = list,
+  readReminders,
 }: {
   readonly dir?: string;
   readonly now?: number;
   readonly readReminders?: () => Promise<readonly Reminder[]>;
 } = {}): Promise<OpenFailure[]> {
   const facts = readFactsSync(jobFactsFile(dir));
-  const reminders = await readReminders();
+  const reminders = await (readReminders ?? (() => readAllReminders(dir)))();
   return openFailuresFrom(facts, reminders, now);
 }
 

@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import fc from "fast-check";
 import { asSchema } from "ai";
-import { toInputSchema } from "../node_modules/eve/dist/src/tools/schema.js";
+import { toInputSchema } from "eve/tools";
 
 import "./lib/ts-esm-hooks.ts";
 

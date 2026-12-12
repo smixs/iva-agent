@@ -15,21 +15,27 @@ const ask = (reply: () => Response, log: unknown[][] = []) =>
     logImpl: (...parts) => log.push(parts),
   });
 
-test("the compact request goes to eve's session route with the shared bearer and an empty body", async () => {
+test("the compact request goes to eve's session route with the shared bearer and parses immediate before/after tokens", async () => {
   const calls: FetchCall[] = [];
-  const accepted = await requestSessionCompact({
+  const outcome = await requestSessionCompact({
     url: localSessionCompactUrl("wrun_55", {}),
     bearer: "token-55",
     fetchImpl: async (url, init) => {
       calls.push({ url, init });
-      return Response.json(
-        { ok: true, sessionId: "wrun_55", status: "accepted" },
-        { status: 202 },
-      );
+      return Response.json({
+        status: "compacted",
+        sessionId: "wrun_55",
+        beforeTokens: 48_200,
+        afterTokens: 9_100,
+      });
     },
   });
 
-  assert.equal(accepted, true);
+  assert.deepEqual(outcome, {
+    status: "compacted",
+    beforeTokens: 48_200,
+    afterTokens: 9_100,
+  });
   assert.equal(
     calls[0]?.url,
     "http://127.0.0.1:8723/eve/v1/session/wrun_55/compact",
@@ -42,31 +48,46 @@ test("the compact request goes to eve's session route with the shared bearer and
   assert.equal(calls[0]?.init.body, "{}");
 });
 
-test("202 is acceptance whatever the body says", async () => {
+test("200 parses nothing_to_compact, no_active_session, and failed outcomes", async () => {
+  assert.deepEqual(
+    await ask(() =>
+      Response.json({ status: "nothing_to_compact", beforeTokens: 180 }),
+    ),
+    { status: "nothing_to_compact", beforeTokens: 180 },
+  );
+  const log: unknown[][] = [];
+  assert.deepEqual(
+    await ask(
+      () => Response.json({ ok: true, status: "no_active_session" }),
+      log,
+    ),
+    { status: "no_active_session" },
+  );
+  assert.deepEqual(log, []);
+  assert.deepEqual(
+    await ask(() =>
+      Response.json({ status: "failed", error: "provider down" }),
+    ),
+    { status: "failed", error: "provider down" },
+  );
+});
+
+test("202 is legacy acceptance whatever the body says", async () => {
   for (const reply of [
     () => Response.json({ ok: true, status: "accepted" }, { status: 202 }),
     () => new Response(null, { status: 202 }),
     () => new Response("<html>", { status: 202 }),
   ])
-    assert.equal(await ask(reply), true);
+    assert.deepEqual(await ask(reply), { status: "accepted" });
 });
 
-test("a retired session is a quiet refusal", async () => {
-  const log: unknown[][] = [];
-  assert.equal(
-    await ask(
-      () => Response.json({ ok: true, status: "no_active_session" }),
-      log,
-    ),
-    false,
-  );
-  assert.deepEqual(log, []);
-});
-
-test("a rejected request (4xx) is a logged refusal", async () => {
+test("a rejected request (4xx) is a logged failure", async () => {
   for (const status of [400, 401, 403, 404]) {
     const log: unknown[][] = [];
-    assert.equal(await ask(() => new Response("no", { status }), log), false);
+    assert.deepEqual(await ask(() => new Response("no", { status }), log), {
+      status: "failed",
+      error: `HTTP ${String(status)}`,
+    });
     assert.equal(log.length, 1);
     assert.match(
       String(log[0]?.[0]),
@@ -75,7 +96,7 @@ test("a rejected request (4xx) is a logged refusal", async () => {
   }
 });
 
-test("a dispatcher failure (5xx) and no answer at all throw: eve may still hold the request", async () => {
+test("a dispatcher failure (5xx) and no answer at all throw", async () => {
   for (const status of [500, 502, 503])
     await assert.rejects(
       ask(() => new Response("boom", { status })),
@@ -93,7 +114,7 @@ test("a dispatcher failure (5xx) and no answer at all throw: eve may still hold 
   );
 });
 
-test("a route that never answers is abandoned at the timeout: the wait inside the parking handler is bounded", async () => {
+test("a route that never answers is abandoned at the timeout: the wait inside the handler is bounded", async () => {
   const started = Date.now();
   await assert.rejects(
     requestSessionCompact({

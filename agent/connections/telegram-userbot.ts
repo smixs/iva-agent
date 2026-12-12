@@ -42,4 +42,6 @@ export default defineMcpClientConnection({
   auth: {
     getToken: () => Promise.resolve({ token: proxyToken() }),
   },
+  unconfiguredReason: () =>
+    proxyToken() ? null : "userbot не настроен: iva userbot setup",
 });

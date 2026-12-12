@@ -19,7 +19,6 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import fc from "fast-check";
 
 const root = mkdtempSync(join(tmpdir(), "iva-trace-hook-"));
@@ -62,11 +61,8 @@ void test("Telegram fixture matches the channel kind built by installed eve", ()
   const eveRoot = dirname(
     createRequire(import.meta.url).resolve("eve/package.json"),
   );
-  const source = readFileSync(
-    join(eveRoot, "dist/src/runtime/resolve-channel.js"),
-    "utf8",
-  );
-  const template = /`channel:\$\{[^}]+\.name\}`/.exec(source)?.[0];
+  const source = readFileSync(join(eveRoot, "src/server.ts"), "utf8");
+  const template = /`channel:\$\{[^}]+\}`/.exec(source)?.[0];
   assert.ok(
     template,
     "eve no longer derives authored channel kinds from channel:<name>",
@@ -423,22 +419,8 @@ void test("captureContent=false оставляет от события имен�
 
 // --- Результат инструмента: строка JSON и класс сбоя (docs/trace.md, `failure`) ---
 
-type ResultEvent = { type: string; data: Record<string, unknown> };
 // Формы событий — из настоящего eve: статус и error ставит его createActionResultEvent.
-const eveRoot = dirname(
-  createRequire(import.meta.url).resolve("eve/package.json"),
-);
-const { createActionResultEvent } = (await import(
-  pathToFileURL(join(eveRoot, "dist/src/protocol/message.js")).href
-)) as {
-  createActionResultEvent: (input: {
-    result: Record<string, unknown>;
-    sequence: number;
-    stepIndex: number;
-    turnId: string;
-    rejected?: boolean;
-  }) => ResultEvent;
-};
+import { createActionResultEvent } from "eve/core/tool-broker";
 
 function written(
   output: unknown,

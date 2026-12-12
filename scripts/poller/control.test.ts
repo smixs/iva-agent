@@ -3241,8 +3241,7 @@ test("a Try again tap after a first-request break brings the question to an empt
 
   const { MockLanguageModelV4, convertArrayToReadableStream } =
     await import("ai/test");
-  const { createToolLoopHarness } =
-    await import("../../node_modules/eve/dist/src/harness/tool-loop.js");
+  const { createToolLoopHarness } = await import("eve/core/tool-loop");
   const prompts: string[] = [];
   const model = new MockLanguageModelV4({
     doStream: (options) => {

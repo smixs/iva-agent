@@ -9,10 +9,7 @@ import { asSchema } from "ai";
 import fc from "fast-check";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {
-  toInputSchema,
-  toOutputSchema,
-} from "../node_modules/eve/dist/src/tools/schema.js";
+import { toInputSchema, toOutputSchema } from "eve/tools";
 
 const directory = fileURLToPath(
   new URL("../services/telegram-userbot/", import.meta.url),

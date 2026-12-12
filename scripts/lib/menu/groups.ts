@@ -74,13 +74,14 @@ export const memoryGroup = makeGroup("💾 Memory", "💾 Память", () => [
   { en: "🧩 Skills", ru: "🧩 Скиллы", data: "iva_menu:sk:o" },
 ]);
 
-/** 🔗 Подключения: Google, Userbot. */
+/** 🔗 Подключения: Google, Userbot, 🤝 Коллеги. */
 export const connectionsGroup = makeGroup(
   "🔗 Connections",
   "🔗 Подключения",
   () => [
     { en: "🔗 Google", ru: "🔗 Google", data: "iva_menu:gws:o" },
     { en: "📡 Userbot", ru: "📡 Userbot", data: "iva_menu:ub:o" },
+    { en: "🤝 Colleagues", ru: "🤝 Коллеги", data: "iva_menu:col:o" },
   ],
 );
 

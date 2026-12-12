@@ -345,7 +345,7 @@ await test("the Outbox records the server refusal when a widget falls back to it
 await test("while Telegram refuses widgets the model is told to answer in text", async () => {
   const { default: widgets } = await import("../instructions/06-widgets.ts");
   const said = () =>
-    JSON.stringify(widgets.events["turn.started"]!({}, {} as never));
+    JSON.stringify(widgets.events["turn.started"]({}, {} as never));
   rmSync(refusalFile, { force: true });
   assert.match(said(), /Widgets in replies/u);
   noteWidgetRefusal(NOT_ALLOWED);

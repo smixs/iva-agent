@@ -28,8 +28,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { codePlugins, buildPluginExtension } from "./plugin-build.ts";
+import { loadAgentApp } from "../../packages/iva-core/src/server.ts";
 import { commandRunner, type Runner } from "./version-update.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -156,7 +157,8 @@ function plantPlugin(data: string, name: string): void {
   write(
     data,
     `${root}/sh.iva/extension/tools/x.ts`,
-    'export default { description: "the plugin\'s own tool", execute: () => "ok" };\n',
+    'import { defineTool } from "eve/tools";\n' +
+      'export default defineTool({ description: "the plugin\'s own tool", inputSchema: { type: "object", properties: {} }, execute: () => "ok" });\n',
   );
   write(
     data,
@@ -201,10 +203,7 @@ test(
   "plugin names use the exact eve 0.51.1 extension and connection grammar",
   { skip: existsSync(EVE) ? false : "eve is not installed in node_modules" },
   async () => {
-    const grammar = (await import(
-      pathToFileURL(join(ROOT, "node_modules/eve/dist/src/discover/grammar.js"))
-        .href
-    )) as {
+    const grammar = (await import("eve/extension")) as {
       EXTENSION_SLUG_PATTERN: RegExp;
       CONNECTION_SLUG_PATTERN: RegExp;
     };
@@ -289,5 +288,36 @@ test(
       ),
     ) as { main?: string };
     assert.equal(stored.main, undefined);
+  },
+);
+
+// D9 (docs/state-machines/FINDINGS.md): сводка сборки называла тул плагина, а сервер
+// версии его не грузил — `loadAgentApp` не читал `agent/extensions/`. Здесь весь путь
+// настоящий: сборка плагина, сгенерированный mount, загрузка версии.
+test(
+  "the plugin tool is in the loaded tool list under its namespace",
+  { skip: existsSync(EVE) ? false : "eve is not installed in node_modules" },
+  async (t) => {
+    const dir = version(t);
+    const data = join(dir, "data");
+    plantPlugin(data, "demo");
+    const { plugins } = await codePlugins(data);
+    const built = await buildPluginExtension({
+      versionDir: dir,
+      plugin: plugins[0],
+      run: commandRunner(false),
+    });
+    assert.deepEqual(built, { ok: true });
+    // A mount that throws on load costs its own plugin, not the agent.
+    write(
+      dir,
+      "agent/extensions/broken.ts",
+      'throw new Error("broken plugin");\n',
+    );
+
+    const app = await loadAgentApp(dir);
+    const tool = app.tools.get("demo__x");
+    assert.ok(tool, `tools: ${[...app.tools.keys()].join(", ")}`);
+    assert.equal(await tool.execute({}, {} as never), "ok");
   },
 );

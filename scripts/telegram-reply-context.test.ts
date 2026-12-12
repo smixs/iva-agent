@@ -152,7 +152,7 @@ async function dispatch(rawMessage: Record<string, unknown>) {
     send: async (outboundMessage, options) => {
       sends.push([
         {
-          context: options.context ?? [],
+          context: options?.context ?? [],
           inputResponses: [],
           message: outboundMessage,
         },
@@ -162,7 +162,7 @@ async function dispatch(rawMessage: Record<string, unknown>) {
     respond: async (inputResponses, options) => {
       sends.push([
         {
-          context: options.context ?? [],
+          context: options?.context ?? [],
           inputResponses,
           message: undefined,
         },

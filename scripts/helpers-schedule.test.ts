@@ -85,7 +85,12 @@ test("v7 helper header uses the common reminder client and preserves R1 failure"
     },
   });
   assert.equal(turn.status, "failed");
-  assert.equal(turn.message, "ход упал");
+  assert.equal(turn.failure, "the turn ended without its core outcome");
+  assert.equal(turn.message, undefined);
+  assert.deepEqual(turn.outcome, {
+    kind: "failed",
+    reason: "the turn ended without its core outcome",
+  });
   assert.equal(turn.cancelled, false);
   assert.deepEqual(resets, ["Reminder finished"]);
 });

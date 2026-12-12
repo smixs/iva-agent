@@ -60,7 +60,7 @@ export function transport(tg: Pick<Handle, "request">, deadline?: number) {
       response = await Promise.race([
         tg.request(
           method,
-          body as NonNullable<Parameters<TelegramHandle["request"]>[1]>,
+          body,
         ),
         new Promise<never>((_, reject) => {
           if (deadline !== undefined)
@@ -315,6 +315,10 @@ export async function postTelegramQuestion(
   tg: Handle,
   options: QuestionOptions = {},
 ): Promise<void> {
+  // input.requested is republished after a core restart. The already delivered
+  // preview is the surviving question: posting it again would duplicate the prompt.
+  const existing = previewFor(state, request.requestId);
+  if (existing && !existing.settledStatus) return;
   const rendered = renderTelegramInputRequest(request, state);
   const prompt = redactNotice(rendered.text);
   const keyboard = (

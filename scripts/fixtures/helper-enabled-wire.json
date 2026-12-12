@@ -128,6 +128,67 @@
     },
     {
       "type": "function",
+      "name": "colleague",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "suggest_model",
+              "hire",
+              "configure",
+              "set_model",
+              "delegate"
+            ],
+            "description": "list — показать опцию и коллег; suggest_model — предложить модель под роль; hire — собрать ссылку найма t.me/newbot/... для подтверждения владельцем; configure — задать роль и модель коллеги; set_model — сменить провайдера и модель коллеги; delegate — передать поручение другому боту личным сообщением (владелец увидит строку в чате коллеги)"
+          },
+          "bot_id": {
+            "description": "Числовой bot_id коллеги или Ивы (для configure, set_model, delegate)",
+            "type": "string"
+          },
+          "role": {
+            "description": "Роль коллеги: critic, programmer, researcher, secretary",
+            "type": "string",
+            "enum": ["critic", "programmer", "researcher", "secretary"]
+          },
+          "name": {
+            "description": "Отображаемое имя коллеги (необязательно)",
+            "type": "string"
+          },
+          "username": {
+            "description": "Желаемый Telegram-ник нового бота-коллеги (для hire, оканчивается на bot, необязательно)",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Провайдер модели из MODEL_PROVIDER_NAMES",
+            "type": "string",
+            "enum": [
+              "ollama",
+              "opencode",
+              "codex",
+              "claude",
+              "antigravity",
+              "openrouter",
+              "custom"
+            ]
+          },
+          "model": {
+            "description": "Имя модели у выбранного провайдера",
+            "type": "string"
+          },
+          "task": {
+            "description": "Текст поручения боту-коллеге (для delegate)",
+            "type": "string"
+          }
+        },
+        "required": ["action"]
+      },
+      "description": "Manage Iva's Colleague bots and delegate tasks between bots: list colleagues and option state, suggest a model for a role (critic, programmer, researcher, secretary), propose hiring a new colleague via a Telegram t.me/newbot/... confirmation link (hire), configure a colleague, change a colleague's provider and model (any provider in MODEL_PROVIDER_NAMES), or delegate a task to another bot via private message."
+    },
+    {
+      "type": "function",
       "name": "glob",
       "inputSchema": {
         "type": "object",

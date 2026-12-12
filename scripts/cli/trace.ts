@@ -47,6 +47,8 @@ type TraceDependencies = {
   readonly loadPlugins?: () => Promise<PluginCore | null>;
   /** The `tail` follow loop; the default one is a timer plus Ctrl-C. */
   readonly follow?: (flush: () => void) => Promise<void>;
+  /** Whether stdout is an interactive terminal; tests pin this seam explicitly. */
+  readonly stdoutIsTTY?: () => boolean;
   readonly hostName?: () => string;
   readonly userName?: () => string;
 };
@@ -1070,6 +1072,8 @@ export function createTraceCommands(
   const loadTrace = dependencies.loadTrace ?? (() => import("#lib/trace.ts"));
   const loadPlugins = dependencies.loadPlugins ?? tryLoadPluginCore;
   const follow = dependencies.follow ?? followUntilInterrupt;
+  const stdoutIsTTY =
+    dependencies.stdoutIsTTY ?? (() => process.stdout.isTTY === true);
 
   // English until the language is known: the translation table lives in the authored tree
   // too, and help has to print without it.
@@ -1091,7 +1095,7 @@ export function createTraceCommands(
     log(`
 ${C.b}iva trace${C.x} — ${translate("read the turn journal", "читать журнал хода")}
 
-  ${C.c}iva trace tail${C.x} [--since N]  ${translate("live stream of events; N last lines first", "живой поток событий; сначала N последних строк")}
+  ${C.c}iva trace tail${C.x} [-n N] [--since N] [--follow]  ${translate("live stream of events; -n prints N last lines and exits outside --follow", "живой поток событий; -n печатает N последних строк и выходит вне --follow")}
   ${C.c}iva trace show${C.x}              ${translate("the last 20 turns", "последние 20 ходов")}
   ${C.c}iva trace show${C.x} <session>/<turn>|last  ${translate("one turn as the list names it; also turn_12, tg:<chat>:<message> or a session id — the newest match", "один ход, как его называет список; ещё turn_12, tg:<чат>:<сообщение> или id сессии — новейший из подходящих")}
   ${C.c}iva trace open${C.x}              ${translate("the viewer address and the ssh tunnel that reaches it", "адрес вьюера и готовая команда ssh-туннеля к нему")}
@@ -1113,17 +1117,24 @@ ${C.b}iva trace${C.x} — ${translate("read the turn journal", "читать ж�
           `журнала ещё нет: ${dir} — появится с первым ходом`,
         ),
       );
+    const tailCount = flagCount(argv, "-n");
+    const sinceCount = flagCount(argv, "--since");
+    const followRequested = argv.includes("--follow");
+    const interactive = stdoutIsTTY();
+    const history =
+      tailCount || sinceCount || (!interactive && !followRequested ? 10 : 0);
     const reader = createTraceTail({
       filePath: (day) => trace.traceFilePath(day, data),
       day: (at) => trace.traceDay(at, env.ASSISTANT_TIMEZONE),
       now,
-      since: flagCount(argv, "--since"),
+      since: history,
     });
     const flush = (): void => {
       for (const event of reader.drain())
         log(formatEventLine(event, { timeZone }));
     };
     flush();
+    if (!followRequested && (tailCount > 0 || !interactive)) return;
     await follow(flush);
   }
 

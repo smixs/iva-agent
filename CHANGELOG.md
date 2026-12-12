@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.5.17] - 2026-12-12
+
+- 🧠 **GPT-6.3 Astra по подписке ChatGPT**: Ива запрашивает каталог как Codex 0.177.1, и `gpt-6.3-astra` появляется в `/model` и `iva config`, если модель доступна в подписке. GPT-6.3 Astra is available in the live `/model` and `iva config` lists when your ChatGPT subscription offers it.
+
 ## [0.5.16] - 2026-12-02
 
 - ✨ **Основной провайдер Antigravity (Gemini ACP)**: модели семейства Gemini (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` и другие из живого списка подписки) работают в Иве как основная модель через официальный немодифицированный `agy acp` (ACP v1, окно 1 млн токенов, `/think`, картинки, кэш промпта, 6 инструментов Ивы и доверенные плагины по MCP, без извлечения токенов и прокси — ADR-0034). Вход в Google доступен прямо кнопкой «🔑 Войти в Google» в `/model → Antigravity` без SSH. Antigravity (Gemini ACP) is now a first-class primary model provider via official `agy acp`, with 1M context, `/think`, images, Iva's tools over MCP, and in-Telegram Google sign-in right inside `/model → Antigravity`.

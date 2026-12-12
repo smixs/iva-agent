@@ -2,7 +2,8 @@ import {
   claudeContextWindow,
   providerContextWindow,
 } from "../packages/context-window/index.ts";
-import { usesHelperModel } from "./lib/eve-auth.ts";
+import { colleagueBotIdOfTurn, usesHelperModel } from "./lib/eve-auth.ts";
+import { readColleague, type ColleagueEntry } from "./lib/colleagues.ts";
 import { MODEL_PROVIDERS } from "./lib/model-provider.ts";
 import { defineAgent, defineDynamic } from "eve";
 // Провайдер и его модели — единый источник в provider.ts (тот же конфиг у agent/vision.ts
@@ -12,6 +13,7 @@ import {
   providerName,
   compatibleThinkingEffort,
   providerConfig as cfg,
+  providerReplaysReasoning,
   withReplayableReasoning,
   makeTextModel,
 } from "./provider.js";
@@ -21,7 +23,41 @@ import { chatModelSeesImages } from "./vision.js";
 
 export function stepModelChoice(
   ctx: Parameters<typeof usesHelperModel>[0] & { session: { id: string } },
+  deps: {
+    readonly readColleague?: (botId: string) => ColleagueEntry | null;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {},
 ) {
+  const colleagueBotId = colleagueBotIdOfTurn(ctx, deps.env);
+  if (colleagueBotId !== null) {
+    const colleague = (deps.readColleague ?? readColleague)(colleagueBotId);
+    if (colleague !== null) {
+      const targetProvider = colleague.provider;
+      const model = colleague.model;
+      const contextWindow =
+        targetProvider === "claude"
+          ? Math.min(
+              providerContextWindow(targetProvider, model),
+              claudeContextWindow(model),
+            )
+          : providerContextWindow(targetProvider, model);
+      return Object.freeze({
+        provider: targetProvider,
+        model,
+        contextWindow,
+        seesImages:
+          targetProvider === providerName
+            ? () => chatModelSeesImages(model)
+            : () =>
+                Promise.resolve(
+                  targetProvider === "codex" ||
+                    targetProvider === "claude" ||
+                    targetProvider === "antigravity",
+                ),
+        sessionId: ctx.session.id,
+      });
+    }
+  }
   const helperModel = usesHelperModel(ctx);
   const model = helperModel
     ? process.env.HELPER_MODEL === undefined
@@ -63,6 +99,7 @@ export default defineAgent({
               chatModelSeesImages: choice.seesImages,
               usage: stepUsageLabel(event, choice.sessionId),
             }),
+            providerReplaysReasoning(choice.provider),
           ),
           modelContextWindowTokens: choice.contextWindow,
           modelCompactionThresholdPercent: compactionThresholdPercent(
@@ -78,8 +115,8 @@ export default defineAgent({
   // Окно контекста едет вместе с выбором модели выше (у динамической модели место ему
   // только там). ВАЖНО: значение ОБЯЗАНО быть ≤ реального окна модели, иначе запрос
   // переполнит окно до компактации.
-  // Единственная свёртка: eve пересказывает историю перед шагом модели по порогу из
-  // agent/lib/compaction.ts — свёртки между ходами больше нет (решение 24.10.2026).
+  // Единственная свёртка: eve готовит пересказ истории в фоне между ходами по
+  // порогу из agent/lib/compaction.ts и применяет готовый снимок перед следующим шагом.
   compaction: {
     thresholdPercent: compactionThresholdPercent(cfg.contextWindow),
   },
@@ -88,5 +125,9 @@ export default defineAgent({
   // не стартует. Сутки от создания — штатный потолок eve: ход завершается, следующее
   // сообщение открывает свежую сессию. Память живёт в vault и это переживает; роллап
   // берёт на каждый день ночи свою сессию и снимает её после хода.
-  limits: { sessionTimeoutMs: 24 * 60 * 60 * 1000 },
+  // Auto-compaction keeps per-step context bounded forever; never halt at a 40M cumulative wall.
+  limits: {
+    sessionTimeoutMs: 24 * 60 * 60 * 1000,
+    maxInputTokensPerSession: false,
+  },
 });

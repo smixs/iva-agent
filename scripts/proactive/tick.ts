@@ -12,7 +12,6 @@
 // «нового нет»), 1 — ошибка (факт в jobs.json, агент видит открытый провал).
 import { join } from "node:path";
 import { dataDir } from "#lib/data-dir.ts";
-import { isEmptyModelResponse, stepLimitNotice } from "#lib/model-response.ts";
 import { acquireFileLock, releaseFileLock } from "#lib/fs-atomic.ts";
 import { pluginTreeDigest } from "#lib/plugin-reader.ts";
 import { findPlugin, readPluginsStateSafe } from "#lib/plugin-store.ts";
@@ -37,6 +36,8 @@ import {
   type Translate,
 } from "../lib/notice-policy.ts";
 import {
+  describeTurnFailure,
+  failedTurnOutcome,
   isQuietReply,
   reminderClientOptions,
   runReminderTurn,
@@ -912,18 +913,7 @@ function afterDelivery(
     : next;
 }
 
-function emptyReview(turn: ReminderTurn, what: string): boolean {
-  return (
-    (what !== "watch" || turn.failureInfo?.code === "STEP_LIMIT_REACHED") &&
-    turn.status === "failed" &&
-    !turn.sessionLimit &&
-    !turn.cancelled &&
-    (isEmptyModelResponse(turn.failureInfo) ||
-      turn.failureInfo?.code === "STEP_LIMIT_REACHED")
-  );
-}
-
-/** Ход модели; провал, лимит сессии или отмена — null и строка в журнал. */
+/** Ход модели; провал или отмена — null и причина в журнале, финальный текст не выбрасывается. */
 async function turnText(
   deps: TickDeps,
   prompt: string,
@@ -936,27 +926,27 @@ async function turnText(
   } catch (error) {
     turn = {
       status: "failed",
-      message: message(error),
+      outcome: failedTurnOutcome(message(error)),
       feedback: () => Promise.resolve(),
     };
   }
-  if (turn.status === "failed" || turn.sessionLimit || turn.cancelled) {
-    log(`proactive: ${what} turn failed: ${turn.message ?? turn.status}`);
-    if (emptyReview(turn, what)) {
+  if (turn.outcome.kind === "failed" || turn.cancelled) {
+    const cause =
+      turn.outcome.kind === "failed" ? turn.outcome.reason : "the owner stopped the turn";
+    if (!turn.cancelled && cause === "the model returned an empty reply") {
+      log(`proactive: ${what} turn returned an empty reply`);
+      return "";
+    }
+    log(`proactive: ${what} turn failed: ${cause}`);
+    if (!turn.cancelled) {
       const tr = await deps.translate();
-      const notice = stepLimitNotice(turn.failureInfo, tr);
-      const prefix =
-        what === "insight"
-          ? ""
-          : tr("The review was not prepared. ", "Обзор не собран. ");
+      const reasonText = describeTurnFailure(cause, tr);
       await deliver(
         plainParts([
-          notice
-            ? `${prefix}${notice}`
-            : tr(
-                "The model gave no response. The review was not prepared; I'll try next time.",
-                "Модель не дала ответа — обзор не собран, попробую в следующий раз.",
-              ),
+          tr(
+            `The review was not prepared — outcome not received: ${reasonText}.`,
+            `Обзор не собран — итог не получен: ${reasonText}.`,
+          ),
         ]),
         (part) => deps.send(part, what),
         log,
@@ -964,7 +954,7 @@ async function turnText(
     }
     return null;
   }
-  return turn.message ?? "";
+  return turn.outcome.kind === "text" ? turn.outcome.text : "";
 }
 
 /**

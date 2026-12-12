@@ -1,13 +1,16 @@
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import {
+  ABANDONED_RETRY_LIMIT,
+  claimAbandonedRetry,
+  clearAbandonedRetry,
   commandFile,
   commandLog,
   list,
+  needsAbandonedRetry,
   recordDelivery,
   ReminderNotFoundError,
-  abandonedAlertKey,
-  owesAlert,
+  shouldSkipAbandonedRetry,
   COMMAND_TIMEOUT_MS,
   commandTimeoutMs,
   clearCommandAlert,
@@ -63,6 +66,28 @@ export async function runCommand(
   });
 }
 
+function appendCommandLog(
+  log: string,
+  id: string,
+  error: string | null,
+  output: string,
+): void {
+  let previous = "";
+  try {
+    previous = readFileSync(log, "utf8");
+  } catch (readError) {
+    if ((readError as NodeJS.ErrnoException).code !== "ENOENT") throw readError;
+  }
+  writeFileSync(
+    log,
+    (
+      previous +
+      `\n${new Date().toISOString()} ${id} ${error ?? "ok"}\n${output}`
+    ).slice(-MAX_LOG),
+    { mode: 0o600 },
+  );
+}
+
 export async function runCommandFire(
   id: string,
   options: {
@@ -70,7 +95,9 @@ export async function runCommandFire(
     timeoutMs?: number;
     firedAt?: number;
     send?: typeof sendTelegramHtml;
-    /** Тик закрыл запуск без исхода: команда не выполняется, владельцу уходит Alert. */
+    now?: () => number;
+    log?: (...args: unknown[]) => void;
+    /** Тик закрыл запуск без исхода: команда молча повторяется без системного Alert. */
     abandoned?: boolean;
   } = {},
 ): Promise<number> {
@@ -83,6 +110,8 @@ export async function runCommandFire(
   )
     return 2;
   const key = `schedule-${id}`;
+  const log = commandLog(id);
+  const logLine = options.log ?? ((...args: unknown[]) => console.log(...args));
   const alert = (essence: string, what: string) =>
     alertOnce(dataDir(), key, essence, async () => {
       const chat = ownerChat(process.env);
@@ -98,13 +127,109 @@ export async function runCommandFire(
       ).ok;
     });
   if (options.abandoned) {
-    // Опоздавший факт снимает Alert; факт «Alert отправлен» пишет дроссель (тик зовёт, пока нет).
-    if (!owesAlert(row)) return 0;
-    const sent = await alert(
-      abandonedAlertKey(row, true).essence,
-      "осталась без исхода: запуск оборвался, вероятно, при перезапуске Ивы",
+    // Брошенный запуск не шлёт владельцу системного Alert и текста команды никогда:
+    // близкий cron пропускается, иначе команда молча повторяется (до 3 попыток).
+    if (!needsAbandonedRetry(row)) {
+      await clearAbandonedRetry(id, file);
+      return 0;
+    }
+    const nowMs = (options.now ?? Date.now)();
+    if (shouldSkipAbandonedRetry(row, nowMs)) {
+      logLine(
+        `reminders: ${id} abandoned command retry skipped: next scheduled run is closer than half its interval`,
+      );
+      try {
+        await recordDelivery(
+          id,
+          {
+            firedAt: row.firedAt,
+            delivered: false,
+            error: null,
+            quietNote: "abandoned firing skipped: next scheduled run is soon",
+          },
+          { file },
+        );
+      } catch (error) {
+        if (error instanceof ReminderNotFoundError) {
+          await clearAbandonedRetry(id, file);
+          return 0;
+        }
+        throw error;
+      }
+      await clearAbandonedRetry(id, file);
+      return 0;
+    }
+    const claim = await claimAbandonedRetry(id, row.firedAt, file);
+    if (claim.exhausted) {
+      const reasonText = `abandoned: failed after ${ABANDONED_RETRY_LIMIT} retries`;
+      logLine(`reminders: ${id} ${reasonText}`);
+      try {
+        await recordDelivery(
+          id,
+          { firedAt: row.firedAt, delivered: false, error: reasonText },
+          { file },
+        );
+      } catch (error) {
+        if (!(error instanceof ReminderNotFoundError)) throw error;
+      }
+      await clearAbandonedRetry(id, file);
+      return 1;
+    }
+    const result = await runCommand(
+      row.text,
+      options.root ?? process.cwd(),
+      options.timeoutMs ?? commandTimeoutMs(row),
     );
-    return sent === "failed" ? 1 : 0;
+    if (result.ok) {
+      try {
+        const fact = await recordDelivery(
+          id,
+          { firedAt: row.firedAt, delivered: true, error: null },
+          {
+            file,
+            onRecord: () => appendCommandLog(log, id, null, result.output),
+          },
+        );
+        if (fact.firedAt !== row.firedAt) {
+          await clearAbandonedRetry(id, file);
+          return 0;
+        }
+      } catch (error) {
+        if (error instanceof ReminderNotFoundError) {
+          await clearAbandonedRetry(id, file);
+          return 0;
+        }
+        throw error;
+      }
+      alertResolved(dataDir(), key);
+      await clearAbandonedRetry(id, file);
+      if (!(await list(file)).some((candidate) => candidate.id === id))
+        clearCommandAlert(id);
+      return 0;
+    }
+    const failure = result.error ?? "error";
+    logLine(
+      `reminders: ${id} abandoned command retry ${claim.attempt}/${ABANDONED_RETRY_LIMIT} failed: ${failure}`,
+    );
+    if (claim.attempt < ABANDONED_RETRY_LIMIT) {
+      appendCommandLog(log, id, failure, result.output);
+      return 1;
+    }
+    const reasonText = `abandoned: failed after ${ABANDONED_RETRY_LIMIT} retries (${failure})`;
+    try {
+      await recordDelivery(
+        id,
+        { firedAt: row.firedAt, delivered: false, error: reasonText },
+        {
+          file,
+          onRecord: () => appendCommandLog(log, id, reasonText, result.output),
+        },
+      );
+    } catch (error) {
+      if (!(error instanceof ReminderNotFoundError)) throw error;
+    }
+    await clearAbandonedRetry(id, file);
+    return 1;
   }
   const result = await runCommand(
     row.text,
@@ -114,29 +239,13 @@ export async function runCommandFire(
         ? commandTimeoutMs(row)
         : row.firedAt + commandTimeoutMs(row) - Date.now()),
   );
-  const log = commandLog(id);
-  let previous = "";
-  try {
-    previous = readFileSync(log, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
   try {
     const fact = await recordDelivery(
       id,
       { firedAt: row.firedAt, delivered: result.ok, error: result.error },
       {
         file,
-        onRecord: () => {
-          writeFileSync(
-            log,
-            (
-              previous +
-              `\n${new Date().toISOString()} ${id} ${result.error ?? "ok"}\n${result.output}`
-            ).slice(-MAX_LOG),
-            { mode: 0o600 },
-          );
-        },
+        onRecord: () => appendCommandLog(log, id, result.error, result.output),
       },
     );
     if (fact.firedAt !== row.firedAt) return 0;

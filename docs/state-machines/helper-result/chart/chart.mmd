@@ -1,0 +1,60 @@
+---
+title: "Фоновая работа помощника, итог Сергею"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: eve #8212; работало
+    lg1: iva-core сейчас
+    lg2: Breaks BoundaryEndsEveryTurn
+    lg3: Path to the BoundaryEndsEveryTurn bug
+  }
+  class lg0 teal
+  class lg1 blue
+  class lg2 breaks
+  class lg3 bugPath
+  state "eve #8212; работало" as s0 {
+    s1: Ива поручила работу помощнику
+    s2: Помощник работает в своей сессии
+    s3: Итог помощника записан
+    s4: Bridge будит Иву #171;помощник закончил#187;
+    s5: Итог рассказан Сергею и отмечен
+  }
+  state "iva-core сейчас" as s6 {
+    s7: Ива поручила работу помощнику
+    s8: Помощник работает в своей сессии
+    s9: Ход помощника завис без конца
+    s10: Итог помощника записан
+    s11: Помощник закрыт по сроку, итога нет
+    s12: Bridge будит Иву #171;помощник закончил#187;
+    s13: Итог рассказан Сергею и отмечен
+  }
+  [*] --> s1
+  [*] --> s7
+  s1 --> s2: тик помощника берёт строку
+  s7 --> s8: тик помощника берёт строку
+  s2 --> s3: упёрся в предел шагов, последний шаг пишет итог or помощник пишет итог
+  s8 --> s9: бросок до начала хода (session-turn F11, I-05)
+  s8 --> s10: упёрся в предел шагов, последний шаг пишет итог or помощник пишет итог
+  s9 --> s11: истёк срок помощника
+  s3 --> s4: Bridge видит конец помощника
+  s10 --> s12: Bridge видит конец помощника
+  s11 --> s12: Bridge видит конец помощника
+  s4 --> s5: Ива рассказала, ответ ушёл, итог отмечен
+  s12 --> s13: Ива рассказала, ответ ушёл, итог отмечен
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s1 teal
+  class s2 teal
+  class s3 teal
+  class s4 teal
+  class s5 teal
+  class s7 blue
+  class s7 bugPath
+  class s8 blue
+  class s8 bugPath
+  class s9 blue
+  class s9 breaks
+  class s9 bugPath
+  class s10 blue
+  class s11 blue
+  class s12 blue
+  class s13 blue

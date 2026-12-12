@@ -1,0 +1,39 @@
+---
+title: "Грант брокера на ход"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks TodoKept
+    lg1: Path to the TodoKept bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  state "ход 1 не начат, ход 2 не начат" as s0 {
+    s1: нет гранта у хода 1, нет гранта у хода 2, прошло 0 из #8212;
+  }
+  state "ход 1 идёт, ход 2 не начат" as s2 {
+    s3: нет гранта у хода 1, нет гранта у хода 2, прошло 0 из #8212;
+    s4: грант действует у хода 1, нет гранта у хода 2, прошло 0 из 1
+  }
+  state "ход 1 кончился, ход 2 не начат" as s5 {
+    s6: гранта нет у хода 1, нет гранта у хода 2, прошло 0 из 1
+  }
+  state "ход 1 кончился, ход 2 идёт" as s7 {
+    s8: гранта нет у хода 1, нет гранта у хода 2, прошло 0 из 1
+    s9: гранта нет у хода 1, грант действует у хода 2, прошло 0 из 1
+  }
+  [*] --> s1
+  s1 --> s3: начинается ход 1
+  s3 --> s4: ходу 1 выдан грант на 30 минут
+  s4 --> s4: ход 1 добавляет пункт в список дел
+  s4 --> s6: ход 1 кончается
+  s6 --> s8: начинается ход 2
+  s8 --> s9: ходу 2 выдан грант на 30 минут
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s1 bugPath
+  class s3 bugPath
+  class s4 bugPath
+  class s6 bugPath
+  class s8 bugPath
+  class s9 breaks
+  class s9 bugPath
