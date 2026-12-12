@@ -17,6 +17,7 @@ import {
 } from "../../packages/telegram-bots/index.ts";
 import secretKeyInventory from "../skills/security-defense/outbound-sensitive-keys.json" with { type: "json" };
 import { redactNotice } from "../lib/outbox.ts";
+import { transformOutboundText } from "../lib/outbound-text.ts";
 import type { ReminderChat } from "../lib/reminder-store.ts";
 import { chatOfTurn } from "../lib/reminder-tool.ts";
 import { vaultDirErrorText } from "../lib/vault-error.ts";
@@ -243,8 +244,14 @@ async function postToTelegram(
   form.append("chat_id", chat.id);
   if (chat.threadId) form.append("message_thread_id", chat.threadId);
 
-  // Подпись - текст модели наружу: тот же гейт, что у Outbox.
-  if (caption) form.append("caption", redactNotice(caption));
+  // Подпись - текст модели наружу: сначала доверенный outbound-плагин, затем тот же гейт, что у Outbox.
+  if (caption)
+    form.append(
+      "caption",
+      redactNotice(
+        await transformOutboundText(caption, { path: "caption", mode: "plain" }),
+      ),
+    );
 
   form.append(field, new File([file.data], file.name));
 

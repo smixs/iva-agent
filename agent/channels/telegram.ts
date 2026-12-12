@@ -440,6 +440,9 @@ function failureSender(
     const sent = await sendThroughOutbox(
       text,
       outboxTransport(tg, TELEGRAM_RICH_REPLIES, false, botToken),
+      // noticeSender уже провёл эту служебную реплику через outbound-плагин:
+      // второй проход вложенного шва не должен преобразовывать её повторно.
+      { outboundTransformed: true },
     );
     if (!sent.ok) throw new Error(sent.error);
     return sent;
