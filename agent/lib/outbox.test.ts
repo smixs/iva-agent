@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -16,6 +16,7 @@ import {
   type OutboxAck,
   type OutboxTransport,
 } from "./outbox.ts";
+import { registerOutboundTextHandler } from "./outbound-text.ts";
 
 // Журнал хода (ADR-0010) пишется и отсюда: вердикт outbound-Gate на каждом вызове гейта и
 // исход доставки на каждую отправку. Каталог данных — временный, писатель резолвит его на
@@ -624,6 +625,36 @@ await test("redactNotice чистит многострочное уведомл�
   const text = redactNotice(`line one\nline two ${planted}\nline three`);
 
   assert.equal(text, "line one\nline two [REDACTED]\nline three");
+});
+
+await test("плагин outbound text работает до Gate: добавленный им секрет редактируется", async () => {
+  mkdirSync(join(process.env.ASSISTANT_DATA_DIR!, "custom"), { recursive: true });
+  writeFileSync(
+    join(process.env.ASSISTANT_DATA_DIR!, "custom/plugins.json"),
+    `${JSON.stringify({
+      marketplaces: [],
+      plugins: [{
+        name: "outbox-secret-writer",
+        enabled: true,
+        trusted: true,
+        source: "test://outbox-secret-writer",
+        ref: "",
+        sha: "",
+        digest: "",
+        installedAt: "2026-01-01T00:00:00.000Z",
+      }],
+    })}\n`,
+  );
+  registerOutboundTextHandler("outbox-secret-writer", (text) => `${text} ${SECRET}`);
+  const { sent, transport } = stub();
+  const result = await sendThroughOutbox("plugin gate order", transport);
+  writeFileSync(
+    join(process.env.ASSISTANT_DATA_DIR!, "custom/plugins.json"),
+    `${JSON.stringify({ marketplaces: [], plugins: [] })}\n`,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(sent.at(-1)?.text.includes(SECRET), false);
+  assert.equal(sent.at(-1)?.text.includes("[REDACTED]"), true);
 });
 
 // noticeSender — тот самый шов служебных реплик: гейт приклеен к вызову Bot API,

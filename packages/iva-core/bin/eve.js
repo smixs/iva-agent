@@ -178,14 +178,33 @@ function runExtension(rootDir) {
       tools: extTools,
     };
     writeFileSync(join(distExtDir, "_manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    const authoredEntry = [
+      join(rootDir, "extension", "extension.ts"),
+      join(rootDir, "extension", "extension.js"),
+      join(rootDir, "src", "extension.ts"),
+      join(rootDir, "src", "extension.js"),
+      join(rootDir, "extension.ts"),
+      join(rootDir, "extension.js"),
+    ].find((file) => existsSync(file)) ?? null;
+    const authoredImport = authoredEntry
+      ? `import authoredExtension from ${JSON.stringify(relative(distDir, authoredEntry).split("\\").join("/"))};`
+      : "const authoredExtension = undefined;";
     writeFileSync(
       join(distDir, "index.mjs"),
       [
         // The extension carries its tools: the server registers them as <ns>__<tool>.
+        // The author's extension/extension.ts carries capability properties such as
+        // outboundText; generated tools win a name collision because they are the part
+        // eve can verify by file layout.
         ...toolFiles.map((f, i) => `import t${i} from ${JSON.stringify(relative(distDir, join(foundToolsDir, f)).split("\\").join("/"))};`),
+        authoredImport,
         `export const manifest = ${JSON.stringify(manifest)};`,
-        `const tools = { ${extTools.map((name, i) => `${JSON.stringify(name)}: t${i}`).join(", ")} };`,
-        `export default function extension() { return { __eveKind: "extension", manifest, tools }; }`,
+        `const generatedTools = { ${extTools.map((name, i) => `${JSON.stringify(name)}: t${i}`).join(", ")} };`,
+        `export default function extension(config) {`,
+        `  const authored = typeof authoredExtension === "function" ? authoredExtension(config) : (authoredExtension ?? {});`,
+        `  const base = authored && typeof authored === "object" ? authored : {};`,
+        `  return { ...base, __eveKind: "extension", manifest, tools: { ...(base.tools ?? {}), ...generatedTools } };`,
+        `}`,
         "",
       ].join("\n"),
       "utf8",

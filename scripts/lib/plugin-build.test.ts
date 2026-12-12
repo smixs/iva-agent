@@ -174,15 +174,18 @@ test("the mount eve reads names the plugin package and reads its config at load"
     extension: true,
     connections: [],
   });
-  // Форма, которую eve разбирает статически: `export default <ident>(…)` плюс импорт
-  // того же имени по относительному спецификатору.
+  // Форма, которую eve разбирает статически: import extension по относительному
+  // спецификатору и export default загруженного значения. Между ними mount регистрирует
+  // capability outboundText, если автор её объявил.
   assert.match(
     source,
     /^import extension from "\.\.\/\.\.\/plugins\/my-tool\/sh\.iva\/\.";$/mu,
   );
   assert.match(
     source,
-    /^export default extension\(readPluginConfig\("my-tool"\)\);$/mu,
+    /^const loaded = extension\(readPluginConfig\("my-tool"\)\);$/mu,
+  );
+  assert.match(source, /^export default loaded;$/mu,
   );
   assert.match(source, /do not edit/u);
 });

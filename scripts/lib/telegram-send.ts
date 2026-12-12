@@ -30,6 +30,7 @@ import { parseTelegramDelivery } from "../../agent/lib/telegram-delivery.ts";
 import { TELEGRAM_WIDGETS } from "../../agent/lib/telegram-widget.ts";
 import { classifyDeliverStatus } from "./deliver-policy.ts";
 import { screenPayload } from "./telegram-buttons.ts";
+import { loadOutboundPluginMounts } from "./outbound-plugin-loader.ts";
 
 type TelegramRequest = Record<string, unknown>;
 type FetchImpl = typeof fetch;
@@ -344,6 +345,7 @@ export async function sendTelegramHtml(
   error: string;
   messageIds?: readonly number[];
 }> {
+  await loadOutboundPluginMounts();
   const { text, silent } =
     typeof md === "string"
       ? parseTelegramDelivery(md)
@@ -375,6 +377,7 @@ export async function sendTelegramHtml(
       () =>
         sendThroughOutbox(text as string, transport, {
           limit: caption ? 1024 : 4096,
+          outboundPath: "schedule",
         }),
     );
     // Пустой рендер шов сам вернул провалом (nothing delivered): ночной скрипт падает
@@ -422,6 +425,7 @@ export async function sendTelegramRich(
     trace,
   }: TelegramRichOptions = {},
 ): Promise<{ ok: boolean; fellBack: boolean; error: string }> {
+  await loadOutboundPluginMounts();
   const sendPost = poster(bot, retryTransient, { fetchImpl, sleep });
   const extra: TelegramRequest = {
     ...(silent ? { disable_notification: true } : {}),
@@ -462,7 +466,10 @@ export async function sendTelegramRich(
       { source: "cron", ...trace },
       String(markdown),
       () =>
-        sendThroughOutbox(markdown as string, transport, { alwaysRich: true }),
+        sendThroughOutbox(markdown as string, transport, {
+          alwaysRich: true,
+          outboundPath: "schedule",
+        }),
     );
     // Пустой рендер шов сам вернул провалом (nothing delivered): iva post не отчитается
     // успехом за пост, который никуда не уехал.
