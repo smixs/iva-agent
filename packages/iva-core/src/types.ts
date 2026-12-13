@@ -1,6 +1,6 @@
 import type { LanguageModel, ModelMessage } from "ai";
 import type { TurnStepPolicy } from "./step-ceiling.ts";
-import type { McpToolExecutor } from "./tool-broker.ts";
+import type { McpToolExecutor, ToolExecutor } from "./tool-broker.ts";
 import type { TurnOutcome } from "./turn-outcome.ts";
 
 export type JsonPrimitive = string | number | boolean | null;
@@ -614,6 +614,8 @@ export interface AgentConfig {
   };
   /** Optional policy/executor wrapping every connected MCP tool dispatch in ToolBroker. */
   readonly mcpToolExecutor?: McpToolExecutor;
+  /** Optional policy/executor wrapping regular tool dispatch in ToolBroker (e.g. bash mail writes, untrusted reads). */
+  readonly toolExecutor?: ToolExecutor;
 }
 
 export interface SkillDefinition {

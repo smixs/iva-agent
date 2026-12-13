@@ -221,10 +221,7 @@ void test("a failed agent turn sends the raw Reminder once", async () => {
 
   assert.deepEqual(remind.read, [remind.envPath]);
   assert.equal(remind.prompts.length, 1);
-  assert.match(
-    remind.prompts[0],
-    /Reminder fired[\s\S]*Do not send the final answer yourself/u,
-  );
+  assert.match(remind.prompts[0], /Reminder fired[\s\S]*via Outbox/u);
   assert.deepEqual(remind.sent, [
     [
       "bot-token",

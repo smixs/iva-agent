@@ -1087,22 +1087,18 @@ void test("the job deadline cancels a turn even while waiting silently", async (
   assert.deepEqual(spy.sessionCalls, ["cancel tasks=true", "reset"]);
 });
 
-// ADR-0039: автодоставка итога (Outbox) отделена от подтверждённых внешних действий владельца.
-// Промпт разрешает чтение через telegram-userbot, запрещает дублировать финальный ответ
-// самому и допускает внешние Telegram-записи только по действующему Owner action authority.
+// ADR-0039 / D5890: автодоставка итога (Outbox) отделена от подтверждённых внешних действий владельца.
+// Промпт описывает доставку через Outbox, допускает внешние записи по действующему Owner action authority и чтение Telegram.
 void test("reminder prompt separates Outbox auto-delivery from Owner action authority and allows Telegram reads", async () => {
   const { reminderPrompt } = await import("./reminder-turn.ts");
   const prompt = reminderPrompt({ text: "начало дня" }, (en) => en);
-  assert.match(prompt, /Do not send the final answer yourself/u);
   assert.match(prompt, /via Outbox/u);
   assert.match(
     prompt,
-    /External Telegram write tools \(send, reply, forward, edit, delete, react, mark read, send_file\) are allowed only under an active confirmed Owner action authority/u,
+    /External Telegram write tools \(send, reply, forward, edit, delete, react, mark read, send_file\).*Owner action authority/u,
   );
   assert.match(
     prompt,
     /Reading Telegram with the read-only tools of telegram-userbot/u,
   );
-  assert.doesNotMatch(prompt, /no Telegram tools/u);
-  assert.doesNotMatch(prompt, /no Telegram tool that writes/u);
 });

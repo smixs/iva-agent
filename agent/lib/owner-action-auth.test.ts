@@ -7,11 +7,15 @@ import test from "node:test";
 import fc from "fast-check";
 import {
   authorityPhase,
+  canonicalOperationSubject,
   canonicalTarget,
+  classifyBashCommandForOwnerAction,
   classifyExternalMcpTool,
+  deriveOperationKey,
   evaluateOwnerAction,
   executeExternalMcpTool,
   formatOwnerActionAuthorityForPrompt,
+  formatOwnerActionAuthoritySummary,
   issueOwnerActionGrant,
   listOwnerActionGrants,
   OWNER_ACTION_MODES,
@@ -418,4 +422,159 @@ test("owner_action_auth tool issues/revokes only from owner private chat and rej
   )) as { ok: boolean; phase?: string };
   assert.equal(revoked.ok, true);
   assert.equal(revoked.phase, "revoked");
+});
+
+test("conditions.context is enforced by evaluateOwnerAction and surfaced in summary", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oaa-context-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+
+  const nowMs = Date.UTC(2026, 11, 13, 9, 0, 0);
+  const grant = await issueOwnerActionGrant(
+    {
+      action: "telegram:send",
+      target: "@alice",
+      conditions: { context: "monthly report", timeZone: "UTC" },
+      expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+    },
+    OWNER_CHAT_CTX,
+    { directory: dir, nowMs },
+  );
+
+  const summary = await formatOwnerActionAuthoritySummary({
+    directory: dir,
+    nowMs,
+    timeZone: "UTC",
+  });
+  assert.match(summary, /context=monthly report/u);
+
+  const missing = evaluateOwnerAction(
+    [grant],
+    { mode: "Reminder", action: "telegram:send", target: "@alice", timeZone: "UTC" },
+    nowMs,
+    "none",
+  );
+  assert.equal(missing.allow, false);
+  assert.equal(missing.decision, "deny");
+  if (missing.decision === "deny") assert.equal(missing.reason, "context_mismatch");
+
+  const wrong = evaluateOwnerAction(
+    [grant],
+    {
+      mode: "Reminder",
+      action: "telegram:send",
+      target: "@alice",
+      context: "weekly update",
+      timeZone: "UTC",
+    },
+    nowMs,
+    "none",
+  );
+  assert.equal(wrong.allow, false);
+  if (wrong.decision === "deny") assert.equal(wrong.reason, "context_mismatch");
+
+  const matched = evaluateOwnerAction(
+    [grant],
+    {
+      mode: "Reminder",
+      action: "telegram:send",
+      target: "@alice",
+      context: "  Monthly   Report ",
+      timeZone: "UTC",
+    },
+    nowMs,
+    "none",
+  );
+  assert.equal(matched.allow, true);
+  assert.equal(matched.decision, "allow");
+});
+
+test("classifyBashCommandForOwnerAction enforces gws gmail writes and distinguishes reads", () => {
+  const send = classifyBashCommandForOwnerAction(
+    'cd /tmp && gws gmail +send --to Alice@Example.com --subject "Update" --body "Hello"',
+  );
+  assert.equal(send.kind, "write");
+  if (send.kind === "write") {
+    assert.equal(send.action, "mail:send");
+    assert.equal(send.target, "alice@example.com");
+  }
+
+  const reply = classifyBashCommandForOwnerAction(
+    'gws gmail +reply --message-id msg-42 --body "Done"',
+  );
+  assert.equal(reply.kind, "write");
+  if (reply.kind === "write") {
+    assert.equal(reply.action, "mail:reply");
+    assert.equal(reply.target, "msg-42");
+  }
+
+  const multiRecipient = classifyBashCommandForOwnerAction(
+    'gws gmail +send --to a@b.com,c@d.com --subject "S" --body "B"',
+  );
+  assert.equal(multiRecipient.kind, "write");
+  if (multiRecipient.kind === "write") {
+    assert.equal(multiRecipient.target, null);
+  }
+
+  const discoverySend = classifyBashCommandForOwnerAction(
+    `gws gmail users messages send --params '{"userId":"me"}' --json '{"raw":"abc"}'`,
+  );
+  assert.equal(discoverySend.kind, "write");
+  if (discoverySend.kind === "write") {
+    assert.equal(discoverySend.action, "mail:send");
+    assert.equal(discoverySend.target, null);
+  }
+
+  const triage = classifyBashCommandForOwnerAction("gws gmail +triage");
+  assert.deepEqual(triage, { kind: "read", untrustedRead: true });
+
+  const plain = classifyBashCommandForOwnerAction("echo hello");
+  assert.deepEqual(plain, { kind: "read", untrustedRead: false });
+});
+
+test("canonicalOperationSubject and deriveOperationKey distinguish objects and stay stable across firing windows", () => {
+  const reply11 = canonicalOperationSubject("telegram:reply", {
+    chat_id: "@alice",
+    message_id: 11,
+    message: "OK",
+  });
+  const reply22 = canonicalOperationSubject("telegram:reply", {
+    chat_id: "@alice",
+    message_id: 22,
+    message: "OK",
+  });
+  assert.notEqual(reply11, reply22);
+
+  const fileA = canonicalOperationSubject("telegram:send_file", {
+    chat_id: "@alice",
+    file_path: "/tmp/a.pdf",
+    caption: "Doc",
+  });
+  const fileB = canonicalOperationSubject("telegram:send_file", {
+    chat_id: "@alice",
+    file_path: "/tmp/b.pdf",
+    caption: "Doc",
+  });
+  assert.notEqual(fileA, fileB);
+
+  const keyBeforeNoon = deriveOperationKey({
+    grantId: "oa-1",
+    action: "telegram:send",
+    target: "@alice",
+    dayKey: "2026-12-13",
+    window: "morning",
+    slotKey: "fire:rem-1:1797163195000",
+    payloadText: "Hello",
+    subject: canonicalOperationSubject("telegram:send", { chat_id: "@alice", message: "Hello" }),
+  });
+  const keyAfterNoon = deriveOperationKey({
+    grantId: "oa-1",
+    action: "telegram:send",
+    target: "@alice",
+    dayKey: "2026-12-13",
+    window: "day",
+    slotKey: "fire:rem-1:1797163195000",
+    payloadText: "Hello",
+    subject: canonicalOperationSubject("telegram:send", { chat_id: "@alice", message: "Hello" }),
+  });
+  assert.equal(keyBeforeNoon, keyAfterNoon);
 });

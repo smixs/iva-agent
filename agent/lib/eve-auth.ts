@@ -118,11 +118,19 @@ function serviceAuth(
     /^[A-Za-z0-9._:@/-]{1,120}$/u.test(rawReminderId)
       ? rawReminderId
       : undefined;
+  const rawFiredAt = request.headers.get("x-iva-fired-at")?.trim();
+  const firedAt =
+    (turn === "reminder" || turn === "signal") &&
+    rawFiredAt !== undefined &&
+    /^\d{1,16}$/u.test(rawFiredAt)
+      ? rawFiredAt
+      : undefined;
   const attributes: Record<string, string> = {
     iva_turn: turn,
     iva_max_input_tokens: String(TURN_MAX_INPUT_TOKENS),
     ...(colleagueBotId === undefined ? {} : { bot_id: colleagueBotId }),
     ...(reminderId === undefined ? {} : { iva_reminder_id: reminderId }),
+    ...(firedAt === undefined ? {} : { iva_fired_at: firedAt }),
   };
   if (turn !== "helper") return { ...SERVICE_AUTH, attributes };
   const id = request.headers.get("x-iva-helper");

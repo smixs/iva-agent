@@ -47,11 +47,12 @@ export type ReminderClientOptions = {
   readonly headers?: Readonly<Record<string, string>>;
 };
 
-/** Заголовки вида хода, напоминания и бота-коллеги; пустой набор заголовков опускается. */
+/** Заголовки вида хода, напоминания, времени срабатывания и бота-коллеги; пустой набор заголовков опускается. */
 function turnHeaders(
   turn: ReminderTurnKind | undefined,
   botId: string | null | undefined,
   reminderId: string | null | undefined,
+  firedAt: number | null | undefined,
 ):
   | { readonly headers: Readonly<Record<string, string>> }
   | Record<never, never> {
@@ -64,6 +65,13 @@ function turnHeaders(
   ) {
     headers["x-iva-reminder-id"] = reminderId;
   }
+  if (
+    typeof firedAt === "number" &&
+    Number.isSafeInteger(firedAt) &&
+    firedAt >= 0
+  ) {
+    headers["x-iva-fired-at"] = String(firedAt);
+  }
   return Object.keys(headers).length === 0 ? {} : { headers };
 }
 
@@ -73,6 +81,7 @@ export function reminderClientOptions(
   options?: {
     readonly botId?: string | null;
     readonly reminderId?: string | null;
+    readonly firedAt?: number | null;
   },
 ): ReminderClientOptions {
   const bearer = String(env.ASSISTANT_BEARER ?? "").trim();
@@ -82,7 +91,7 @@ export function reminderClientOptions(
   return {
     host,
     auth: { bearer: () => Promise.resolve(bearer) },
-    ...turnHeaders(turn, options?.botId, options?.reminderId),
+    ...turnHeaders(turn, options?.botId, options?.reminderId, options?.firedAt),
   };
 }
 
@@ -229,8 +238,9 @@ export function isQuietReply(text: string): boolean {
 
 /**
  * Промпт срабатывания: текст напоминания — инструкция самой себе, и в срок агент выполняет
- * её свежей сессией с инструментами. Финальный текст хода отправляет код, поэтому промпт
- * запрещает отправлять что-либо самому и ставить новые напоминания этим же ходом.
+ * её свежей сессией с инструментами. Финальный текст хода отправляет код через Outbox,
+ * поэтому промпт предупреждает о риске дубля отчёта владельцу и разделяет его с
+ * подтверждёнными внешними действиями (ADR-0039, D5890).
  */
 export function reminderPrompt(
   fire: ReminderFire,
@@ -259,8 +269,8 @@ export function reminderPrompt(
         "Start from it. Do not repeat an effect whose key is already recorded; do not re-read a done source before its saved cursor unless overlap is needed for correctness. " +
         "A source missing from this state needs its first cursor; one marked pending or failed has an unchecked gap from its cursor and must be checked. ") +
     `Write it ${writtenInLanguage(tr)}. ` +
-    "Do not send the final answer yourself: code delivers your final text to the owner's chat via Outbox (no rich messages in place of the final answer). " +
-    "External Telegram write tools (send, reply, forward, edit, delete, react, mark read, send_file) are allowed only under an active confirmed Owner action authority (action, target, time window and expiry), verified by code on every call; without a matching active authority, external writes are blocked. " +
+    "Code automatically delivers your final text to the owner's chat via Outbox and outbound-Gate; sending that same final report yourself risks delivering a duplicate to the owner (for another allowlisted chat, follow the rich-post rule). " +
+    "External Telegram write tools (send, reply, forward, edit, delete, react, mark read, send_file) and mail write commands (gws gmail +send/+reply) are allowed under an active confirmed Owner action authority (action, target, context/time window and expiry), verified by code on every call; without a matching active authority, external writes are blocked. " +
     "Reading Telegram with the read-only tools of telegram-userbot (history, search, chat list) is allowed. " +
     (fire.ownerAuthority === undefined ? "" : `${fire.ownerAuthority} `) +
     'Do not set new reminders in this turn (remind {action: "add"} is forbidden); ' +

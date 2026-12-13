@@ -418,6 +418,7 @@ const clientFor = (row: Reminder, env: NodeJS.ProcessEnv) =>
   reminderClientOptions(env, isSignal(row) ? "signal" : "reminder", {
     botId: row.chat?.botId ?? null,
     reminderId: row.id,
+    firedAt: row.firedAt ?? row.nextRunAtMs,
   });
 
 /** Один ход агента по тексту напоминания. Любой его провал отдаётся причиной словами. */

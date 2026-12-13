@@ -68,6 +68,18 @@ export interface McpToolExecutionContext {
 
 export type McpToolExecutor = (ctx: McpToolExecutionContext) => Promise<unknown>;
 
+export interface ToolExecutionContext {
+  readonly toolName: string;
+  readonly args: Record<string, unknown>;
+  readonly rawArgs: Record<string, unknown>;
+  readonly grant: TurnBrokerGrant;
+  readonly callId: string;
+  readonly ctx: ToolContext;
+  readonly invoke: () => Promise<unknown>;
+}
+
+export type ToolExecutor = (ctx: ToolExecutionContext) => Promise<unknown>;
+
 export interface TurnBrokerGrant {
   readonly token: string;
   readonly sessionId: string;
@@ -311,13 +323,16 @@ export class ToolBroker {
   private readonly grants = new Map<string, TurnBrokerGrant>();
   private readonly spillDir: string;
   private readonly mcpToolExecutor?: McpToolExecutor;
+  private readonly toolExecutor?: ToolExecutor;
 
   constructor(options: {
     readonly spillDir: string;
     readonly mcpToolExecutor?: McpToolExecutor;
+    readonly toolExecutor?: ToolExecutor;
   }) {
     this.spillDir = options.spillDir;
     this.mcpToolExecutor = options.mcpToolExecutor;
+    this.toolExecutor = options.toolExecutor;
     this.cleanupSpillOutputs();
   }
 
@@ -722,6 +737,17 @@ export class ToolBroker {
       },
       channel: { kind: grant.channelKind },
     };
+    if (this.toolExecutor) {
+      return this.toolExecutor({
+        toolName,
+        args: isRecord(validated) ? validated : {},
+        rawArgs: isRecord(rawArgs) ? rawArgs : {},
+        grant,
+        callId,
+        ctx,
+        invoke: () => Promise.resolve(tool.execute(validated, ctx)),
+      });
+    }
     return tool.execute(validated, ctx);
   }
 

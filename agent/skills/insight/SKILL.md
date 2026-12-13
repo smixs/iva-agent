@@ -245,11 +245,15 @@ Good (an issue):
 
     <tg-button-row><tg-button type="callback_data" data="Разработчику remind-schema-400">Разработчику</tg-button><tg-button type="callback_data" data="Не надо remind-schema-400">Не надо</tg-button></tg-button-row>
 
-Never in an Insight turn: `iva plugin add`, `iva plugin propose`, writing into
-`data/custom/agent/` or `data/custom/plugins/`, installing anything on the host,
-sending a plugin to the Marketplace, `iva diagnose`, an issue or its link, a
-message to anyone. Installing and reporting start only with the owner's tap.
-Code sends your final text; do not send anything yourself.
+In an Insight turn, keep plugin proposals and developer issue reports draft-only:
+`iva plugin add`, `iva plugin propose`, writing into `data/custom/agent/` or
+`data/custom/plugins/`, installing on the host, sending a plugin to the
+Marketplace, `iva diagnose`, and creating an issue or its link start only with
+the owner's tap. Code automatically delivers your final text to the owner's chat
+via Outbox and outbound-Gate; sending that same final report yourself risks
+delivering a duplicate. Any external message to a contact requires a separate
+active confirmed Owner action authority verified by code at execution time
+(Insight items and taps never grant authority).
 
 ## 5. After a tap
 

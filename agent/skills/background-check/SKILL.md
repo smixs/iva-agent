@@ -15,7 +15,10 @@ A check observes a job; it does not keep a model turn open until the job finishe
 2. Return the observed state and its evidence: completed, still running, failed
    or unknown. Still running means say what remains; never report it as complete.
    Stop checking after that snapshot. A Reminder returns the status as its final
-   text: code delivers it. Do not send the report yourself, invent a keepalive or
+   text: code automatically delivers it to the owner's chat via Outbox and
+   outbound-Gate (sending that same status report yourself risks delivering a
+   duplicate; any separate external action requires an active confirmed Owner
+   action authority verified by code). Do not invent a keepalive or
    create another Reminder inside that turn. Arrange a later check only in the
    owner's chat, if asked.
 3. A failed custom script: preserve its output and resume checkpoint, find the

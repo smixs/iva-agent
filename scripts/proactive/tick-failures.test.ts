@@ -377,7 +377,10 @@ test("Brief: unfixed failures go into the prompt first, as data; an attack in th
     prompt,
     /- job memory-night: exited 1\n- timer backup\.service/u,
   );
-  assert.ok(prompt.indexOf("Unfixed failures") < prompt.indexOf("Do not send"));
+  assert.ok(
+    prompt.indexOf("Unfixed failures") >= 0 &&
+      prompt.indexOf("Unfixed failures") < prompt.indexOf("via Outbox"),
+  );
 
   const attacked = harness({
     unfixed: () =>

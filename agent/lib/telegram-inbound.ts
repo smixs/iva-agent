@@ -347,11 +347,53 @@ function digestRequest(msg: TelegramInboundMessage): string {
       );
 }
 
+// Ответ на чужое или пересланное сообщение несёт недоверенный текст в личном ходе (ADR-0039).
+function isForeignOrForwardedReply(
+  raw: TelegramRawMessage,
+  ownerUserId: string | undefined,
+  ownBotId: string | undefined,
+): boolean {
+  const reply = asRecord(raw.reply_to_message);
+  if (!reply) return false;
+  if (
+    reply.forward_origin !== undefined ||
+    reply.forward_from !== undefined ||
+    reply.forward_from_chat !== undefined ||
+    reply.sender_chat !== undefined
+  ) {
+    return true;
+  }
+  const from = asRecord(reply.from);
+  if (!from) return true;
+  const fromId = asScalarText(from.id);
+  if (ownBotId !== undefined && from.is_bot === true && fromId === ownBotId) {
+    return false;
+  }
+  if (
+    ownerUserId !== undefined &&
+    from.is_bot !== true &&
+    fromId === ownerUserId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function hasForwardedOrigin(raw: TelegramRawMessage): boolean {
+  return (
+    forwardLabel(raw) !== null ||
+    raw.forward_origin !== undefined ||
+    raw.forward_from !== undefined ||
+    raw.forward_from_chat !== undefined
+  );
+}
+
 // Воспроизводит дефолтный auth-контекст eve для Telegram-актора.
 function buildAuth(
   msg: TelegramInboundMessage,
   botId?: string,
   peerOrigin?: PeerBotOrigin | null,
+  untrustedSource = false,
 ): TelegramInboundAuth | null {
   const u = msg.from;
   if (!u) return null;
@@ -368,6 +410,7 @@ function buildAuth(
   if (msg.messageThreadId !== undefined)
     attributes.message_thread_id = String(msg.messageThreadId);
   if (u.username !== undefined) attributes.username = u.username;
+  if (untrustedSource) attributes.untrusted_source = "true";
   if (!u.isBot && !peerOrigin) attributes.iva_session_limit_auto_continue = "1";
   return {
     attributes,
@@ -532,6 +575,7 @@ function logInboundFindings(
 type CarrierTextEntries = {
   readonly entries: string[];
   readonly flagged: boolean;
+  readonly attackFlagged: boolean;
 };
 
 function dailyMessageText(text: string, raw: TelegramRawMessage): string {
@@ -552,7 +596,7 @@ function carrierTextEntries(
   recordDaily = true,
 ): CarrierTextEntries {
   const userText = text.trim();
-  if (!userText) return { entries: [], flagged: false };
+  if (!userText) return { entries: [], flagged: false, attackFlagged: false };
   const labelled = label === null ? userText : `${label}\n${userText}`;
   const dailyText = dailyMessageText(userText, raw);
   const dailyPath = recordDaily
@@ -563,9 +607,11 @@ function carrierTextEntries(
     : undefined;
   const sanitized = sanitizeInbound(labelled);
   const flagged = logInboundFindings(sanitized);
+  const attackFlagged = sanitized.blocked || hasInboundAttackSignal(sanitized);
   return {
     entries: gatedTextEntries(sanitized, dailyPath),
     flagged: flagged && (sanitized.blocked || sanitized.text !== labelled),
+    attackFlagged,
   };
 }
 
@@ -755,6 +801,9 @@ export async function runTelegramInbound(
       ),
     );
   }
+  let untrustedSource =
+    raw[TELEGRAM_BUTTON_TAP_FIELD] === true ||
+    partsRaw.some((partRaw) => hasForwardedOrigin(partRaw));
   const rawBuffered = raw.iva_buffered;
   if (Array.isArray(rawBuffered) && rawBuffered.length) {
     // Буфер — недоверенный пользовательский текст: тот же санитайз, что у обычных реплик.
@@ -770,6 +819,9 @@ export async function runTelegramInbound(
       // текст, пометка об усечении. Без предупреждения помеченный буфер доезжал до
       // модели как обычная реплика — гейт его не выбрасывает (security-gate.ts).
       logInboundFindings(sanitized);
+      if (sanitized.blocked || hasInboundAttackSignal(sanitized)) {
+        untrustedSource = true;
+      }
       return {
         warning: sanitized.blocked ? injectionWarning() : null,
         text: sanitized.text,
@@ -804,6 +856,12 @@ export async function runTelegramInbound(
     effects.botId ?? process.env.TELEGRAM_BOT_TOKEN?.trim().split(":")[0],
   );
   if (replyContext !== null) {
+    if (
+      replyContext.flagged ||
+      isForeignOrForwardedReply(raw, userId, selfBotId)
+    ) {
+      untrustedSource = true;
+    }
     if (replyContext.flagged) {
       preContext.push(
         tr(
@@ -816,7 +874,7 @@ export async function runTelegramInbound(
   }
 
   // Обёртка диспатчащих return'ов: preContext едет ПЕРЕД остальным контекстом хода.
-  const auth = () => buildAuth(message, effects.botId, peerOrigin);
+  const auth = () => buildAuth(message, effects.botId, peerOrigin, untrustedSource);
   const withPre = (res: TelegramInboundTurn): TelegramInboundTurn =>
     preContext.length
       ? { ...res, context: [...preContext, ...(res.context ?? [])] }
@@ -879,6 +937,7 @@ export async function runTelegramInbound(
       raw,
       recordDaily,
     );
+    if (carrier.attackFlagged) untrustedSource = true;
     return withPre({
       auth: auth(),
       context: [
@@ -917,6 +976,7 @@ export async function runTelegramInbound(
       raw,
       recordDaily,
     );
+    if (carrier.attackFlagged) untrustedSource = true;
 
     await startTypingIfAddressed();
 
@@ -935,10 +995,9 @@ export async function runTelegramInbound(
     const reading = readings[partIndex];
     const label = forwardLabel(partRaw);
     if (reading.rich) {
-      context.push(
-        ...carrierTextEntries(reading.text, label, partRaw, recordDaily)
-          .entries,
-      );
+      const carrier = carrierTextEntries(reading.text, label, partRaw, recordDaily);
+      if (carrier.attackFlagged) untrustedSource = true;
+      context.push(...carrier.entries);
       context.push(...(await richMediaEntries(effects, reading.rich)));
       continue;
     }
@@ -961,6 +1020,7 @@ export async function runTelegramInbound(
       continue;
     }
     const carrier = carrierTextEntries(userText, label, partRaw, recordDaily);
+    if (carrier.attackFlagged) untrustedSource = true;
     const carrierText = carrierReading.text.trim();
     // Пересланная часть не «чистый носитель»: eve донесёт её текст без метки,
     // поэтому помеченную запись отдаём контекстом даже на нулевой части.
