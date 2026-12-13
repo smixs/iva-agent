@@ -3,7 +3,7 @@
 // Использует ТОЛЬКО временное состояние (mkdtemp) и фальшивый MCP-адаптер telegram-userbot,
 // без живых отправок, сети и живых аккаунтов.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -17,10 +17,13 @@ import {
   issueOwnerActionGrant,
   listOwnerActionAttempts,
   listOwnerActionGrants,
+  ownerActionAuthFile,
+  ownerActionOpsFile,
   revokeOwnerActionGrant,
   type OwnerActionMode,
   type TurnContextLike,
 } from "#lib/owner-action-auth.ts";
+import { acquireLock, releaseLock } from "#lib/json-store.ts";
 import {
   noticeSender,
   sendThroughOutbox,
@@ -1494,20 +1497,26 @@ test("S8: reply_to_message, send_reaction and send_file with different targets/f
 // ── Scenario 9: Reconciliation direction (out=false ignored, content[].text JSON results out=true confirmed)
 
 test("S9: reconciler ignores incoming out=false messages and parses MCP content[].text JSON results with out=true", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s9-"));
-  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const dirA = await mkdtemp(join(tmpdir(), "iva-e2e-s9a-"));
+  const dirB = await mkdtemp(join(tmpdir(), "iva-e2e-s9b-"));
+  t.after(async () => {
+    await rm(dirA, { recursive: true, force: true });
+    await rm(dirB, { recursive: true, force: true });
+  });
 
   const nowMs = Date.UTC(2026, 11, 13, 10, 0, 0);
-  await issueOwnerActionGrant(
-    {
-      action: "telegram:send",
-      target: "@alice",
-      conditions: { window: "morning", timeZone: "UTC" },
-      expiresAt: new Date(nowMs + 3_600_000).toISOString(),
-    },
-    turnCtx("chat"),
-    { directory: dir, nowMs },
-  );
+  for (const d of [dirA, dirB]) {
+    await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: { window: "morning", timeZone: "UTC" },
+        expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+      },
+      turnCtx("chat"),
+      { directory: d, nowMs },
+    );
+  }
 
   // 9a: Send fails BEFORE delivery; history contains only an incoming message "OK" with out=false (id 705).
   const incomingOnlyFake = createFakeTelegramUserbot({
@@ -1520,9 +1529,9 @@ test("S9: reconciler ignores incoming out=false messages and parses MCP content[
   incomingOnlyFake.failNextSend(new Error("connect ECONNREFUSED"), { deliverFirst: false });
 
   const brokerA = new ToolBroker({
-    spillDir: join(dir, "spill"),
+    spillDir: join(dirA, "spill"),
     mcpToolExecutor: createOwnerActionMcpExecutor({
-      directory: dir,
+      directory: dirA,
       now: () => nowMs,
       timeZone: () => "UTC",
     }),
@@ -1556,9 +1565,9 @@ test("S9: reconciler ignores incoming out=false messages and parses MCP content[
   });
   let crashed = false;
   const brokerB = new ToolBroker({
-    spillDir: join(dir, "spill"),
+    spillDir: join(dirB, "spill"),
     mcpToolExecutor: createOwnerActionMcpExecutor({
-      directory: dir,
+      directory: dirB,
       now: () => nowMs,
       timeZone: () => "UTC",
       afterInvokeBeforeConfirm: () => {
@@ -1742,4 +1751,467 @@ test("S11: gws gmail +send/+reply via bash tool enforces Owner action authority 
   assert.equal(dupReply.isError, false);
   assert.equal((dupReply.output as Record<string, unknown>).alreadyConfirmed, true);
   assert.equal(executedCommands.length, 3);
+});
+
+// ── Scenario 12: Authority re-evaluated inside owner-action-ops.json.lock (TOCTOU protection)
+
+test("S12: authority is re-evaluated after waiting on owner-action-ops.json.lock (revoke, expiry, window change, corrupt store)", async (t) => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // 12a: Grant revoked while waiting on ops.lock -> OWNER_ACTION_DENIED, 0 deliveries, no uncertain written.
+  {
+    const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s12-revoke-"));
+    t.after(async () => rm(dir, { recursive: true, force: true }));
+
+    const fake = createFakeTelegramUserbot({ now: () => Date.now() });
+    const broker = new ToolBroker({
+      spillDir: join(dir, "spill"),
+      mcpToolExecutor: createOwnerActionMcpExecutor({
+        directory: dir,
+        timeZone: () => "UTC",
+      }),
+    });
+    broker.registerMcpServer(fake.server);
+
+    const granted = await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: { timeZone: "UTC" },
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      },
+      turnCtx("chat"),
+      { directory: dir },
+    );
+
+    const opsLock = `${ownerActionOpsFile(dir)}.lock`;
+    const lockToken = await acquireLock(opsLock);
+    let released = false;
+    try {
+      const pending = broker.executeTool(
+        grantFor(broker, "Reminder"),
+        "connection__telegram-userbot__send_message",
+        { chat_id: "@alice", message: "Should not send after revoke" },
+      );
+      await sleep(120);
+      await revokeOwnerActionGrant(granted.id, turnCtx("chat"), { directory: dir });
+      await sleep(180);
+      assert.equal(fake.deliveries.length, 0);
+      releaseLock(opsLock, lockToken);
+      released = true;
+
+      const res = await pending;
+      assert.equal(res.isError, true);
+      const out = res.output as Record<string, unknown>;
+      assert.equal(out.code, "OWNER_ACTION_DENIED");
+      assert.equal(out.reason, "revoked");
+      assert.equal(fake.deliveries.length, 0);
+      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0);
+    } finally {
+      if (!released) releaseLock(opsLock, lockToken);
+    }
+  }
+
+  // 12b: Grant expires while waiting on ops.lock (real wall clock) -> OWNER_ACTION_DENIED, 0 deliveries.
+  {
+    const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s12-expiry-"));
+    t.after(async () => rm(dir, { recursive: true, force: true }));
+
+    const fake = createFakeTelegramUserbot({ now: () => Date.now() });
+    const broker = new ToolBroker({
+      spillDir: join(dir, "spill"),
+      mcpToolExecutor: createOwnerActionMcpExecutor({
+        directory: dir,
+        timeZone: () => "UTC",
+      }),
+    });
+    broker.registerMcpServer(fake.server);
+
+    await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: { timeZone: "UTC" },
+        expiresAt: new Date(Date.now() + 180).toISOString(),
+      },
+      turnCtx("chat"),
+      { directory: dir },
+    );
+
+    const opsLock = `${ownerActionOpsFile(dir)}.lock`;
+    const lockToken = await acquireLock(opsLock);
+    let released = false;
+    try {
+      const pending = broker.executeTool(
+        grantFor(broker, "Reminder"),
+        "connection__telegram-userbot__send_message",
+        { chat_id: "@alice", message: "Should not send after expiry" },
+      );
+      await sleep(320);
+      assert.equal(fake.deliveries.length, 0);
+      releaseLock(opsLock, lockToken);
+      released = true;
+
+      const res = await pending;
+      assert.equal(res.isError, true);
+      const out = res.output as Record<string, unknown>;
+      assert.equal(out.code, "OWNER_ACTION_DENIED");
+      assert.equal(out.reason, "expired");
+      assert.equal(fake.deliveries.length, 0);
+      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0);
+    } finally {
+      if (!released) releaseLock(opsLock, lockToken);
+    }
+  }
+
+  // 12c: Time window changes from morning to day while waiting on ops.lock -> OWNER_ACTION_DENIED, 0 deliveries.
+  {
+    const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s12-window-"));
+    t.after(async () => rm(dir, { recursive: true, force: true }));
+
+    let clockMs = Date.UTC(2026, 11, 13, 11, 59, 55);
+    const fake = createFakeTelegramUserbot({ now: () => clockMs });
+    const broker = new ToolBroker({
+      spillDir: join(dir, "spill"),
+      mcpToolExecutor: createOwnerActionMcpExecutor({
+        directory: dir,
+        now: () => clockMs,
+        timeZone: () => "UTC",
+      }),
+    });
+    broker.registerMcpServer(fake.server);
+
+    await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: { window: "morning", timeZone: "UTC" },
+        expiresAt: new Date(clockMs + 86_400_000).toISOString(),
+      },
+      turnCtx("chat"),
+      { directory: dir, nowMs: clockMs },
+    );
+
+    const opsLock = `${ownerActionOpsFile(dir)}.lock`;
+    const lockToken = await acquireLock(opsLock);
+    let released = false;
+    try {
+      const pending = broker.executeTool(
+        grantFor(broker, "Reminder"),
+        "connection__telegram-userbot__send_message",
+        { chat_id: "@alice", message: "Should not send after window shift" },
+      );
+      await sleep(120);
+      clockMs = Date.UTC(2026, 11, 13, 12, 0, 5);
+      await sleep(100);
+      assert.equal(fake.deliveries.length, 0);
+      releaseLock(opsLock, lockToken);
+      released = true;
+
+      const res = await pending;
+      assert.equal(res.isError, true);
+      const out = res.output as Record<string, unknown>;
+      assert.equal(out.code, "OWNER_ACTION_DENIED");
+      assert.equal(out.reason, "window_mismatch");
+      assert.equal(fake.deliveries.length, 0);
+      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0);
+    } finally {
+      if (!released) releaseLock(opsLock, lockToken);
+    }
+  }
+
+  // 12d: Authority store corrupted while waiting on ops.lock -> fail-closed OWNER_ACTION_STORE_CORRUPT, 0 deliveries.
+  {
+    const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s12-corrupt-"));
+    t.after(async () => rm(dir, { recursive: true, force: true }));
+
+    const nowMs = Date.UTC(2026, 11, 13, 10, 0, 0);
+    const fake = createFakeTelegramUserbot({ now: () => nowMs });
+    const broker = new ToolBroker({
+      spillDir: join(dir, "spill"),
+      mcpToolExecutor: createOwnerActionMcpExecutor({
+        directory: dir,
+        now: () => nowMs,
+        timeZone: () => "UTC",
+      }),
+    });
+    broker.registerMcpServer(fake.server);
+
+    await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: { timeZone: "UTC" },
+        expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+      },
+      turnCtx("chat"),
+      { directory: dir, nowMs },
+    );
+
+    const opsLock = `${ownerActionOpsFile(dir)}.lock`;
+    const lockToken = await acquireLock(opsLock);
+    let released = false;
+    try {
+      const pending = broker.executeTool(
+        grantFor(broker, "Reminder"),
+        "connection__telegram-userbot__send_message",
+        { chat_id: "@alice", message: "Should block on corrupt store" },
+      );
+      await sleep(120);
+      await writeFile(ownerActionAuthFile(dir), "{not-valid-json", "utf8");
+      await sleep(100);
+      releaseLock(opsLock, lockToken);
+      released = true;
+
+      const res = await pending;
+      assert.equal(res.isError, true);
+      const out = res.output as Record<string, unknown>;
+      assert.equal(out.code, "OWNER_ACTION_STORE_CORRUPT");
+      assert.equal(fake.deliveries.length, 0);
+      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0);
+    } finally {
+      if (!released) releaseLock(opsLock, lockToken);
+    }
+  }
+});
+
+// ── Scenario 13: Retry with newly introduced explicit operation_key & firingSlot deduplication
+
+test("S13: retry with newly introduced explicit operation_key reconciles prior uncertain, deduplicates same firingSlot, and preserves distinct intentional sends", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s13-"));
+  const prevDataDir = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = dir;
+  t.after(async () => {
+    if (prevDataDir === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevDataDir;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const beforeNoonMs = Date.UTC(2026, 11, 13, 11, 59, 55);
+  const afterNoonMs = Date.UTC(2026, 11, 13, 12, 0, 5);
+  let clockMs = beforeNoonMs;
+  const fake = createFakeTelegramUserbot({
+    now: () => clockMs,
+    historyFormat: "mcp-results",
+  });
+
+  await issueOwnerActionGrant(
+    {
+      action: "telegram:send",
+      target: "@alice",
+      conditions: { timeZone: "UTC" },
+      expiresAt: new Date(beforeNoonMs + 86_400_000).toISOString(),
+    },
+    turnCtx("chat"),
+    { directory: dir, nowMs: beforeNoonMs },
+  );
+
+  const row: Reminder = {
+    id: "rem-noon-1",
+    text: "Send update to @alice",
+    chat: { id: "90001", threadId: null },
+    schedule: { kind: "at", atMs: beforeNoonMs },
+    status: "fired",
+    nextRunAtMs: beforeNoonMs,
+    createdAt: beforeNoonMs - 60_000,
+    firedAt: beforeNoonMs,
+    delivered: null,
+    error: null,
+  };
+
+  // 13a: First run at 11:59:55 UTC WITHOUT explicit operation_key -> delivers, crashes before confirm.
+  const crashingBroker = new ToolBroker({
+    spillDir: join(dir, "spill"),
+    mcpToolExecutor: createOwnerActionMcpExecutor({
+      directory: dir,
+      now: () => clockMs,
+      timeZone: () => "UTC",
+      afterInvokeBeforeConfirm: () => {
+        throw new Error("crash before confirm at 11:59:55 UTC");
+      },
+    }),
+  });
+  crashingBroker.registerMcpServer(fake.server);
+
+  await runReminderFire(row.id, {
+    env: {
+      ASSISTANT_DATA_DIR: dir,
+      ASSISTANT_TIMEZONE: "UTC",
+      ASSISTANT_BEARER: "test-bearer-token",
+      TELEGRAM_BOT_TOKEN: "123456:TESTBOTTOKEN",
+      TELEGRAM_ALLOWED_USER_IDS: "90001",
+    },
+    now: () => clockMs,
+    list: () => Promise.resolve([row]),
+    recordDelivery: () => Promise.resolve(row),
+    recordSession: () => Promise.resolve(row),
+    translator: () => Promise.resolve((en) => en),
+    log: () => {},
+    send: () => Promise.resolve({ ok: true, fellBack: false, error: "", delivered: true }),
+    runTurn: async (_prompt, client) => {
+      const g = grantFor(crashingBroker, "Reminder", {
+        iva_reminder_id: row.id,
+        iva_fired_at: client.headers?.["x-iva-fired-at"] ?? "",
+      });
+      const res = await crashingBroker.executeTool(
+        g,
+        "connection__telegram-userbot__send_message",
+        { chat_id: "@alice", message: "Daily digest" },
+      );
+      assert.equal(res.isError, true);
+      return {
+        status: "failed",
+        message: "",
+        outcome: { kind: "failed", reason: "crash" },
+        feedback: () => Promise.resolve(),
+      };
+    },
+  });
+  assert.equal(fake.deliveries.length, 1);
+
+  // Retry at 12:00:05 UTC in a fresh ToolBroker WITH newly introduced explicit operation_key -> reconciles via get_history, 0 duplicates!
+  clockMs = afterNoonMs;
+  const freshBroker = new ToolBroker({
+    spillDir: join(dir, "spill"),
+    mcpToolExecutor: createOwnerActionMcpExecutor({
+      directory: dir,
+      now: () => clockMs,
+      timeZone: () => "UTC",
+    }),
+  });
+  freshBroker.registerMcpServer(fake.server);
+
+  let secondOut: Record<string, unknown> = {};
+  await runReminderFire(row.id, {
+    env: {
+      ASSISTANT_DATA_DIR: dir,
+      ASSISTANT_TIMEZONE: "UTC",
+      ASSISTANT_BEARER: "test-bearer-token",
+      TELEGRAM_BOT_TOKEN: "123456:TESTBOTTOKEN",
+      TELEGRAM_ALLOWED_USER_IDS: "90001",
+    },
+    now: () => clockMs,
+    list: () => Promise.resolve([row]),
+    recordDelivery: () => Promise.resolve(row),
+    recordSession: () => Promise.resolve(row),
+    translator: () => Promise.resolve((en) => en),
+    log: () => {},
+    send: () => Promise.resolve({ ok: true, fellBack: false, error: "", delivered: true }),
+    runTurn: async (_prompt, client) => {
+      const g = grantFor(freshBroker, "Reminder", {
+        iva_reminder_id: row.id,
+        iva_fired_at: client.headers?.["x-iva-fired-at"] ?? "",
+      });
+      const res = await freshBroker.executeTool(
+        g,
+        "connection__telegram-userbot__send_message",
+        {
+          chat_id: "@alice",
+          message: "Daily digest",
+          operation_key: "send:digest:2026-12-13",
+        },
+      );
+      assert.equal(res.isError, false);
+      secondOut = res.output as Record<string, unknown>;
+      return {
+        status: "completed",
+        message: "Recovered",
+        outcome: { kind: "text", text: "Recovered" },
+        feedback: () => Promise.resolve(),
+      };
+    },
+  });
+
+  assert.equal(secondOut.reconciled, true);
+  assert.equal(secondOut.alreadyDelivered, true);
+  assert.equal(fake.deliveries.length, 1, "introducing explicit operation_key on retry MUST NOT duplicate");
+  assert.equal(
+    fake.reads.filter((r) => r.tool === "get_history").length,
+    1,
+    "exactly one get_history reconciliation read must occur",
+  );
+  const attemptsAfterReconcile = await listOwnerActionAttempts({ directory: dir });
+  assert.equal(attemptsAfterReconcile.length, 1);
+  assert.equal(attemptsAfterReconcile[0].phase, "confirmed");
+  assert.equal(attemptsAfterReconcile[0].firingSlot, `fire:${row.id}:${beforeNoonMs}`);
+
+  // 13b: Another attempt in the SAME firingSlot after already confirmed, with a brand-new explicit key -> alreadyConfirmed, 0 duplicates!
+  const sameSlotRepeat = await freshBroker.executeTool(
+    grantFor(freshBroker, "Reminder", {
+      iva_reminder_id: row.id,
+      iva_fired_at: String(beforeNoonMs),
+    }),
+    "connection__telegram-userbot__send_message",
+    {
+      chat_id: "@alice",
+      message: "Daily digest",
+      operation_key: "send:digest:2026-12-13:second-key",
+    },
+  );
+  assert.equal(sameSlotRepeat.isError, false);
+  assert.equal((sameSlotRepeat.output as Record<string, unknown>).alreadyConfirmed, true);
+  assert.equal(fake.deliveries.length, 1);
+
+  // 13c: Control probe — two intentional confirmed sends with different explicit keys OUTSIDE a shared firingSlot -> 2 distinct deliveries!
+  const intentional1 = await freshBroker.executeTool(
+    grantFor(freshBroker, "chat"),
+    "connection__telegram-userbot__send_message",
+    {
+      chat_id: "@alice",
+      message: "Daily digest",
+      operation_key: "manual:digest:1",
+    },
+  );
+  assert.equal(intentional1.isError, false);
+  assert.notEqual((intentional1.output as Record<string, unknown>).alreadyConfirmed, true);
+  assert.equal(fake.deliveries.length, 2);
+
+  const intentional2 = await freshBroker.executeTool(
+    grantFor(freshBroker, "chat"),
+    "connection__telegram-userbot__send_message",
+    {
+      chat_id: "@alice",
+      message: "Daily digest",
+      operation_key: "manual:digest:2",
+    },
+  );
+  assert.equal(intentional2.isError, false);
+  assert.notEqual((intentional2.output as Record<string, unknown>).alreadyConfirmed, true);
+  assert.equal(fake.deliveries.length, 3);
+
+  // 13d: Unclosed uncertain attempt OUTSIDE any firingSlot (e.g. chat mode) is still caught when retry adds a new explicit key.
+  const chatCrashBroker = new ToolBroker({
+    spillDir: join(dir, "spill"),
+    mcpToolExecutor: createOwnerActionMcpExecutor({
+      directory: dir,
+      now: () => clockMs,
+      timeZone: () => "UTC",
+      afterInvokeBeforeConfirm: () => {
+        throw new Error("chat crash before confirm");
+      },
+    }),
+  });
+  chatCrashBroker.registerMcpServer(fake.server);
+  const chatFail = await chatCrashBroker.executeTool(
+    grantFor(chatCrashBroker, "chat"),
+    "connection__telegram-userbot__send_message",
+    { chat_id: "@alice", message: "Chat unconfirmed note" },
+  );
+  assert.equal(chatFail.isError, true);
+  assert.equal(fake.deliveries.length, 4);
+
+  const chatRetryWithKey = await freshBroker.executeTool(
+    grantFor(freshBroker, "chat"),
+    "connection__telegram-userbot__send_message",
+    {
+      chat_id: "@alice",
+      message: "Chat unconfirmed note",
+      operation_key: "chat:manual:explicit-recovery",
+    },
+  );
+  assert.equal(chatRetryWithKey.isError, false);
+  const chatRetryOut = chatRetryWithKey.output as Record<string, unknown>;
+  assert.equal(chatRetryOut.reconciled, true);
+  assert.equal(chatRetryOut.alreadyDelivered, true);
+  assert.equal(fake.deliveries.length, 4, "uncertain without firingSlot MUST NOT duplicate when explicit key is added");
 });

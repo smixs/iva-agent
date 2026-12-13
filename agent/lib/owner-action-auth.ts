@@ -101,6 +101,7 @@ export interface OwnerActionAttempt {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly fingerprint?: string;
+  readonly firingSlot?: string;
   readonly externalId?: string;
   readonly reconciled?: boolean;
   readonly error?: string;
@@ -687,6 +688,9 @@ function validAttempt(value: unknown, expectedKey: string): OwnerActionAttempt {
     ...(typeof value.fingerprint === "string" && value.fingerprint.length > 0
       ? { fingerprint: value.fingerprint }
       : {}),
+    ...(typeof value.firingSlot === "string" && value.firingSlot.length > 0
+      ? { firingSlot: value.firingSlot }
+      : {}),
     ...(typeof value.externalId === "string" && value.externalId.length > 0
       ? { externalId: value.externalId }
       : {}),
@@ -806,6 +810,11 @@ function firingSlotOf(auth: TurnAuthLike | null | undefined): string | null {
   if (reminderId !== null) return `reminder:${reminderId}`;
   if (helperId !== null) return `helper:${helperId}`;
   return null;
+}
+
+function exactFiringSlotOf(auth: TurnAuthLike | null | undefined): string | null {
+  const slot = firingSlotOf(auth);
+  return slot !== null && slot.startsWith("fire:") ? slot : null;
 }
 
 function actionContextOfAuth(auth: TurnAuthLike | null | undefined): string | null {
@@ -1924,37 +1933,163 @@ const defaultReconciler: OwnerActionReconciler = async ({
   }
 };
 
-async function claimWriteAheadOp(
-  file: string,
-  attempt: Omit<OwnerActionAttempt, "phase" | "createdAt" | "updatedAt">,
-  nowIso: string,
-): Promise<
-  | { readonly status: "claimed"; readonly attempt: OwnerActionAttempt }
+function findMatchingAttempt(
+  ops: Readonly<Record<string, OwnerActionAttempt>>,
+  match: {
+    readonly key: string;
+    readonly grantId: string;
+    readonly action: OwnerActionKind;
+    readonly target: string;
+    readonly fingerprint: string;
+    readonly firingSlot: string | null;
+  },
+): OwnerActionAttempt | undefined {
+  const direct = ops[match.key];
+  if (direct) return direct;
+
+  const sameSubject = (op: OwnerActionAttempt): boolean =>
+    op.grantId === match.grantId &&
+    op.action === match.action &&
+    op.target === match.target &&
+    op.fingerprint === match.fingerprint;
+
+  // Один и тот же firingSlot (fire:<id>:<firedAt>) и тот же предмет операции:
+  // сопоставляем и confirmed, и uncertain независимо от наличия/значения явного operation_key.
+  if (match.firingSlot !== null) {
+    let slotUncertain: OwnerActionAttempt | undefined;
+    for (const op of Object.values(ops)) {
+      if (op.firingSlot !== match.firingSlot || !sameSubject(op)) continue;
+      if (op.phase === "confirmed") return op;
+      slotUncertain ??= op;
+    }
+    if (slotUncertain) return slotUncertain;
+  }
+
+  // Незакрытая попытка uncertain того же (grantId, action, target, fingerprint)
+  // никогда не обходится новым явным operation_key или сменой временного окна.
+  return Object.values(ops).find(
+    (op) => op.phase === "uncertain" && sameSubject(op),
+  );
+}
+
+type ClaimWriteAheadResult =
+  | {
+      readonly status: "claimed";
+      readonly attempt: OwnerActionAttempt;
+      readonly grant: OwnerActionGrant;
+    }
   | { readonly status: "existing"; readonly attempt: OwnerActionAttempt }
-> {
-  const lock = `${file}.lock`;
+  | {
+      readonly status: "denied";
+      readonly evaluation: Extract<OwnerActionEvaluation, { readonly decision: "deny" }>;
+    }
+  | { readonly status: "store_corrupt"; readonly error: string };
+
+async function claimWriteAheadOp(params: {
+  readonly authFile: string;
+  readonly opsFile: string;
+  readonly mode: OwnerActionMode;
+  readonly action: OwnerActionKind | "telegram:unknown";
+  readonly target: string | null;
+  readonly requestContext: string | null;
+  readonly explicitKey: string | null;
+  readonly payloadText: string;
+  readonly subject: string;
+  readonly fingerprint: string;
+  readonly authSlotKey: string | null;
+  readonly firingSlot: string | null;
+  readonly now: () => number;
+  readonly timeZone: () => string;
+}): Promise<ClaimWriteAheadResult> {
+  const lock = `${params.opsFile}.lock`;
   const token = await acquireLock(lock);
   try {
-    const table = await readOpsTable(file);
-    const existing = table.ops[attempt.key];
+    let freshGrants: readonly OwnerActionGrant[];
+    let table: OpsTable;
+    try {
+      freshGrants = Object.values((await readGrantsTable(params.authFile)).grants);
+      table = await readOpsTable(params.opsFile);
+    } catch (error) {
+      return {
+        status: "store_corrupt",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    // Повторное чтение времени и полномочий прямо внутри критической секции под ops.lock
+    // исключает отправку после отзыва, истечения срока, смены окна или смены контекста (TOCTOU).
+    const freshNowMs = params.now();
+    const freshNowIso = new Date(freshNowMs).toISOString();
+    const freshTz = params.timeZone();
+    const freshEval = evaluateOwnerAction(
+      freshGrants,
+      {
+        mode: params.mode,
+        action: params.action,
+        target: params.target,
+        context: params.requestContext,
+        timeZone: freshTz,
+      },
+      freshNowMs,
+      "none",
+      { timeZone: freshTz },
+    );
+    if (freshEval.decision === "deny") {
+      return { status: "denied", evaluation: freshEval };
+    }
+
+    const freshEffectiveTz = freshEval.grant.conditions.timeZone ?? freshTz;
+    const { dayKey: freshDayKey, window: freshWindow } = localWindowAt(
+      freshNowMs,
+      freshEffectiveTz,
+    );
+    const freshSlotKey =
+      params.authSlotKey ?? defaultSlotForGrant(freshEval.grant, freshDayKey);
+    const claimKey = deriveOperationKey({
+      explicitKey: params.explicitKey,
+      grantId: freshEval.grant.id,
+      action: freshEval.grant.action,
+      target: freshEval.grant.target,
+      dayKey: freshDayKey,
+      window: freshWindow,
+      slotKey: freshSlotKey,
+      payloadText: params.payloadText,
+      subject: params.subject,
+    });
+
+    const existing = findMatchingAttempt(table.ops, {
+      key: claimKey,
+      grantId: freshEval.grant.id,
+      action: freshEval.grant.action,
+      target: freshEval.grant.target,
+      fingerprint: params.fingerprint,
+      firingSlot: params.firingSlot,
+    });
     if (existing) {
       return { status: "existing", attempt: existing };
     }
+
     const created: OwnerActionAttempt = {
-      ...attempt,
+      key: claimKey,
+      grantId: freshEval.grant.id,
+      action: freshEval.grant.action,
+      target: freshEval.grant.target,
+      mode: params.mode,
       phase: "uncertain",
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: freshNowIso,
+      updatedAt: freshNowIso,
+      fingerprint: params.fingerprint,
+      ...(params.firingSlot === null ? {} : { firingSlot: params.firingSlot }),
     };
     await saveJsonAtomic(
-      file,
+      params.opsFile,
       {
         schemaVersion: 1,
-        ops: pruneOps({ ...table.ops, [attempt.key]: created }),
+        ops: pruneOps({ ...table.ops, [claimKey]: created }),
       } satisfies OpsTable,
       { mode: 0o600 },
     );
-    return { status: "claimed", attempt: created };
+    return { status: "claimed", attempt: created, grant: freshEval.grant };
   } finally {
     releaseLock(lock, token);
   }
@@ -2111,18 +2246,21 @@ async function executeAuthorizedExternalAction(
   options: ExecuteExternalMcpToolOptions = {},
 ): Promise<unknown> {
   const directory = options.directory ?? dataDir();
-  const nowMs = (options.now ?? Date.now)();
-  const nowIso = new Date(nowMs).toISOString();
-  const tz = (options.timeZone ?? ownerTimeZone)();
+  const nowFn = options.now ?? Date.now;
+  const timeZoneFn = options.timeZone ?? ownerTimeZone;
+  const nowMs = nowFn();
+  const tz = timeZoneFn();
   const mode = turnModeOf(input.auth);
   const requestContext = input.actionContext ?? actionContextOfAuth(input.auth);
+  const authFile = ownerActionAuthFile(directory);
+  const opsFile = ownerActionOpsFile(directory);
 
   // 1. Строгое чтение таблицы полномочий и таблицы ключей операций (fail-closed при повреждении).
   let grants: readonly OwnerActionGrant[];
   let opsTable: OpsTable;
   try {
-    grants = Object.values((await readGrantsTable(ownerActionAuthFile(directory))).grants);
-    opsTable = await readOpsTable(ownerActionOpsFile(directory));
+    grants = Object.values((await readGrantsTable(authFile)).grants);
+    opsTable = await readOpsTable(opsFile);
   } catch (error) {
     return {
       ok: false,
@@ -2163,10 +2301,11 @@ async function executeAuthorizedExternalAction(
 
   const effectiveTz = preEval.grant.conditions.timeZone ?? tz;
   const { dayKey, window } = localWindowAt(nowMs, effectiveTz);
-  const slotKey =
-    firingSlotOf(input.auth) ?? defaultSlotForGrant(preEval.grant, dayKey);
+  const authSlotKey = firingSlotOf(input.auth);
+  const firingSlot = exactFiringSlotOf(input.auth);
+  const slotKey = authSlotKey ?? defaultSlotForGrant(preEval.grant, dayKey);
   const fingerprint = payloadFingerprint(input.subject);
-  let operationKey = deriveOperationKey({
+  const derivedOperationKey = deriveOperationKey({
     explicitKey: input.explicitKey,
     grantId: preEval.grant.id,
     action: preEval.grant.action,
@@ -2178,26 +2317,18 @@ async function executeAuthorizedExternalAction(
     subject: input.subject,
   });
 
-  const opsFile = ownerActionOpsFile(directory);
-  let existing = opsTable.ops[operationKey];
-  if (!existing && input.explicitKey === null) {
-    // Страховка на границе суток/слота: незакрытый uncertain того же предмета не повторяем вслепую.
-    const priorUncertain = Object.values(opsTable.ops).find(
-      (op) =>
-        op.phase === "uncertain" &&
-        op.grantId === preEval.grant.id &&
-        op.action === preEval.grant.action &&
-        op.target === preEval.grant.target &&
-        op.fingerprint === fingerprint,
-    );
-    if (priorUncertain) {
-      existing = priorUncertain;
-      operationKey = priorUncertain.key;
-    }
-  }
+  const existing = findMatchingAttempt(opsTable.ops, {
+    key: derivedOperationKey,
+    grantId: preEval.grant.id,
+    action: preEval.grant.action,
+    target: preEval.grant.target,
+    fingerprint,
+    firingSlot,
+  });
+  const matchedKey = existing?.key ?? derivedOperationKey;
   const initialOpPhase: OperationPhase = existing?.phase ?? "none";
 
-  // 3. Окончательная оценка с учётом opPhase.
+  // 3. Оценка с учётом найденной записи операции (already_confirmed / needs_reconcile).
   const evaluated = evaluateOwnerAction(
     grants,
     {
@@ -2217,7 +2348,7 @@ async function executeAuthorizedExternalAction(
       ok: true,
       idempotent: true,
       alreadyConfirmed: true,
-      operationKey,
+      operationKey: matchedKey,
       grantId: evaluated.grant.id,
       mode,
       ...(existing?.externalId ? { externalId: existing.externalId } : {}),
@@ -2232,20 +2363,25 @@ async function executeAuthorizedExternalAction(
       remoteTool: input.remoteTool,
       action: preEval.grant.action,
       target: preEval.grant.target,
-      operationKey,
+      operationKey: matchedKey,
       attempt: existing,
       args: input.forwardArgs,
       invokeReadOnly: input.invokeReadOnly,
       listServerTools: input.listServerTools,
     });
     if (verdict.status === "found") {
-      const confirmed = await confirmOp(opsFile, operationKey, nowIso, {
-        externalId: verdict.externalId,
-        reconciled: true,
-      });
+      const confirmed = await confirmOp(
+        opsFile,
+        matchedKey,
+        new Date(nowFn()).toISOString(),
+        {
+          externalId: verdict.externalId,
+          reconciled: true,
+        },
+      );
       await syncReminderEffectBestEffort(
         input.auth,
-        operationKey,
+        matchedKey,
         `${confirmed.action} ${confirmed.target} (reconciled)`,
         directory,
       );
@@ -2254,81 +2390,77 @@ async function executeAuthorizedExternalAction(
         idempotent: true,
         reconciled: true,
         alreadyDelivered: true,
-        operationKey,
+        operationKey: matchedKey,
         grantId: evaluated.grant.id,
         mode,
         ...(confirmed.externalId ? { externalId: confirmed.externalId } : {}),
       };
     }
     if (verdict.status === "absent") {
-      await clearAbsentOp(opsFile, operationKey);
-      // После снятия uncertain заново перечитываем и проверяем полномочие (мог прийти отзыв/срок/окно/контекст).
-      const freshGrants = Object.values(
-        (await readGrantsTable(ownerActionAuthFile(directory))).grants,
-      );
-      const freshNow = (options.now ?? Date.now)();
-      const recheck = evaluateOwnerAction(
-        freshGrants,
-        {
-          mode,
-          action: preEval.grant.action,
-          target: preEval.grant.target,
-          context: requestContext,
-          timeZone: effectiveTz,
-        },
-        freshNow,
-        "none",
-        { timeZone: effectiveTz },
-      );
-      if (recheck.decision === "deny") {
-        return {
-          ok: false,
-          isError: true,
-          code: "OWNER_ACTION_DENIED",
-          reason: recheck.reason,
-          mode,
-          action: preEval.grant.action,
-          target: preEval.grant.target,
-          message: recheck.message,
-        };
-      }
+      await clearAbsentOp(opsFile, matchedKey);
     } else {
       return {
         ok: false,
         isError: true,
         code: "OWNER_ACTION_UNCERTAIN",
         reason: "operation_uncertain",
-        operationKey,
+        operationKey: matchedKey,
         grantId: evaluated.grant.id,
         mode,
         message:
-          `External write outcome for operationKey ${operationKey} is uncertain ` +
+          `External write outcome for operationKey ${matchedKey} is uncertain ` +
           `(${verdict.reason ?? "reconciliation unavailable"}); blind repeat is blocked.`,
       };
     }
   }
 
-  // 4. Write-ahead фиксация uncertain ДО обращения к внешнему сервису.
-  const claimed = await claimWriteAheadOp(
+  // 4. Write-ahead фиксация uncertain под ops.lock со свежим перечитыванием полномочий и времени
+  // ДО обращения к внешнему сервису.
+  const claimed = await claimWriteAheadOp({
+    authFile,
     opsFile,
-    {
-      key: operationKey,
-      grantId: preEval.grant.id,
-      action: preEval.grant.action,
-      target: preEval.grant.target,
+    mode,
+    action: input.action,
+    target: input.target,
+    requestContext,
+    explicitKey: input.explicitKey,
+    payloadText: input.payloadText,
+    subject: input.subject,
+    fingerprint,
+    authSlotKey,
+    firingSlot,
+    now: nowFn,
+    timeZone: timeZoneFn,
+  });
+  if (claimed.status === "store_corrupt") {
+    return {
+      ok: false,
+      isError: true,
+      code: "OWNER_ACTION_STORE_CORRUPT",
       mode,
-      fingerprint,
-    },
-    nowIso,
-  );
+      message: `External write blocked: authority store is damaged (${claimed.error}).`,
+    };
+  }
+  if (claimed.status === "denied") {
+    return {
+      ok: false,
+      isError: true,
+      code: "OWNER_ACTION_DENIED",
+      reason: claimed.evaluation.reason,
+      mode,
+      action: input.action,
+      target: input.target,
+      message: claimed.evaluation.message,
+    };
+  }
   if (claimed.status === "existing") {
     if (claimed.attempt.phase === "confirmed") {
       return {
         ok: true,
         idempotent: true,
         alreadyConfirmed: true,
-        operationKey,
-        grantId: preEval.grant.id,
+        operationKey: claimed.attempt.key,
+        grantId: claimed.attempt.grantId,
         mode,
         ...(claimed.attempt.externalId
           ? { externalId: claimed.attempt.externalId }
@@ -2340,12 +2472,15 @@ async function executeAuthorizedExternalAction(
       isError: true,
       code: "OWNER_ACTION_UNCERTAIN",
       reason: "operation_uncertain",
-      operationKey,
-      grantId: preEval.grant.id,
+      operationKey: claimed.attempt.key,
+      grantId: claimed.attempt.grantId,
       mode,
-      message: `External write for operationKey ${operationKey} is already in uncertain phase; blind repeat is blocked.`,
+      message: `External write for operationKey ${claimed.attempt.key} is already in uncertain phase; blind repeat is blocked.`,
     };
   }
+
+  const claimedKey = claimed.attempt.key;
+  const claimedGrantId = claimed.grant.id;
 
   // 5. Вызов внешнего транспорта; любой сбой оставляет на диске uncertain.
   let result: unknown;
@@ -2355,8 +2490,8 @@ async function executeAuthorizedExternalAction(
     const errorMessage = error instanceof Error ? error.message : String(error);
     await markOpUncertainError(
       opsFile,
-      operationKey,
-      new Date((options.now ?? Date.now)()).toISOString(),
+      claimedKey,
+      new Date(nowFn()).toISOString(),
       errorMessage,
     ).catch(() => {});
     return {
@@ -2364,8 +2499,8 @@ async function executeAuthorizedExternalAction(
       isError: true,
       code: "OWNER_ACTION_UNCERTAIN",
       reason: "transport_failed_after_write_ahead",
-      operationKey,
-      grantId: preEval.grant.id,
+      operationKey: claimedKey,
+      grantId: claimedGrantId,
       mode,
       message: `External write failed with uncertain outcome (${errorMessage}); next attempt must reconcile before retrying.`,
     };
@@ -2375,8 +2510,8 @@ async function executeAuthorizedExternalAction(
   if (adapterErr !== null) {
     await markOpUncertainError(
       opsFile,
-      operationKey,
-      new Date((options.now ?? Date.now)()).toISOString(),
+      claimedKey,
+      new Date(nowFn()).toISOString(),
       adapterErr,
     ).catch(() => {});
     return {
@@ -2384,29 +2519,29 @@ async function executeAuthorizedExternalAction(
       isError: true,
       code: "OWNER_ACTION_UNCERTAIN",
       reason: "adapter_error_after_write_ahead",
-      operationKey,
-      grantId: preEval.grant.id,
+      operationKey: claimedKey,
+      grantId: claimedGrantId,
       mode,
-      message: `External adapter reported an error (${adapterErr}); operationKey ${operationKey} stays uncertain to prevent blind duplicates.`,
+      message: `External adapter reported an error (${adapterErr}); operationKey ${claimedKey} stays uncertain to prevent blind duplicates.`,
       result,
     };
   }
 
   // Точка тестирования сбоя сразу после фактической отправки до фиксации confirmed.
   if (options.afterInvokeBeforeConfirm) {
-    await options.afterInvokeBeforeConfirm({ operationKey, result });
+    await options.afterInvokeBeforeConfirm({ operationKey: claimedKey, result });
   }
 
   // 6. Подтверждённый успех → атомарный переход uncertain -> confirmed.
   const confirmed = await confirmOp(
     opsFile,
-    operationKey,
-    new Date((options.now ?? Date.now)()).toISOString(),
+    claimedKey,
+    new Date(nowFn()).toISOString(),
     { externalId: extractExternalId(result) },
   );
   await syncReminderEffectBestEffort(
     input.auth,
-    operationKey,
+    claimedKey,
     `${confirmed.action} ${confirmed.target}`,
     directory,
   );
