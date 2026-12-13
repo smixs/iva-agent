@@ -52,6 +52,22 @@ export interface BrokerProgressEvent {
   readonly isError?: boolean;
 }
 
+export interface McpToolExecutionContext {
+  readonly connectionName: string;
+  readonly remoteTool: string;
+  readonly qualifiedName: string;
+  readonly args: Record<string, unknown>;
+  readonly grant: TurnBrokerGrant;
+  readonly callId: string;
+  readonly server: ConnectedMcpServer;
+  readonly invoke: (
+    toolName?: string,
+    args?: Record<string, unknown>,
+  ) => Promise<unknown>;
+}
+
+export type McpToolExecutor = (ctx: McpToolExecutionContext) => Promise<unknown>;
+
 export interface TurnBrokerGrant {
   readonly token: string;
   readonly sessionId: string;
@@ -81,6 +97,8 @@ const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Manage reminders: add (content text|task, text, at or cron), list, remove (id).",
   reminder_progress:
     "Save/read durable reminder progress: source cursor or completed effect key.",
+  owner_action_auth:
+    "Manage confirmed owner authorities for external write actions: issue, revoke (private owner chat only), or list.",
   schedule:
     "Manage scheduled jobs: add, move, remove, list, run_now (text|task or command, at or cron).",
   send_file:
@@ -292,9 +310,14 @@ export class ToolBroker {
   readonly mcpServers = new Map<string, ConnectedMcpServer>();
   private readonly grants = new Map<string, TurnBrokerGrant>();
   private readonly spillDir: string;
+  private readonly mcpToolExecutor?: McpToolExecutor;
 
-  constructor(options: { readonly spillDir: string }) {
+  constructor(options: {
+    readonly spillDir: string;
+    readonly mcpToolExecutor?: McpToolExecutor;
+  }) {
     this.spillDir = options.spillDir;
+    this.mcpToolExecutor = options.mcpToolExecutor;
     this.cleanupSpillOutputs();
   }
 
@@ -661,11 +684,29 @@ export class ToolBroker {
     // Connected MCP tool: connection__<server>__<tool>
     const mcpTarget = await this.resolveMcpTool(toolName);
     if (mcpTarget) {
-      return mcpTarget.server.callTool(
-        mcpTarget.remoteTool,
-        isRecord(rawArgs) ? rawArgs : {},
-        grant.abortController.signal,
-      );
+      const args = isRecord(rawArgs) ? rawArgs : {};
+      const invoke = (
+        targetTool: string = mcpTarget.remoteTool,
+        targetArgs: Record<string, unknown> = args,
+      ) =>
+        mcpTarget.server.callTool(
+          targetTool,
+          targetArgs,
+          grant.abortController.signal,
+        );
+      if (this.mcpToolExecutor) {
+        return this.mcpToolExecutor({
+          connectionName: mcpTarget.server.name,
+          remoteTool: mcpTarget.remoteTool,
+          qualifiedName: toolName,
+          args,
+          grant,
+          callId,
+          server: mcpTarget.server,
+          invoke,
+        });
+      }
+      return invoke();
     }
 
     const tool = this.tools.get(toolName);

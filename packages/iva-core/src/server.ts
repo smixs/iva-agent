@@ -406,7 +406,10 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   }
 
   const sessions = new SessionManager(join(dataDir, "sessions"));
-  const broker = new ToolBroker({ spillDir: join(dataDir, "tool-outputs") });
+  const broker = new ToolBroker({
+    spillDir: join(dataDir, "tool-outputs"),
+    mcpToolExecutor: app.agentConfig.mcpToolExecutor,
+  });
   for (const [name, tool] of app.tools.entries()) broker.registerTool(name, tool);
   for (const [name, def] of app.mcpConnections.entries()) {
     broker.registerMcpServer(createMcpConnectionClient(name, def));

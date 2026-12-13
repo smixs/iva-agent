@@ -111,10 +111,18 @@ function serviceAuth(
     validTelegramBotId(rawBotId) && rawBotId !== primaryBotId
       ? rawBotId
       : undefined;
+  const rawReminderId = request.headers.get("x-iva-reminder-id")?.trim();
+  const reminderId =
+    (turn === "reminder" || turn === "signal") &&
+    rawReminderId !== undefined &&
+    /^[A-Za-z0-9._:@/-]{1,120}$/u.test(rawReminderId)
+      ? rawReminderId
+      : undefined;
   const attributes: Record<string, string> = {
     iva_turn: turn,
     iva_max_input_tokens: String(TURN_MAX_INPUT_TOKENS),
     ...(colleagueBotId === undefined ? {} : { bot_id: colleagueBotId }),
+    ...(reminderId === undefined ? {} : { iva_reminder_id: reminderId }),
   };
   if (turn !== "helper") return { ...SERVICE_AUTH, attributes };
   const id = request.headers.get("x-iva-helper");

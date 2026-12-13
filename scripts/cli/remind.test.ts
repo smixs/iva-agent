@@ -223,7 +223,7 @@ void test("a failed agent turn sends the raw Reminder once", async () => {
   assert.equal(remind.prompts.length, 1);
   assert.match(
     remind.prompts[0],
-    /Reminder fired[\s\S]*Do not send anything yourself/u,
+    /Reminder fired[\s\S]*Do not send the final answer yourself/u,
   );
   assert.deepEqual(remind.sent, [
     [

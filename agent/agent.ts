@@ -21,6 +21,7 @@ import { stepUsageLabel } from "./lib/usage-tap.js";
 import { compactionThresholdPercent } from "./lib/compaction.js";
 import { chatModelSeesImages } from "./vision.js";
 import { turnStepPolicyForTurn } from "./lib/turn-steps.ts";
+import { executeMcpToolWithOwnerAuthority } from "./lib/owner-action-auth.ts";
 
 export function stepModelChoice(
   ctx: Parameters<typeof usesHelperModel>[0] & { session: { id: string } },
@@ -132,4 +133,5 @@ export default defineAgent({
     turnStepPolicy: turnStepPolicyForTurn,
     maxInputTokensPerSession: false,
   },
+  mcpToolExecutor: executeMcpToolWithOwnerAuthority,
 });

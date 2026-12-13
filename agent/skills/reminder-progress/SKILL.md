@@ -46,5 +46,5 @@ Use `pending` when the boundary is partial. When reading fails, call the same to
 }
 ```
 
-If the process can die between the write and this record, the same key is what lets the next attempt collapse into one real-world effect or verify the outcome before trying. If `alreadyRecorded` is true, continue without repeating that action.
+If the process can die between the write and this record, the same key is what lets the next attempt collapse into one real-world effect or verify the outcome before trying. If `alreadyRecorded` is true, continue without repeating that action. External write tools guarded by Owner action authority (ADR-0039) also persist write-ahead `uncertain` / `confirmed` operation keys in `data/owner-action-ops.json` and reconcile before any repeat; pass a stable `operation_key` when calling an authorized external write tool so code can deduplicate and sync its effect key automatically.
 4. Finish with every source either checked or explicitly left with a durable `failed`/`pending` cursor. The final text says what was done and what remains; the code delivers that final text.

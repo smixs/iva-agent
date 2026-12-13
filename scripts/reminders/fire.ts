@@ -61,6 +61,7 @@ import {
   formatReminderProgressForPrompt,
   readReminderProgress,
 } from "#lib/reminder-progress.ts";
+import { formatOwnerActionAuthoritySummary } from "#lib/owner-action-auth.ts";
 import { formatZoned } from "#lib/zoned-time.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
 import {
@@ -416,6 +417,7 @@ function replyOf(
 const clientFor = (row: Reminder, env: NodeJS.ProcessEnv) =>
   reminderClientOptions(env, isSignal(row) ? "signal" : "reminder", {
     botId: row.chat?.botId ?? null,
+    reminderId: row.id,
   });
 
 /** Один ход агента по тексту напоминания. Любой его провал отдаётся причиной словами. */
@@ -441,13 +443,17 @@ async function agentOutcome(
   };
 
   try {
-    const savedProgress = await readReminderProgress(row.id);
+    const [savedProgress, ownerAuthority] = await Promise.all([
+      readReminderProgress(row.id),
+      formatOwnerActionAuthoritySummary({ nowMs: deps.now(), timeZone: tz }),
+    ]);
     const prompt = reminderPrompt(
       {
         id: row.id,
         text: row.text,
         scheduledAt: formatZoned(row.firedAt ?? row.nextRunAtMs, tz),
         allowQuiet,
+        ownerAuthority,
         ...(savedProgress === null
           ? {}
           : { progress: formatReminderProgressForPrompt(savedProgress) }),

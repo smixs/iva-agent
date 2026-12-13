@@ -352,11 +352,11 @@ test("an unread chat older than staleMinutes wakes the model once and is deliver
   assert.match(h.prompts[0] ?? "", /- tg:1 from Иван: 2 unread/u);
   assert.match(h.prompts[0] ?? "", /Follow the watch skill/u);
   assert.match(h.prompts[0] ?? "", /Return QUIET/u);
-  assert.match(h.prompts[0] ?? "", /Do not send anything yourself/u);
-  // Запись в Telegram запрещена, чтение разрешено: «no Telegram tools» модель читала как запрет на чтение.
+  assert.match(h.prompts[0] ?? "", /Do not send the final answer yourself/u);
+  // ADR-0039: автодоставка итога через Outbox отделена от внешних записей по Owner action authority; чтение разрешено.
   assert.match(
     h.prompts[0] ?? "",
-    /no Telegram tool that writes \(send, reply, forward, edit, delete, react, mark read\)/u,
+    /External write tools \(Telegram send, reply, forward, edit, delete, react, mark read, send_file; mail send\/reply\) are allowed only under an active confirmed Owner action authority/u,
   );
   assert.match(
     h.prompts[0] ?? "",

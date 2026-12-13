@@ -47,23 +47,33 @@ export type ReminderClientOptions = {
   readonly headers?: Readonly<Record<string, string>>;
 };
 
-/** Заголовки вида хода и бота-коллеги; пустой набор заголовков опускается. */
+/** Заголовки вида хода, напоминания и бота-коллеги; пустой набор заголовков опускается. */
 function turnHeaders(
   turn: ReminderTurnKind | undefined,
   botId: string | null | undefined,
+  reminderId: string | null | undefined,
 ):
   | { readonly headers: Readonly<Record<string, string>> }
   | Record<never, never> {
   const headers: Record<string, string> = {};
   if (turn !== undefined) headers["x-iva-turn"] = turn;
   if (validTelegramBotId(botId)) headers[TELEGRAM_BOT_ID_HEADER] = botId;
+  if (
+    typeof reminderId === "string" &&
+    /^[A-Za-z0-9._:@/-]{1,120}$/u.test(reminderId)
+  ) {
+    headers["x-iva-reminder-id"] = reminderId;
+  }
   return Object.keys(headers).length === 0 ? {} : { headers };
 }
 
 export function reminderClientOptions(
   env: NodeJS.ProcessEnv,
   turn?: ReminderTurnKind,
-  options?: { readonly botId?: string | null },
+  options?: {
+    readonly botId?: string | null;
+    readonly reminderId?: string | null;
+  },
 ): ReminderClientOptions {
   const bearer = String(env.ASSISTANT_BEARER ?? "").trim();
   if (!bearer) throw new Error("ASSISTANT_BEARER is missing — run: iva doctor");
@@ -72,7 +82,7 @@ export function reminderClientOptions(
   return {
     host,
     auth: { bearer: () => Promise.resolve(bearer) },
-    ...turnHeaders(turn, options?.botId),
+    ...turnHeaders(turn, options?.botId, options?.reminderId),
   };
 }
 
@@ -203,6 +213,8 @@ export type ReminderFire = {
   readonly allowQuiet?: boolean;
   /** Компактный durable прогресс прежних ходов этой же строки для возобновления. */
   readonly progress?: string;
+  /** Необязательная сводка активных полномочий владельца из единого модуля (ADR-0039). */
+  readonly ownerAuthority?: string;
 };
 
 /**
@@ -247,9 +259,10 @@ export function reminderPrompt(
         "Start from it. Do not repeat an effect whose key is already recorded; do not re-read a done source before its saved cursor unless overlap is needed for correctness. " +
         "A source missing from this state needs its first cursor; one marked pending or failed has an unchecked gap from its cursor and must be checked. ") +
     `Write it ${writtenInLanguage(tr)}. ` +
-    "Do not send anything yourself: no rich messages and no Telegram tool that writes " +
-    "(send, reply, forward, edit, delete, react, mark read). " +
+    "Do not send the final answer yourself: code delivers your final text to the owner's chat via Outbox (no rich messages in place of the final answer). " +
+    "External Telegram write tools (send, reply, forward, edit, delete, react, mark read, send_file) are allowed only under an active confirmed Owner action authority (action, target, time window and expiry), verified by code on every call; without a matching active authority, external writes are blocked. " +
     "Reading Telegram with the read-only tools of telegram-userbot (history, search, chat list) is allowed. " +
+    (fire.ownerAuthority === undefined ? "" : `${fire.ownerAuthority} `) +
     'Do not set new reminders in this turn (remind {action: "add"} is forbidden); ' +
     "list and remove are allowed."
   );
