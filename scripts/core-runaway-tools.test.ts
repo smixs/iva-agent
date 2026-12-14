@@ -3,19 +3,31 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { ToolBroker } from "eve/core/tool-broker";
 import { runToolLoop } from "eve/core/tool-loop";
 
-test("T3128: runaway guard keeps tool schemas and disables selection with toolChoice none", async (t) => {
+process.env.MODEL_PROVIDER = "ollama";
+const { makeTextModel, withReplayableReasoning } =
+  await import("../agent/provider.ts");
+
+async function finalCall(t: TestContext, provider: "codex" | "claude") {
   const dir = mkdtempSync(join(tmpdir(), "iva-runaway-tools-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const calls: Array<{
     readonly tools?: unknown;
     readonly toolChoice?: unknown;
   }> = [];
-  const model = new MockLanguageModelV4({
+  const model = withReplayableReasoning(
+    makeTextModel({
+      provider,
+      model: "test",
+      chatModelSeesImages: () => Promise.resolve(false),
+    }),
+    false,
+  );
+  const mock = new MockLanguageModelV4({
     doStream: (options) => {
       calls.push({
         tools: options.tools,
@@ -43,6 +55,8 @@ test("T3128: runaway guard keeps tool schemas and disables selection with toolCh
       });
     },
   });
+  // Use the capability of the fully wrapped model without contacting the provider.
+  Object.assign(model, { doStream: mock.doStream.bind(mock) });
   const broker = new ToolBroker({ spillDir: dir });
   broker.registerTool("side_effect", {
     __eveKind: "tool",
@@ -82,10 +96,21 @@ test("T3128: runaway guard keeps tool schemas and disables selection with toolCh
 
   assert.equal(result.finishReason, "stop");
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0]?.toolChoice, { type: "none" });
+  return calls[0];
+}
+
+test("the final guard step omits tools when the subscription ignores tool choice", async (t) => {
+  const call = await finalCall(t, "claude");
+  assert.deepEqual(call.tools ?? [], []);
+  assert.notDeepEqual(call.toolChoice, { type: "none" });
+});
+
+test("the final guard step keeps Codex schemas with tool choice none", async (t) => {
+  const call = await finalCall(t, "codex");
+  assert.deepEqual(call.toolChoice, { type: "none" });
   assert.ok(
-    Array.isArray(calls[0]?.tools) &&
-      calls[0].tools.some(
+    Array.isArray(call.tools) &&
+      call.tools.some(
         (tool) => (tool as { name?: unknown }).name === "side_effect",
       ),
     "the final guard request keeps the same tool schemas on the wire",

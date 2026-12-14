@@ -13,7 +13,10 @@ over the warning becomes stronger, but the soft ceiling still does not cut the t
 
 The protection against a looping model is separate: a hard runaway-insurance step,
 derived as `ceiling + coyoteSteps + runawayMarginSteps`. Only that step removes
-tools and asks for the partial outcome. Its completion carries
+executable tools and asks for the partial outcome. By default it omits all tool
+schemas. A provider verified to honor `tool_choice: "none"` (Codex) may retain
+the schemas for prefix reuse, without execution handlers. Claude by subscription
+ignores tool choice and receives no schemas. The step's completion carries
 `turn.completed.reason = "runaway-protection"`, so the turn never ends with dangling
 tool calls. The owner's `/stop` is unchanged. The 4,000,000 input-token marker is
 outside this decision and unchanged.

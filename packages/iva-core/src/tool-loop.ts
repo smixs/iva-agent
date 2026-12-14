@@ -444,7 +444,7 @@ function isRetryableError(error: unknown): boolean {
 
 function buildAiSdkToolSet(
   broker: ToolBroker,
-  grant: TurnBrokerGrant,
+  grant: TurnBrokerGrant | undefined,
   specs: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[],
 ): ToolSet {
   const toolSet: ToolSet = {};
@@ -457,7 +457,7 @@ function buildAiSdkToolSet(
     // AI SDK treats a tool without execute as a client-side call: the step ends with
     // the assistant tool-call in responseMessages, and the server parks the turn there.
     const tool =
-      spec.name === "ask_question"
+      !grant || spec.name === "ask_question"
         ? base
         : {
             ...base,
@@ -705,8 +705,14 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     // Only the runaway protection owns a final tool-free step. The soft ceiling itself
     // warns and leaves tools available; a fresh policy can arrive on every turn.
     const protectionStep = stepIndex + 1 >= hardSteps;
-    const toolSpecs = await broker.listTools({ compact: false });
-    const aiTools = buildAiSdkToolSet(broker, grant, toolSpecs);
+    // A provider may ignore toolChoice. Only an explicit opt-in can keep schemas
+    // on the final request, and even then no tool gets an execution grant.
+    const keepSchemas =
+      typeof stepModel.model === "object" &&
+      "supportsToolChoiceNone" in stepModel.model &&
+      stepModel.model.supportsToolChoiceNone === true;
+    const toolSpecs = protectionStep && !keepSchemas ? [] : await broker.listTools({ compact: false });
+    const aiTools = buildAiSdkToolSet(broker, protectionStep ? undefined : grant, toolSpecs);
     const ceilingNote = protectionStep
       ? runawayProtectionNote(stepIndex + 1)
       : stepCeilingNote(stepPolicy, stepIndex + 1);
@@ -746,7 +752,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               system: input.systemPrompt,
               messages: callMessages,
               tools: aiTools,
-              toolChoice: protectionStep ? "none" : "auto",
+              toolChoice: protectionStep && keepSchemas ? "none" : "auto",
               abortSignal: grant.abortController.signal,
               onToolExecutionStart: () => {
                 toolExecuted = true;

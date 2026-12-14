@@ -895,7 +895,7 @@ export function makeTextModel(options: {
 }) {
   const targetProvider = options.provider ?? providerName;
   const targetModel = options.model ?? providerConfig.textModel;
-  return wrapLanguageModel({
+  const model = wrapLanguageModel({
     model: makeBareTextModel(
       targetModel,
       options.sessionId,
@@ -917,6 +917,10 @@ export function makeTextModel(options: {
       // prettier-ignore
       ...(process.env.IVA_LIVE_WIRE === "1" ? [liveWireObserver(targetModel)] : []),
     ],
+  });
+  // Only the Codex route has a verified tool_choice=none wire contract.
+  return Object.assign(model, {
+    supportsToolChoiceNone: targetProvider === "codex",
   });
 }
 
@@ -1244,13 +1248,16 @@ export function reasoningReplayMiddleware(
 
 /** Оборачивает текстовую модель правилом возврата рассуждения активного вендора. */
 export function withReplayableReasoning(
-  model: WrappableModel,
+  model: WrappableModel & { readonly supportsToolChoiceNone?: boolean },
   replays: boolean = MODEL_PROVIDERS[providerName].replaysReasoning &&
     (providerName !== "opencode" ||
       providerConfig.opencodeProtocol === "chat-completions"),
 ): WrappableModel {
-  return wrapLanguageModel({
+  const wrapped = wrapLanguageModel({
     model,
     middleware: reasoningReplayMiddleware(replays),
+  });
+  return Object.assign(wrapped, {
+    supportsToolChoiceNone: model.supportsToolChoiceNone,
   });
 }
