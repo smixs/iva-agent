@@ -86,6 +86,11 @@ const CHILD = `
   // Двойник eve: ход идёт и молчит, пока сервис не остановят.
   const response = Object.assign(
     (async function* () {
+      // Настоящий ход держит процесс открытым соединением с eve. Пустой промис держит
+      // только await, не цикл событий: без живой ручки Node выйдет с кодом 13 (unsettled
+      // top-level await) до SIGTERM. Раньше процесс держал таймер сторожа тишины
+      // reminder-turn.ts, его убрал 9f7bb90f (T2455); таймер здесь — ручка соединения.
+      setInterval(() => {}, 60_000);
       writeFileSync(process.env.R284_CLAIMED, "claimed");
       await new Promise(() => {});
     })(),
@@ -138,15 +143,25 @@ async function reminderStoppedBySignal(row: string, chatKey: string) {
   const exited = new Promise<NodeJS.Signals | number | null>((resolve) =>
     child.on("exit", (code, signal) => resolve(signal ?? code)),
   );
-  for (let attempt = 0; !existsSync(claimed); attempt++) {
-    assert.ok(attempt < 600, `ребёнок не взял чат: ${stderr}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  try {
+    for (let attempt = 0; !existsSync(claimed); attempt++) {
+      assert.ok(attempt < 600, `ребёнок не взял чат: ${stderr}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const during = status.getChatStatus(chatKey);
+    assert.equal(during?.status, "running");
+    assert.equal(during?.sessionId, "reminder-session");
+    child.kill("SIGTERM");
+    assert.equal(await exited, "SIGTERM", stderr);
+  } finally {
+    // Упавшая проверка до SIGTERM оставила бы ребёнка с бессрочным таймером двойника
+    // eve: прогон висел бы вместо красного итога. Останавливаем и ждём выход, исходная
+    // ошибка уходит дальше без подмены.
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await exited;
+    }
   }
-  const during = status.getChatStatus(chatKey);
-  assert.equal(during?.status, "running");
-  assert.equal(during?.sessionId, "reminder-session");
-  child.kill("SIGTERM");
-  assert.equal(await exited, "SIGTERM", stderr);
 }
 
 void test("NoRetryOfClosedTurn: restart mid reminder turn after an answered owner turn offers no retry (R284)", async () => {
