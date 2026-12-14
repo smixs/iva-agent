@@ -13,7 +13,7 @@
 \*    раза: write-ahead uncertain до отправки, слепого повтора из uncertain нет.
 \* 4. Автодоставка итогового ответа владельцу независима от полномочия на внешнее
 \*    действие и всегда проходит outbound-Gate.
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 
 CONSTANTS Modes, Actions, Targets, Windows, MaxClock, Mutant
 
@@ -32,7 +32,13 @@ ASSUME Mutant \in {
   "escalation",
   "blind-retry",
   "conflate-autodelivery",
-  "mode-flat-ban"
+  "mode-flat-ban",
+  "chat-swallows-helper",
+  "same-helper-duplicate",
+  "date-sticky",
+  "overnight-sticky",
+  "grant-window",
+  "different-night"
 }
 
 None == "none"
@@ -91,7 +97,7 @@ TypeOK ==
   /\ autoGated \in BOOLEAN
   /\ AuthorityPhase \in {None, "active", "revoked", "expired"}
 
-Init ==
+AuthInit ==
   /\ grantState = None
   /\ grantOrigin = None
   /\ grantAction = None
@@ -328,7 +334,7 @@ AutoDeliverySend ==
        unconfirmedDelivered, warningJournal, warningOutbox, warningCount, autoGated
      >>
 
-Next ==
+AuthNext ==
   \/ IssueByOwnerChat
   \/ RevokeByOwner
   \/ \E m \in Modes, src \in {"untrusted", "bg_mode"} :
@@ -344,7 +350,6 @@ Next ==
   \/ AutoDeliveryGate
   \/ AutoDeliverySend
 
-Spec == Init /\ [][Next]_vars
 
 ----------------------------------------------------------------------------
 \* Инварианты архитектурного контракта после поправки T3133:
@@ -385,4 +390,152 @@ NoUnconfirmedWarnedReconcile ==
      /\ warningCount = 1
      /\ autoState = "delivered"
      /\ autoGated )
+
+\* Переход с журнала 0.5.17. Old.createdHour берётся из createdAt в зоне полномочия.
+NoDay == "no-day"
+NoWindow == "no-window"
+NoId == "no-id"
+
+Old(kind, day, startHour, endHour, window, id) ==
+  [kind |-> kind, day |-> day, createdHour |-> startHour, startHour |-> startHour, endHour |-> endHour, window |-> window, id |-> id]
+
+Turn(kind, day, hour, window, id) ==
+  [kind |-> kind, day |-> day, hour |-> hour, minute |-> 0, window |-> window, id |-> id]
+
+Night(startHour, endHour, createdHour) ==
+  [Old("hours", "d14", startHour, endHour, NoWindow, NoId) EXCEPT !.createdHour = createdHour]
+
+Scenario(old, turn, same) ==
+  [old |-> old, turn |-> turn, same |-> same]
+
+Scenarios == {
+  \* Интервальный календарный слот узнаётся в свой час.
+  Scenario(Old("hours", "d14", 8, 11, NoWindow, NoId), Turn("chat", "d14", 9, "morning", NoId), TRUE),
+  Scenario(Old("hours", "d14", 13, 17, NoWindow, NoId), Turn("chat", "d14", 14, "day", NoId), TRUE),
+  \* Тот же текст вне интервала — другая операция.
+  Scenario(Old("hours", "d14", 8, 11, NoWindow, NoId), Turn("chat", "d14", 14, "day", NoId), FALSE),
+  \* Новый местный день начинает новую операцию даже внутри ночного интервала.
+  Scenario(Old("hours", "d14", 23, 5, NoWindow, NoId), Turn("chat", "d15", 1, "night", NoId), FALSE),
+  Scenario(Old("hours", "d14", 23, 5, NoWindow, NoId), Turn("chat", "d15", 23, "evening", NoId), FALSE),
+  \* Голая дата действует только до конца своей локальной даты.
+  Scenario(Old("date", "d14", 0, 0, NoWindow, NoId), Turn("chat", "d14", 15, "day", NoId), TRUE),
+  Scenario(Old("date", "d14", 0, 0, NoWindow, NoId), Turn("chat", "d15", 9, "morning", NoId), FALSE),
+  Scenario(Old("date", "d14", 0, 0, NoWindow, NoId), Turn("chat", "d20", 9, "morning", NoId), FALSE),
+  \* Слот окна чата узнаёт только то же окно того же дня.
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), Turn("chat", "d14", 9, "morning", NoId), TRUE),
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), Turn("chat", "d14", 15, "day", NoId), FALSE),
+  \* Запись чата не поглощает отдельное поручение helper/reminder даже с тем же текстом.
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), Turn("helper", "d14", 9, "morning", "h1"), FALSE),
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), Turn("reminder", "d14", 9, "morning", "r1"), FALSE),
+  \* Отдельные ходы совпадают только по своему виду и id.
+  Scenario(Old("helper", NoDay, 0, 0, NoWindow, "h1"), Turn("helper", "d14", 9, "morning", "h1"), TRUE),
+  Scenario(Old("helper", NoDay, 0, 0, NoWindow, "h1"), Turn("helper", "d14", 9, "morning", "h2"), FALSE),
+  Scenario(Old("helper", NoDay, 0, 0, NoWindow, "h1"), Turn("chat", "d14", 9, "morning", NoId), FALSE),
+  Scenario(Old("reminder", NoDay, 0, 0, NoWindow, "r1"), Turn("reminder", "d14", 9, "morning", "r1"), TRUE),
+  Scenario(Old("fire", NoDay, 0, 0, NoWindow, "f1"), Turn("fire", "d14", 9, "morning", "f1"), TRUE),
+  \* Фактическое окно хода и границы местной даты (D6364).
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), [Turn("chat", "d14", 9, "morning", NoId) EXCEPT !.minute = 30], TRUE),
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), [Turn("chat", "d14", 11, "morning", NoId) EXCEPT !.minute = 59], TRUE),
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), Turn("chat", "d14", 12, "day", NoId), FALSE),
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), Turn("chat", "d14", 19, "evening", NoId), FALSE),
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), Turn("chat", "d14", 20, "evening", NoId), FALSE),
+  Scenario(Night(22, 3, 1), [Turn("chat", "d14", 1, "night", NoId) EXCEPT !.minute = 30], TRUE),
+  Scenario(Night(22, 3, 1), Turn("chat", "d14", 23, "evening", NoId), FALSE),
+  Scenario(Night(22, 3, 1), Turn("chat", "d15", 1, "night", NoId), FALSE),
+  Scenario(Night(23, 5, 23), [Turn("chat", "d14", 23, "evening", NoId) EXCEPT !.minute = 59], TRUE),
+  Scenario(Night(23, 5, 23), Turn("chat", "d15", 0, "night", NoId), FALSE),
+  Scenario(Night(22, 3, 1), Turn("chat", "d14", 3, "night", NoId), FALSE),
+  Scenario(Old("window", "d14", 0, 0, "morning", NoId), Turn("chat", "d15", 9, "morning", NoId), FALSE),
+  Scenario(Old("hours", "d14", 8, 11, NoWindow, NoId), Turn("chat", "d15", 9, "morning", NoId), FALSE)
+}
+
+HourInInterval(hour, startHour, endHour) ==
+  IF startHour < endHour
+    THEN hour >= startHour /\ hour < endHour
+    ELSE hour >= startHour \/ hour < endHour
+
+BaseMatches(old, turn) ==
+  IF turn.kind # "chat"
+    THEN old.kind = turn.kind /\ old.id = turn.id
+    ELSE IF old.kind \in {"helper", "reminder", "fire"}
+      THEN FALSE
+      ELSE IF old.kind = "date"
+        THEN old.day = turn.day
+        ELSE IF old.kind = "window"
+          THEN old.day = turn.day /\ old.window = turn.window
+          ELSE IF old.kind = "hours"
+            THEN
+              /\ HourInInterval(turn.hour, old.startHour, old.endHour)
+              /\ old.day = turn.day
+              /\ (old.startHour > old.endHour =>
+                    (old.createdHour < old.endHour) = (turn.hour < old.endHour))
+            ELSE FALSE
+
+Matches(old, turn) ==
+  IF Mutant = "grant-window" /\ old.kind = "window" /\ turn.kind = "chat" /\ old.day = turn.day
+    THEN TRUE
+  ELSE IF Mutant = "different-night" /\ old.kind = "hours" /\ turn.kind = "chat"
+          /\ old.startHour > old.endHour /\ old.day = turn.day
+          /\ HourInInterval(turn.hour, old.startHour, old.endHour)
+    THEN TRUE
+  ELSE IF Mutant = "chat-swallows-helper" /\ turn.kind # "chat" /\ old.kind \in {"date", "window", "hours"}
+    THEN TRUE
+    ELSE IF Mutant = "same-helper-duplicate" /\ old.kind = "helper" /\ turn.kind = "helper" /\ old.id = turn.id
+      THEN FALSE
+      ELSE IF Mutant = "date-sticky" /\ old.kind = "date" /\ turn.kind = "chat"
+        THEN TRUE
+        ELSE IF Mutant = "overnight-sticky" /\ old.kind = "hours" /\ turn.kind = "chat" /\ turn.day # old.day /\ HourInInterval(turn.hour, old.startHour, old.endHour)
+          THEN TRUE
+          ELSE BaseMatches(old, turn)
+
+VARIABLES scenario, entries, done
+
+journalVars == <<scenario, entries, done>>
+
+JournalTypeOK ==
+  /\ scenario \in Scenarios
+  /\ entries \in SUBSET {"old", "new"}
+  /\ "old" \in entries
+  /\ done \in BOOLEAN
+
+JournalInit ==
+  \E s \in Scenarios:
+    /\ scenario = s
+    /\ entries = {"old"}
+    /\ done = FALSE
+
+Migrate ==
+  /\ done = FALSE
+  /\ done' = TRUE
+  /\ IF Matches(scenario.old, scenario.turn)
+       THEN entries' = entries
+       ELSE entries' = entries \cup {"new"}
+  /\ UNCHANGED scenario
+
+\* Две начальные ситуации в одной модели. Переход со старого журнала
+\* проверяем отдельно от перебора всех состояний текущей операции.
+Init ==
+  /\ AuthInit
+  /\ \/ /\ scenario = [same |-> FALSE]
+        /\ entries = {}
+        /\ done = FALSE
+     \/ JournalInit
+
+Next ==
+  IF entries = {}
+    THEN AuthNext /\ UNCHANGED journalVars
+    ELSE Migrate /\ UNCHANGED vars
+
+Spec == Init /\ [][Next]_<<vars, journalVars>>
+JournalSpec == (AuthInit /\ JournalInit) /\ [][Next]_<<vars, journalVars>>
+JournalWellFormed == IF entries = {} THEN ~done ELSE JournalTypeOK
+
+\* Одна операция после перехода не порождает вторую запись.
+NoDuplicateEntry ==
+  scenario.same => Cardinality(entries) <= 1
+
+\* Операция другого дня, окна, вида или id не может быть поглощена старой записью.
+DifferentOperationWritten ==
+  done => (~scenario.same => Cardinality(entries) = 2)
+
 ====

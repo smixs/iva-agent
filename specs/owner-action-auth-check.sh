@@ -14,7 +14,7 @@ if ! java -version >/dev/null 2>&1; then
     if [ -x "$jbin/java" ]; then PATH="$jbin:$PATH"; export PATH; break; fi
   done
 fi
-META=$(mktemp -d) || exit 2
+META=$(mktemp -d "${TMPDIR:-/tmp}/owner-action-auth-tlc.XXXXXX") || exit 2
 trap 'rm -rf "$META"' EXIT
 failed=0
 check() {
@@ -45,4 +45,10 @@ check OwnerActionAuth-mut-blind-retry NoDuplicateDelivery
 check OwnerActionAuth-mut-conflate-autodelivery AutoDeliveryIndependent
 check OwnerActionAuth-mut-mode-flat-ban NoDuplicateDelivery
 check OwnerActionAuth-witness-bg-reconcile NoUnconfirmedWarnedReconcile
+check OwnerActionAuth-mut-chat-swallows-helper DifferentOperationWritten
+check OwnerActionAuth-mut-same-helper-duplicate NoDuplicateEntry
+check OwnerActionAuth-mut-date-sticky DifferentOperationWritten
+check OwnerActionAuth-mut-overnight-sticky DifferentOperationWritten
+check OwnerActionAuth-mut-grant-window DifferentOperationWritten
+check OwnerActionAuth-mut-different-night DifferentOperationWritten
 exit "$failed"
