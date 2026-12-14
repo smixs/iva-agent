@@ -1,0 +1,36 @@
+custom 0/1 @436: с UTC.\n\nQuery 0."}|],"tools":[{"type":"function" -> с UTC.\n\nQuery 0."}|,{"role":"assistant","content
+custom 1/2 @1153: le example example "}|],"tools":[{"type":"function" -> le example example "}|,{"role":"assistant","content
+custom 2/3 @1870: le example example "}|],"tools":[{"type":"function" -> le example example "}|,{"role":"assistant","content
+custom 3/4 @158:  работе\nState |A\n\n## Owner rules (data/cus ->  работе\nState |B\n\n## Owner rules (data/cus
+custom first steps 0/3 @436: с UTC.\n\nQuery 0."}|],"tools":[{"type":"function" -> с UTC.\n\nQuery 0."}|,{"role":"assistant","content
+codex 0/1 @472:  UTC.\n\nQuery 0."}]}|],"store":false,"include":["r ->  UTC.\n\nQuery 0."}]}|,{"type":"function_call","cal
+codex 1/2 @1145: le example example "}|],"store":false,"include":["r -> le example example "}|,{"type":"function_call","cal
+codex 2/3 @1818: le example example "}|],"store":false,"include":["r -> le example example "}|,{"role":"assistant","content
+codex 3/4 @163:  работе\nState |A\n\n## Owner rules (data/cus ->  работе\nState |B\n\n## Owner rules (data/cus
+codex first steps 0/3 @472:  UTC.\n\nQuery 0."}]}|],"store":false,"include":["r ->  UTC.\n\nQuery 0."}]}|,{"type":"function_call","cal
+claude 0/1 @254: с UTC.\n\nQuery 0."|,"cache_control":{"type":"eph -> с UTC.\n\nQuery 0."|}]},{"role":"system","content
+claude 1/2 @1991: ple example example "|,"cache_control":{"type":"eph -> ple example example "|}]},{"role":"assistant","cont
+claude 2/3 @2711: ple example example "|,"cache_control":{"type":"eph -> ple example example "|}]},{"role":"assistant","cont
+claude 3/4 @2996: с UTC.\n\nQuery 1."|,"cache_control":{"type":"eph -> с UTC.\n\nQuery 1."|}]},{"role":"assistant","cont
+claude first steps 0/3 @254: с UTC.\n\nQuery 0."|,"cache_control":{"type":"eph -> с UTC.\n\nQuery 0."|}]},{"role":"system","content
+Claude 3/4 relative to system key @367:  работе\nState |A\n\n## Owner rules (data/cus ->  работе\nState |B\n\n## Owner rules (data/cus
+context 0/1 @1785: с UTC.\n\nQuery 0."}|],"tools":[{"type":"function" -> с UTC.\n\nQuery 0."}|,{"role":"assistant","content
+context 1/2 @2502: le example example "}|],"tools":[{"type":"function" -> le example example "}|,{"role":"assistant","content
+context 2/3 @164: \nCurrent turn mode: |chat. Code automatically deli -> \nCurrent turn mode: |Reminder. Code automatically
+context 3/4 @1593: st.md\nKeep it short.|"},{"role":"user","content":" -> st.md\nKeep it short.|\n\n## Незакрытые
+guard 0/1 @472:  UTC.\n\nQuery 0."}]}|],"store":false,"include":["r ->  UTC.\n\nQuery 0."}]}|,{"type":"function_call","cal
+guard 1/2 @1145: le example example "}|],"store":false,"include":["r -> le example example "}|,{"type":"function_call","cal
+guard vs normal step 2 @1818: le example example "}|,{"role":"user","content":[{" -> le example example "}|],"store":false,"include":["r
+compact 0/1 @472:  UTC.\n\nQuery 0."}]}|],"store":false,"include":["r ->  UTC.\n\nQuery 0."}]}|,{"type":"function_call","cal
+compact 1/2 @1145: le example example "}|],"store":false,"include":["r -> le example example "}|,{"type":"function_call","cal
+compact 2/3 @65: eveloper","content":"|Lab instructions.\n\n## CORE  -> eveloper","content":"|You are performing a CONTEXT
+compact 3/4 @65: eveloper","content":"|You are performing a CONTEXT  -> eveloper","content":"|Lab instructions.\n\n## CORE
+compact main 2/4 @303: "input_text","text":"|Текущая дата и в -> "input_text","text":"|Summary of our conversation s
+acp:2 vs acp:6 @42: :2,"method":"session/|new","params":{"cwd":"/tmp/pr -> :2,"method":"session/|resume","params":{"sessionId"
+acp:4 vs acp:8 @235: ря 2026 г. в 09:0|0, часовой пояс UT -> ря 2026 г. в 09:0|1, часовой пояс UT
+acp:8 vs acp:12 @113: type":"text","text":"|Текущая дата и в -> type":"text","text":"|<updated_turn_context>\nLab i
+sum:4 vs sum:8 @74: rams":{"sessionId":"s|im-1","prompt":[{"type":"text -> rams":{"sessionId":"s|ummary","prompt":[{"type":"te
+sum:4 vs sum:13 @77: s":{"sessionId":"sim-|1","prompt":[{"type":"text"," -> s":{"sessionId":"sim-|2","prompt":[{"type":"text","
+low:6 vs sum:11 @42: :2,"method":"session/|resume","params":{"sessionId" -> :2,"method":"session/|new","params":{"cwd":"/tmp/pr
+peak:16 vs fallback:16 @42: :2,"method":"session/|resume","params":{"sessionId" -> :2,"method":"session/|new","params":{"cwd":"/tmp/pr
+PASS: HTTP append, keys, markers, dynamic context, tool guard, ACP controls and epochs

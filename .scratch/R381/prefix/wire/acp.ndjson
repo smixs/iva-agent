@@ -1,0 +1,12 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"iva","version":"1.0.0"}}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/tmp/prefix.XXXXXXXX","mcpServers":[],"_meta":{"antigravity":{"systemPrompt":{"append":"Lab instructions.\n\n## CORE — кто пользователь и что в работе\nState A\n\n## Owner rules (data/custom/agent/instructions/)\n### test.md\nKeep it short."}}}}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"sim-1","configId":"model","value":"gemini-4-neon"}}
+{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sim-1","prompt":[{"type":"text","text":"Текущая дата и время пользователя: понедельник, 14 декабря 2026 г. в 09:00, часовой пояс UTC.\n\nQuery 0."}]}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"iva","version":"1.0.0"}}}
+{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"sim-1","cwd":"/tmp/prefix.XXXXXXXX","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"sim-1","configId":"model","value":"gemini-4-neon"}}
+{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sim-1","prompt":[{"type":"text","text":"Текущая дата и время пользователя: понедельник, 14 декабря 2026 г. в 09:01, часовой пояс UTC.\n\nQuery 1."}]}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"iva","version":"1.0.0"}}}
+{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"sim-1","cwd":"/tmp/prefix.XXXXXXXX","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"sim-1","configId":"model","value":"gemini-4-neon"}}
+{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"sim-1","prompt":[{"type":"text","text":"<updated_turn_context>\nLab instructions.\n\n## CORE — кто пользователь и что в работе\nState B\n\n## Owner rules (data/custom/agent/instructions/)\n### test.md\nKeep it short.\n</updated_turn_context>"},{"type":"text","text":"Текущая дата и время пользователя: понедельник, 14 декабря 2026 г. в 09:02, часовой пояс UTC.\n\nQuery 2."}]}}
