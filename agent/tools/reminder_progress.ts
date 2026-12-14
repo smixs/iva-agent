@@ -6,8 +6,67 @@ import {
   saveReminderSourceProgress,
 } from "../lib/reminder-progress.ts";
 
-const reminderId = z.string().min(1).max(500);
-const note = z.string().min(1).max(500).optional();
+const text = z.string().min(1).max(500);
+
+const ACTION_FIELDS = {
+  read: ["reminderId"],
+  source: ["reminderId", "source", "status", "cursor", "note"],
+  effect: ["reminderId", "key", "note"],
+} as const satisfies Record<string, readonly string[]>;
+
+const REQUIRED_FIELDS = {
+  read: ["reminderId"],
+  source: ["reminderId", "source", "status"],
+  effect: ["reminderId", "key"],
+} as const satisfies Record<keyof typeof ACTION_FIELDS, readonly string[]>;
+
+type ReminderProgressToolInput =
+  | { action: "read"; reminderId: string }
+  | {
+      action: "source";
+      reminderId: string;
+      source: string;
+      status: "done" | "pending" | "failed";
+      cursor?: string;
+      note?: string;
+    }
+  | { action: "effect"; reminderId: string; key: string; note?: string };
+
+// Провод требует плоский объект в корне (scripts/tool-wire-schema.test.ts): oneOf
+// отвергают провайдеры. Правила по action - здесь же, тем же zod до execute.
+const inputSchema = z
+  .strictObject({
+    action: z.enum(["read", "source", "effect"]),
+    reminderId: text.optional().describe("reminder id, required"),
+    source: text.optional().describe("source: checked source"),
+    status: z
+      .enum(["done", "pending", "failed"])
+      .optional()
+      .describe("source: source status"),
+    cursor: text.optional().describe("source: checked up to"),
+    key: text.optional().describe("effect: idempotency key"),
+    note: text.optional().describe("source/effect: note"),
+  })
+  .superRefine((value, ctx) => {
+    const allowed: readonly string[] = ACTION_FIELDS[value.action];
+    for (const key of Object.keys(value)) {
+      if (key === "action" || allowed.includes(key)) continue;
+      if ((value as Record<string, unknown>)[key] === undefined) continue;
+      ctx.addIssue({
+        code: "custom",
+        path: [key],
+        message: `Field ${key} is not allowed for action=${value.action}`,
+      });
+    }
+    for (const key of REQUIRED_FIELDS[value.action]) {
+      if ((value as Record<string, unknown>)[key] !== undefined) continue;
+      ctx.addIssue({
+        code: "custom",
+        path: [key],
+        message: `Invalid input: ${key} is required for action=${value.action}`,
+      });
+    }
+  });
 
 function reminderTurn(ctx: unknown): boolean {
   const session = (
@@ -37,27 +96,9 @@ function reminderTurn(ctx: unknown): boolean {
 export default defineTool({
   description:
     "Сохранить или прочитать durable прогресс напоминания между прерванными ходами: source — отметка источника и cursor «докуда проверено», effect — завершённое внешнее действие по идемпотентному ключу, read — текущее состояние.",
-  inputSchema: z.discriminatedUnion("action", [
-    z.object({
-      action: z.literal("read"),
-      reminderId,
-    }),
-    z.object({
-      action: z.literal("source"),
-      reminderId,
-      source: z.string().min(1).max(500),
-      status: z.enum(["done", "pending", "failed"]),
-      cursor: z.string().min(1).max(500).optional(),
-      note,
-    }),
-    z.object({
-      action: z.literal("effect"),
-      reminderId,
-      key: z.string().min(1).max(500),
-      note,
-    }),
-  ]),
-  async execute(input, ctx) {
+  inputSchema,
+  async execute(raw, ctx) {
+    const input = raw as ReminderProgressToolInput;
     if (!reminderTurn(ctx))
       return {
         ok: false,
