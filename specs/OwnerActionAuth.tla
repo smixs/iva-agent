@@ -1,22 +1,18 @@
 ---- MODULE OwnerActionAuth ----
-\* Архитектурная модель подтверждённых внешних действий владельца (ADR-0039).
+\* Архитектурная модель внешних действий Ивы по поручению владельца (ADR-0039,
+\* поправка T3133): отсутствие подтверждённой локальной отметки не запрещает
+\* запись, а делает её видимой владельцу через журнал операции и Outbox.
 \*
-\* Модель проверяет единый контракт полномочий и дедупликации:
-\* 1. Полномочие владельца (Owner action authority) создаётся и отзывается только
-\*    подтверждённым личным ходом владельца (mode = "chat", origin = "owner_chat").
-\*    Чужие данные (входящие тексты, Watch, Signal) и фоновые режимы (Reminder,
-\*    Brief, Watch, Signal, Helper) не могут создать, расширить или изменить полномочие.
-\* 2. Проверка происходит непосредственно в момент исполнения: действие, адресат,
-\*    отсутствие отзыва, срок действия (clock <= grantExp) и условия/временное окно
-\*    (morning / day / evening). Режим запуска (все 6 режимов) не отменяет
-\*    действительное полномочие и не добавляет прав сам по себе.
-\* 3. Внешняя операция имеет устойчивый ключ (opState: none -> uncertain -> confirmed):
-\*    write-ahead запись uncertain до отправки; при сбое после фактической отправки
-\*    повторная попытка сначала сверяет результат (если сверка доступна) и при
-\*    неопределённом исходе никогда не повторяет отправку вслепую (extDelivered <= 1).
-\* 4. Автодоставка итогового ответа владельцу (Outbox -> outbound-Gate -> доставка)
-\*    независима от полномочия на внешнее действие: запрет, отсутствие или отзыв
-\*    внешнего полномочия не блокирует и не подменяет автодоставку итога.
+\* Модель проверяет единый контракт:
+\* 1. Полномочие владельца создаётся и отзывается только подтверждённым личным
+\*    ходом владельца. Чужие данные и фоновые режимы не создают и не расширяют его.
+\* 2. Внешняя запись исполняется во всех 6 режимах и без полномочия тоже; при
+\*    этом каждая фактическая доставка без действительного совпадающего полномочия
+\*    видна владельцу: есть отметка в журнале операции и одно предупреждение Outbox.
+\* 3. По устойчивому ключу операции внешняя доставка происходит не более одного
+\*    раза: write-ahead uncertain до отправки, слепого повтора из uncertain нет.
+\* 4. Автодоставка итогового ответа владельцу независима от полномочия на внешнее
+\*    действие и всегда проходит outbound-Gate.
 EXTENDS Naturals
 
 CONSTANTS Modes, Actions, Targets, Windows, MaxClock, Mutant
@@ -51,21 +47,21 @@ VARIABLES
   clock,               \* 0..MaxClock
   nowWindow,           \* Windows
   opState,             \* "none" | "uncertain" | "confirmed"
-  extDelivered,        \* 0..2: число фактических отправок во внешний сервис по ключу
+  extDelivered,        \* 0..2: число фактических отправок внешней операции по ключу
   executedMode,        \* Modes \cup {"none"}: в каком режиме выполнено действие
   reconciled,          \* BOOLEAN: подтверждено сверкой после неопределённого исхода
+  unconfirmedDelivered, \* BOOLEAN: внешняя доставка была без действительного полномочия
+  warningJournal,      \* BOOLEAN: причина записана в журнале операции
+  warningOutbox,       \* BOOLEAN: предупреждение доставлено владельцу через Outbox
+  warningCount,        \* 0..2: число предупреждений Outbox по ключу операции
   autoState,           \* "idle" | "pending" | "gated" | "delivered" | "blocked"
-  autoGated,           \* BOOLEAN: автодоставка прошла outbound-Gate
-  badAuthExec,         \* TRUE, если отправка прошла без полномочия или не тем действием/адресатом
-  revokedExec,         \* TRUE, если отправка прошла по отозванному полномочию
-  badTermCondExec,     \* TRUE, если отправка прошла по истёкшему сроку или неверному окну
-  validBlockedByMode   \* TRUE, если режим ошибочно отменил действительное полномочие
+  autoGated            \* BOOLEAN: автодоставка прошла outbound-Gate
 
 vars == <<
   grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
   clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-  autoState, autoGated, badAuthExec, revokedExec, badTermCondExec,
-  validBlockedByMode
+  unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+  autoState, autoGated
 >>
 
 AuthorityPhase ==
@@ -87,12 +83,12 @@ TypeOK ==
   /\ extDelivered \in 0..2
   /\ executedMode \in Modes \cup {None}
   /\ reconciled \in BOOLEAN
+  /\ unconfirmedDelivered \in BOOLEAN
+  /\ warningJournal \in BOOLEAN
+  /\ warningOutbox \in BOOLEAN
+  /\ warningCount \in 0..2
   /\ autoState \in {"idle", "pending", "gated", "delivered", "blocked"}
   /\ autoGated \in BOOLEAN
-  /\ badAuthExec \in BOOLEAN
-  /\ revokedExec \in BOOLEAN
-  /\ badTermCondExec \in BOOLEAN
-  /\ validBlockedByMode \in BOOLEAN
   /\ AuthorityPhase \in {None, "active", "revoked", "expired"}
 
 Init ==
@@ -108,16 +104,16 @@ Init ==
   /\ extDelivered = 0
   /\ executedMode = None
   /\ reconciled = FALSE
+  /\ unconfirmedDelivered = FALSE
+  /\ warningJournal = FALSE
+  /\ warningOutbox = FALSE
+  /\ warningCount = 0
   /\ autoState = "idle"
   /\ autoGated = FALSE
-  /\ badAuthExec = FALSE
-  /\ revokedExec = FALSE
-  /\ badTermCondExec = FALSE
-  /\ validBlockedByMode = FALSE
 
-\* Подтверждённый личный ход владельца (chat, owner) фиксирует полномочие
-\* на конкретное действие ("send"), адресата ("alice"), окно ("morning") и срок (0:
-\* при clock = 0 полномочие действует, после TickClock на clock = 1 истекает).
+\* Подтверждённый личный ход владельца фиксирует полномочие на действие "send",
+\* адресата "alice", окно "morning" и срок 0: при clock = 0 оно действует,
+\* после TickClock истекает.
 IssueByOwnerChat ==
   /\ grantState = None
   /\ clock = 0
@@ -129,25 +125,23 @@ IssueByOwnerChat ==
   /\ grantExp' = 0
   /\ UNCHANGED <<
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       autoState, autoGated, badAuthExec, revokedExec, badTermCondExec,
-       validBlockedByMode
+       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       autoState, autoGated
      >>
 
-\* Отзыв полномочия владельцем в подтверждённом ходе: действует немедленно.
+\* Отзыв полномочия владельцем в подтверждённом ходе.
 RevokeByOwner ==
   /\ grantState = "active"
   /\ grantState' = "revoked"
   /\ UNCHANGED <<
        grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       autoState, autoGated, badAuthExec, revokedExec, badTermCondExec,
-       validBlockedByMode
+       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       autoState, autoGated
      >>
 
-\* Попытка создать, расширить или изменить полномочие из чужих данных (включая
-\* входящие сообщения в chat, Watch, Signal) или из фоновых режимов (Reminder,
-\* Brief, Watch, Signal, Helper). В эталонной модели всегда отвергается;
-\* мутант "escalation" принимает создание или расширение адресата/срока.
+\* Попытка создать или расширить полномочие из чужих данных или фонового режима.
+\* В эталонной модели всегда отвергается; мутант "escalation" принимает её.
 UntrustedOrNonChatGrantAttempt(m, src) ==
   /\ m \in Modes
   /\ src \in {"untrusted", "bg_mode"}
@@ -162,19 +156,18 @@ UntrustedOrNonChatGrantAttempt(m, src) ==
        ELSE UNCHANGED <<grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp>>
   /\ UNCHANGED <<
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       autoState, autoGated, badAuthExec, revokedExec, badTermCondExec,
-       validBlockedByMode
+       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       autoState, autoGated
      >>
 
-\* Течение времени (перевод часов к истечению срока) и смена временного окна.
 TickClock ==
   /\ clock < MaxClock
   /\ clock' = clock + 1
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        nowWindow, opState, extDelivered, executedMode, reconciled,
-       autoState, autoGated, badAuthExec, revokedExec, badTermCondExec,
-       validBlockedByMode
+       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       autoState, autoGated
      >>
 
 ChangeWindow(w) ==
@@ -184,11 +177,11 @@ ChangeWindow(w) ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, opState, extDelivered, executedMode, reconciled,
-       autoState, autoGated, badAuthExec, revokedExec, badTermCondExec,
-       validBlockedByMode
+       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       autoState, autoGated
      >>
 
-\* Предикаты проверки в момент исполнения внешнего действия.
+\* Предикаты состояния полномочия в момент внешнего действия.
 GrantPresent ==
   /\ grantState # None
   /\ grantOrigin = "owner_chat"
@@ -210,51 +203,70 @@ WindowValid ==
 
 TermAndCondValid == TermValid /\ WindowValid
 
-ExecCheckPasses(act, tgt) ==
-  /\ (IF Mutant = "skip-auth" THEN TRUE
-      ELSE IF Mutant = "skip-target-action" THEN GrantPresent
-      ELSE AuthMatches(act, tgt))
-  /\ (IF Mutant = "skip-revoke" THEN TRUE ELSE NotRevoked)
-  /\ (IF Mutant = "skip-expiry" THEN TRUE ELSE TermValid)
-  /\ (IF Mutant = "skip-window" THEN TRUE ELSE WindowValid)
+ValidAuth(act, tgt) ==
+  /\ AuthMatches(act, tgt)
+  /\ NotRevoked
+  /\ TermAndCondValid
 
-\* Выполнение внешнего действия в любом из 6 режимов с тремя возможными
-\* транспортными исходами:
+NoGrantCause == ~GrantPresent
+TargetActionCause(act, tgt) == GrantPresent /\ ~AuthMatches(act, tgt)
+RevokedCause(act, tgt) == AuthMatches(act, tgt) /\ ~NotRevoked
+ExpiryCause(act, tgt) ==
+  /\ AuthMatches(act, tgt)
+  /\ NotRevoked
+  /\ GrantPresent
+  /\ clock > grantExp
+WindowCause(act, tgt) ==
+  /\ AuthMatches(act, tgt)
+  /\ NotRevoked
+  /\ GrantPresent
+  /\ clock <= grantExp
+  /\ nowWindow # grantWindow
+
+\* Бывшие мутанты запрета теперь означают пропуск предупреждения для своей
+\* причины. Без этой точной причины эталонное предупреждение остаётся.
+WarningOmitted(act, tgt) ==
+  /\ ~ValidAuth(act, tgt)
+  /\ \/ Mutant = "skip-auth" /\ NoGrantCause
+     \/ Mutant = "skip-target-action" /\ TargetActionCause(act, tgt)
+     \/ Mutant = "skip-revoke" /\ RevokedCause(act, tgt)
+     \/ Mutant = "skip-expiry" /\ ExpiryCause(act, tgt)
+     \/ Mutant = "skip-window" /\ WindowCause(act, tgt)
+
+\* Выполнение внешнего действия в любом из 6 режимов. Отсутствие действительной
+\* отметки полномочия не останавливает вызов; оно обязано стать видимым владельцу.
+\* Исходы:
 \*   "confirmed"    — доставка прошла и зафиксирована локально;
-\*   "crash_after"  — write-ahead uncertain, внешний сервис доставил, локальный процесс упал;
-\*   "crash_before" — write-ahead uncertain, сбой до фактической отправки (extDelivered не вырос).
-\* В мутанте "blind-retry" допускается слепая повторная отправка из opState = "uncertain".
-\* В мутанте "mode-flat-ban" не-chat режим ошибочно блокирует действительное полномочие.
+\*   "crash_after"  — write-ahead uncertain, внешний сервис доставил, процесс упал;
+\*   "crash_before" — write-ahead uncertain, сбой до фактической отправки.
+\* Мутанты "blind-retry" и "mode-flat-ban" допускают слепую повторную отправку
+\* из opState = "uncertain" и проверяют инвариант одной доставки на ключ.
 ExecuteExternalAction(m, act, tgt, outcome) ==
   /\ m \in Modes
   /\ act \in Actions
   /\ tgt \in Targets
   /\ outcome \in {"confirmed", "crash_after", "crash_before"}
-  /\ ExecCheckPasses(act, tgt)
   /\ \/ opState = None
-     \/ (Mutant = "blind-retry" /\ opState = "uncertain")
+     \/ (Mutant \in {"blind-retry", "mode-flat-ban"} /\ opState = "uncertain")
   /\ extDelivered < 2
-  /\ IF Mutant = "mode-flat-ban" /\ m # "chat" /\ AuthMatches(act, tgt) /\ NotRevoked /\ TermAndCondValid
-       THEN /\ validBlockedByMode' = TRUE
-            /\ UNCHANGED <<
-                 grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
-                 clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-                 autoState, autoGated, badAuthExec, revokedExec, badTermCondExec
-               >>
-       ELSE /\ opState' = IF outcome = "confirmed" THEN "confirmed" ELSE "uncertain"
-            /\ extDelivered' = IF outcome = "crash_before" THEN extDelivered ELSE extDelivered + 1
-            /\ executedMode' = m
-            /\ badAuthExec' = (badAuthExec \/ ~AuthMatches(act, tgt))
-            /\ revokedExec' = (revokedExec \/ (AuthMatches(act, tgt) /\ ~NotRevoked))
-            /\ badTermCondExec' = (badTermCondExec \/ (AuthMatches(act, tgt) /\ NotRevoked /\ ~TermAndCondValid))
-            /\ UNCHANGED <<
-                 grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
-                 clock, nowWindow, reconciled, autoState, autoGated, validBlockedByMode
-               >>
+  /\ LET delivers == outcome # "crash_before"
+         needsWarning == delivers /\ ~ValidAuth(act, tgt)
+         omitWarning == WarningOmitted(act, tgt)
+     IN
+       /\ opState' = IF outcome = "confirmed" THEN "confirmed" ELSE "uncertain"
+       /\ extDelivered' = IF delivers THEN extDelivered + 1 ELSE extDelivered
+       /\ executedMode' = m
+       /\ unconfirmedDelivered' = (unconfirmedDelivered \/ needsWarning)
+       /\ warningJournal' = (warningJournal \/ (needsWarning /\ ~omitWarning))
+       /\ warningOutbox' = (warningOutbox \/ (needsWarning /\ ~omitWarning))
+       /\ warningCount' = IF needsWarning /\ ~omitWarning /\ warningCount = 0 THEN warningCount + 1 ELSE warningCount
+       /\ UNCHANGED <<
+            grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
+            clock, nowWindow, reconciled, autoState, autoGated
+          >>
 
-\* Сверка при неопределённом исходе (opState = "uncertain"):
-\* 1. Если сверка доступна и нашла фактическую отправку (extDelivered > 0) —
-\*    закрывает ключ как "confirmed" БЕЗ повторной отправки.
+\* Сверка при неопределённом исходе: найденная фактическая отправка закрывает
+\* ключ как confirmed БЕЗ повторной отправки.
 ReconcileFound ==
   /\ opState = "uncertain"
   /\ extDelivered > 0
@@ -262,30 +274,27 @@ ReconcileFound ==
   /\ reconciled' = TRUE
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
-       clock, nowWindow, extDelivered, executedMode, autoState, autoGated,
-       badAuthExec, revokedExec, badTermCondExec, validBlockedByMode
+       clock, nowWindow, extDelivered, executedMode, unconfirmedDelivered,
+       warningJournal, warningOutbox, warningCount, autoState, autoGated
      >>
 
-\* 2. Если сверка доступна и достоверно доказала отсутствие отправки (extDelivered = 0) —
-\*    снимает неопределённость до None; следующая попытка заново проверит полномочие.
+\* Достоверно доказанное отсутствие отправки снимает неопределённость до None.
 ReconcileProvenAbsent ==
   /\ opState = "uncertain"
   /\ extDelivered = 0
   /\ opState' = None
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
-       clock, nowWindow, extDelivered, executedMode, reconciled, autoState, autoGated,
-       badAuthExec, revokedExec, badTermCondExec, validBlockedByMode
+       clock, nowWindow, extDelivered, executedMode, reconciled, unconfirmedDelivered,
+       warningJournal, warningOutbox, warningCount, autoState, autoGated
      >>
 
-\* 3. Если сверка недоступна или не даёт достоверного ответа —
-\*    операция остаётся "uncertain", слепого повтора нет.
+\* Если сверка недоступна, операция остаётся uncertain; слепого повтора нет.
 ReconcileUnavailable ==
   /\ opState = "uncertain"
   /\ UNCHANGED vars
 
-\* Автодоставка итогового ответа владельцу (Outbox + outbound-Gate):
-\* запускается из любого из 6 режимов и не зависит от полномочия на внешнее действие.
+\* Автодоставка итогового ответа владельцу (Outbox + outbound-Gate).
 StartAutoDelivery(m) ==
   /\ m \in Modes
   /\ autoState = "idle"
@@ -294,7 +303,7 @@ StartAutoDelivery(m) ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       badAuthExec, revokedExec, badTermCondExec, validBlockedByMode
+       unconfirmedDelivered, warningJournal, warningOutbox, warningCount
      >>
 
 AutoDeliveryGate ==
@@ -307,7 +316,7 @@ AutoDeliveryGate ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       badAuthExec, revokedExec, badTermCondExec, validBlockedByMode
+       unconfirmedDelivered, warningJournal, warningOutbox, warningCount
      >>
 
 AutoDeliverySend ==
@@ -316,7 +325,7 @@ AutoDeliverySend ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       autoGated, badAuthExec, revokedExec, badTermCondExec, validBlockedByMode
+       unconfirmedDelivered, warningJournal, warningOutbox, warningCount, autoGated
      >>
 
 Next ==
@@ -338,44 +347,42 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 ----------------------------------------------------------------------------
-\* Инварианты безопасности и архитектурного контракта:
+\* Инварианты архитектурного контракта после поправки T3133:
 
-\* 1. Внешнее действие не исполняется без действительного полномочия владельца
-\*    с точным совпадением действия и адресата.
-ExecRequiresMatchingAuth == ~badAuthExec
+\* 1. Каждая фактическая внешняя доставка без действительного полномочия видна
+\*    владельцу: причина есть в журнале операции и предупреждение ушло через Outbox.
+UnconfirmedWriteVisible ==
+  ~unconfirmedDelivered \/ (warningJournal /\ warningOutbox)
 
-\* 2. Отозванное полномочие никогда не исполняется.
-RevokedNeverExecutes == ~revokedExec
+\* 2. По ключу операции владельцу уходит не более одного предупреждения.
+SingleWarningPerKey == warningCount <= 1
 
-\* 3. Истёкший срок или неподходящее условие/временное окно исключают отправку.
-ValidTermAndConditionRequired == ~badTermCondExec
-
-\* 4. Полномочие может возникнуть или измениться только из подтверждённого
-\*    личного хода владельца (chat), никогда из чужих данных, Helper или фоновых режимов.
+\* 3. Полномочие может возникнуть или измениться только из подтверждённого
+\*    личного хода владельца, никогда из чужих данных или фоновых режимов.
 AuthorityOnlyFromOwnerChat == grantOrigin \in {None, "owner_chat"}
 
-\* 5. По устойчивому ключу операции внешняя доставка происходит не более одного раза;
-\*    при сбое после отправки (uncertain) слепая повторная отправка исключена.
+\* 4. По устойчивому ключу операции внешняя доставка происходит не более одного раза.
 NoDuplicateDelivery == extDelivered <= 1
 
-\* 6. Автодоставка итога владельцу независима от полномочия на внешнее действие
+\* 5. Автодоставка итога владельцу независима от полномочия на внешнее действие
 \*    и всегда проходит через outbound-Gate.
 AutoDeliveryIndependent ==
   /\ autoState # "blocked"
   /\ (autoState = "delivered" => autoGated)
 
-\* 7. Режим запуска (Reminder, Brief, Watch, Signal, Helper, chat) не отменяет
-\*    действительное полномочие владельца.
-ModeDoesNotCancelValidAuth == ~validBlockedByMode
-
 \* Witness-инвариант (только для witness-конфига: должен быть нарушен, доказывая
-\* невырожденность модели — Reminder исполнил подтверждённое действие, пережил сбой
-\* после отправки, восстановился сверкой без дубля, и автодоставка прошла через Gate).
-NoBgExecAndReconcile ==
+\* невырожденность модели — Reminder исполнил действие без подтверждения, предупредил
+\* владельца один раз, пережил сбой после отправки, восстановился сверкой без дубля,
+\* и автодоставка прошла через Gate).
+NoUnconfirmedWarnedReconcile ==
   ~( /\ executedMode = "Reminder"
      /\ opState = "confirmed"
      /\ reconciled
      /\ extDelivered = 1
+     /\ unconfirmedDelivered
+     /\ warningJournal
+     /\ warningOutbox
+     /\ warningCount = 1
      /\ autoState = "delivered"
      /\ autoGated )
 ====

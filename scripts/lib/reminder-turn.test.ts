@@ -1088,7 +1088,7 @@ void test("the job deadline cancels a turn even while waiting silently", async (
 });
 
 // ADR-0039 / D5890: автодоставка итога (Outbox) отделена от подтверждённых внешних действий владельца.
-// Промпт описывает доставку через Outbox, допускает внешние записи по действующему Owner action authority и чтение Telegram.
+// Промпт описывает доставку через Outbox, описывает внешние записи как исполняемые с предупреждением владельца и чтение Telegram.
 void test("reminder prompt separates Outbox auto-delivery from Owner action authority and allows Telegram reads", async () => {
   const { reminderPrompt } = await import("./reminder-turn.ts");
   const prompt = reminderPrompt({ text: "начало дня" }, (en) => en);

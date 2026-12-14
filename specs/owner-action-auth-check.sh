@@ -35,14 +35,14 @@ check() {
 }
 
 check OwnerActionAuth none
-check OwnerActionAuth-mut-skip-auth ExecRequiresMatchingAuth
-check OwnerActionAuth-mut-skip-target-action ExecRequiresMatchingAuth
-check OwnerActionAuth-mut-skip-revoke RevokedNeverExecutes
-check OwnerActionAuth-mut-skip-expiry ValidTermAndConditionRequired
-check OwnerActionAuth-mut-skip-window ValidTermAndConditionRequired
+check OwnerActionAuth-mut-skip-auth UnconfirmedWriteVisible
+check OwnerActionAuth-mut-skip-target-action UnconfirmedWriteVisible
+check OwnerActionAuth-mut-skip-revoke UnconfirmedWriteVisible
+check OwnerActionAuth-mut-skip-expiry UnconfirmedWriteVisible
+check OwnerActionAuth-mut-skip-window UnconfirmedWriteVisible
 check OwnerActionAuth-mut-escalation AuthorityOnlyFromOwnerChat
 check OwnerActionAuth-mut-blind-retry NoDuplicateDelivery
 check OwnerActionAuth-mut-conflate-autodelivery AutoDeliveryIndependent
-check OwnerActionAuth-mut-mode-flat-ban ModeDoesNotCancelValidAuth
-check OwnerActionAuth-witness-bg-reconcile NoBgExecAndReconcile
+check OwnerActionAuth-mut-mode-flat-ban NoDuplicateDelivery
+check OwnerActionAuth-witness-bg-reconcile NoUnconfirmedWarnedReconcile
 exit "$failed"

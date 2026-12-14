@@ -356,7 +356,7 @@ test("an unread chat older than staleMinutes wakes the model once and is deliver
   assert.match(h.prompts[0] ?? "", /via Outbox/u);
   assert.match(
     h.prompts[0] ?? "",
-    /External write tools \(Telegram send, reply, forward, edit, delete, react, mark read, send_file; gws gmail \+send\/\+reply and mail write tools\) are allowed under an active confirmed Owner action authority/u,
+    /External write tools \(Telegram send, reply, forward, edit, delete, react, mark read, send_file; gws gmail \+send\/\+reply and mail write tools\) are executed when the delegated task requires them/u,
   );
   assert.match(
     h.prompts[0] ?? "",

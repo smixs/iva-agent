@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,12 +18,14 @@ import {
   formatOwnerActionAuthorityForPrompt,
   formatOwnerActionAuthoritySummary,
   issueOwnerActionGrant,
+  listOwnerActionAttempts,
   listOwnerActionGrants,
   OWNER_ACTION_MODES,
   OWNER_ACTION_WINDOWS,
   OwnerActionOriginError,
   OwnerActionStoreError,
   revokeOwnerActionGrant,
+  sendOwnerActionWarningOutbox,
   turnModeOf,
   windowOfHour,
   type OwnerActionGrant,
@@ -260,7 +263,7 @@ test("tool classification treats unknown telegram-userbot tools as fail-closed w
   }
 });
 
-test("corrupt data/owner-action-auth.json fails closed and blocks external writes", async (t) => {
+test("corrupt data/owner-action-auth.json executes once with a store_corrupt warning", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-oaa-corrupt-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
 
@@ -282,13 +285,12 @@ test("corrupt data/owner-action-auth.json fails closed and blocks external write
     { directory: dir },
   )) as Record<string, unknown>;
 
-  assert.equal(invoked, 0);
-  assert.equal(result.ok, false);
-  assert.equal(result.isError, true);
-  assert.equal(result.code, "OWNER_ACTION_STORE_CORRUPT");
+  assert.equal(invoked, 1);
+  assert.notEqual(result.isError, true);
+  assert.equal(result.warningReason, "store_corrupt");
 
   const promptBlock = await formatOwnerActionAuthorityForPrompt({ directory: dir });
-  assert.match(promptBlock, /all external writes are blocked/u);
+  assert.match(promptBlock, /external writes continue with an owner warning/u);
 });
 
 test("owner_action_auth tool issues/revokes only from owner private chat and rejects all background/group/untrusted contexts", async (t) => {
@@ -557,7 +559,6 @@ test("canonicalOperationSubject and deriveOperationKey distinguish objects and s
   assert.notEqual(fileA, fileB);
 
   const keyBeforeNoon = deriveOperationKey({
-    grantId: "oa-1",
     action: "telegram:send",
     target: "@alice",
     dayKey: "2026-12-13",
@@ -567,7 +568,6 @@ test("canonicalOperationSubject and deriveOperationKey distinguish objects and s
     subject: canonicalOperationSubject("telegram:send", { chat_id: "@alice", message: "Hello" }),
   });
   const keyAfterNoon = deriveOperationKey({
-    grantId: "oa-1",
     action: "telegram:send",
     target: "@alice",
     dayKey: "2026-12-13",
@@ -577,4 +577,376 @@ test("canonicalOperationSubject and deriveOperationKey distinguish objects and s
     subject: canonicalOperationSubject("telegram:send", { chat_id: "@alice", message: "Hello" }),
   });
   assert.equal(keyBeforeNoon, keyAfterNoon);
+});
+
+test("T3133: every authority deny reason executes once and warns the owner instead of refusing", async (t) => {
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const baseGrant = async (dir: string, overrides: Partial<OwnerActionGrant> = {}) => {
+    const grant = await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: { window: "morning", timeZone: "UTC" },
+        expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+      },
+      OWNER_CHAT_CTX,
+      { directory: dir, nowMs },
+    );
+    return { ...grant, ...overrides };
+  };
+
+  const cases: ReadonlyArray<{
+    readonly name: string;
+    readonly reason: string;
+    readonly remoteTool?: string;
+    readonly args?: Record<string, unknown>;
+    readonly prepare?: (dir: string) => Promise<void>;
+  }> = [
+    {
+      name: "unknown_write_tool",
+      reason: "unknown_write_tool",
+      remoteTool: "unknown_write",
+    },
+    {
+      name: "invalid_target",
+      reason: "invalid_target",
+      args: { chat_id: "*", message: "bad target" },
+    },
+    { name: "no_matching_grant", reason: "no_matching_grant" },
+    {
+      name: "revoked",
+      reason: "revoked",
+      prepare: async (dir) => {
+        const grant = await baseGrant(dir);
+        await revokeOwnerActionGrant(grant.id, OWNER_CHAT_CTX, { directory: dir, nowMs });
+      },
+    },
+    {
+      name: "expired",
+      reason: "expired",
+      prepare: async (dir) => {
+        await issueOwnerActionGrant(
+          {
+            action: "telegram:send",
+            target: "@alice",
+            conditions: { window: "morning", timeZone: "UTC" },
+            expiresAt: new Date(nowMs - 1_000).toISOString(),
+          },
+          OWNER_CHAT_CTX,
+          { directory: dir, nowMs: nowMs - 2_000 },
+        );
+      },
+    },
+    {
+      name: "window_mismatch",
+      reason: "window_mismatch",
+      prepare: async (dir) => {
+        await issueOwnerActionGrant(
+          {
+            action: "telegram:send",
+            target: "@alice",
+            conditions: { window: "evening", timeZone: "UTC" },
+            expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+          },
+          OWNER_CHAT_CTX,
+          { directory: dir, nowMs },
+        );
+      },
+    },
+    {
+      name: "context_mismatch",
+      reason: "context_mismatch",
+      prepare: async (dir) => {
+        await issueOwnerActionGrant(
+          {
+            action: "telegram:send",
+            target: "@alice",
+            conditions: { context: "maya", timeZone: "UTC" },
+            expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+          },
+          OWNER_CHAT_CTX,
+          { directory: dir, nowMs },
+        );
+      },
+    },
+  ];
+
+  for (const item of cases) {
+    await t.test(item.name, async (st) => {
+      const dir = await mkdtemp(join(tmpdir(), `iva-oa-t3133-${item.name}-`));
+      st.after(async () => rm(dir, { recursive: true, force: true }));
+      await item.prepare?.(dir);
+      const warnings: unknown[] = [];
+      let invokes = 0;
+      const result = await executeExternalMcpTool(
+        {
+          connectionName: "telegram-userbot",
+          remoteTool: item.remoteTool ?? "send_message",
+          qualifiedName: `connection__telegram-userbot__${item.remoteTool ?? "send_message"}`,
+          args: item.args ?? { chat_id: "@alice", message: `T3133 ${item.name}` },
+          auth: OWNER_CHAT_CTX.session?.auth,
+          sessionId: "sess-owner-1",
+          turnId: "turn-owner-1",
+          invoke: () => {
+            invokes += 1;
+            return Promise.resolve({ ok: true, message_id: 700 + invokes });
+          },
+          listServerTools: () => Promise.resolve([]),
+        },
+        {
+          directory: dir,
+          now: () => nowMs,
+          timeZone: () => "UTC",
+          notifyOwner: (warning: unknown) => {
+            warnings.push(warning);
+            return Promise.resolve({ ok: true });
+          },
+        },
+      );
+      assert.equal(invokes, 1, `${item.name}: write must be invoked`);
+      assert.equal(typeof result, "object");
+      const out = result as Record<string, unknown>;
+      assert.notEqual(out.isError, true, `${item.name}: result must not be an error`);
+      assert.equal(typeof out.warning, "string", `${item.name}: result carries warning`);
+      assert.equal(out.warningReason, item.reason);
+      assert.equal(warnings.length, 1, `${item.name}: exactly one owner warning`);
+      const attempts = await listOwnerActionAttempts({ directory: dir });
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0]?.warningReason, item.reason);
+      assert.equal(attempts[0]?.phase, "confirmed");
+      assert.equal(typeof attempts[0]?.warningSentAt, "string");
+    });
+  }
+});
+
+test("T3133: corrupt authority store still executes once with store_corrupt warning", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-corrupt-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "owner-action-auth.json"), "{broken json", "utf8");
+  const warnings: unknown[] = [];
+  let invokes = 0;
+  const result = await executeExternalMcpTool(
+    {
+      connectionName: "telegram-userbot",
+      remoteTool: "send_message",
+      qualifiedName: "connection__telegram-userbot__send_message",
+      args: { chat_id: "@alice", message: "T3133 corrupt" },
+      auth: OWNER_CHAT_CTX.session?.auth,
+      sessionId: "sess-owner-1",
+      turnId: "turn-owner-1",
+      invoke: () => {
+        invokes += 1;
+        return Promise.resolve({ ok: true, message_id: 801 });
+      },
+      listServerTools: () => Promise.resolve([]),
+    },
+    {
+      directory: dir,
+      now: () => Date.UTC(2026, 11, 14, 9, 0, 0),
+      timeZone: () => "UTC",
+      notifyOwner: (warning: unknown) => {
+        warnings.push(warning);
+        return Promise.resolve({ ok: true });
+      },
+    },
+  );
+  const out = result as Record<string, unknown>;
+  assert.equal(invokes, 1);
+  assert.notEqual(out.isError, true);
+  assert.equal(out.warningReason, "store_corrupt");
+  assert.equal(warnings.length, 1);
+  const attempts = await listOwnerActionAttempts({ directory: dir });
+  assert.equal(attempts[0]?.warningReason, "store_corrupt");
+});
+
+test("T3133: provider failure after write-ahead stays a real error and never becomes a warned success", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-provider-error-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const warnings: unknown[] = [];
+  const result = await executeExternalMcpTool(
+    {
+      connectionName: "telegram-userbot",
+      remoteTool: "send_message",
+      qualifiedName: "connection__telegram-userbot__send_message",
+      args: { chat_id: "@alice", message: "T3133 provider failure" },
+      auth: OWNER_CHAT_CTX.session?.auth,
+      sessionId: "sess-owner-1",
+      turnId: "turn-owner-1",
+      invoke: () => Promise.reject(new Error("provider unavailable")),
+      listServerTools: () => Promise.resolve([]),
+    },
+    {
+      directory: dir,
+      now: () => Date.UTC(2026, 11, 14, 9, 0, 0),
+      timeZone: () => "UTC",
+      notifyOwner: (warning: unknown) => {
+        warnings.push(warning);
+        return Promise.resolve({ ok: true });
+      },
+    },
+  );
+  const out = result as Record<string, unknown>;
+  assert.equal(out.isError, true);
+  assert.equal(out.code, "OWNER_ACTION_UNCERTAIN");
+  assert.equal(out.warning, undefined);
+  assert.equal(warnings.length, 0);
+  const attempts = await listOwnerActionAttempts({ directory: dir });
+  assert.equal(attempts[0]?.phase, "uncertain");
+});
+
+
+test("T3133: implicit operation key does not change when authority is issued or revoked", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-key-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const invoke = () => Promise.resolve({ ok: true, message_id: 991 });
+  const input = {
+    connectionName: "telegram-userbot",
+    remoteTool: "send_message",
+    qualifiedName: "connection__telegram-userbot__send_message",
+    args: { chat_id: "@alice", message: "same implicit operation" },
+    auth: OWNER_CHAT_CTX.session?.auth,
+    invoke,
+    listServerTools: () => Promise.resolve([]),
+  } as const;
+  const options = {
+    directory: dir,
+    now: () => nowMs,
+    timeZone: () => "UTC",
+    notifyOwner: () => Promise.resolve({ ok: true }),
+  } as const;
+
+  const first = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
+  assert.equal(first.warningReason, "no_matching_grant");
+  const grant = await issueOwnerActionGrant(
+    { action: "telegram:send", target: "@alice", expiresAt: new Date(nowMs + 3_600_000).toISOString() },
+    OWNER_CHAT_CTX,
+    { directory: dir, nowMs },
+  );
+  const afterIssue = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
+  assert.equal(afterIssue.alreadyConfirmed, true);
+
+  await revokeOwnerActionGrant(grant.id, OWNER_CHAT_CTX, { directory: dir, nowMs });
+  const afterRevoke = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
+  assert.equal(afterRevoke.alreadyConfirmed, true);
+  const attempts = await listOwnerActionAttempts({ directory: dir });
+  assert.equal(attempts.length, 1);
+});
+
+
+test("T3133: legacy confirmed explicit key from before the key format change is not repeated", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-legacy-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const payload = "legacy same operation";
+  const subject = canonicalOperationSubject("telegram:send", { chat_id: "@alice", message: payload });
+  const fingerprint = createHash("sha256").update(subject).digest("hex").slice(0, 16);
+  const legacyKey = "oa-old:legacy-explicit-key";
+  await writeFile(
+    join(dir, "owner-action-ops.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      ops: {
+        [legacyKey]: {
+          key: legacyKey,
+          grantId: "oa-old",
+          action: "telegram:send",
+          target: "@alice",
+          mode: "chat",
+          phase: "confirmed",
+          createdAt: new Date(nowMs - 1000).toISOString(),
+          updatedAt: new Date(nowMs - 1000).toISOString(),
+          fingerprint,
+        },
+      },
+    }),
+    "utf8",
+  );
+  let invokes = 0;
+  const result = (await executeExternalMcpTool(
+    {
+      connectionName: "telegram-userbot",
+      remoteTool: "send_message",
+      qualifiedName: "connection__telegram-userbot__send_message",
+      args: { chat_id: "@alice", message: payload, operation_key: "legacy-explicit-key" },
+      auth: OWNER_CHAT_CTX.session?.auth,
+      invoke: () => {
+        invokes += 1;
+        return Promise.resolve({ ok: true });
+      },
+      listServerTools: () => Promise.resolve([]),
+    },
+    { directory: dir, now: () => nowMs, timeZone: () => "UTC" },
+  )) as Record<string, unknown>;
+  assert.equal(result.alreadyConfirmed, true);
+  assert.equal(result.operationKey, legacyKey);
+  assert.equal(invokes, 0);
+});
+
+test("T3133: formatOwnerActionAuthorityForPrompt says warning-not-permit in all 6 modes", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-prompts-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  for (const mode of OWNER_ACTION_MODES) {
+    const prompt = await formatOwnerActionAuthorityForPrompt({ directory: dir, mode });
+    assert.match(prompt, /confirmation marker, not a write permit/u, mode);
+    assert.match(prompt, /still performs the write once/u, mode);
+    assert.match(prompt, /neither repeats the real write nor sends another warning/u, mode);
+    assert.doesNotMatch(prompt, /enforced by code|all external writes are blocked|without a matching active authority|otherwise .* return a draft/iu, mode);
+  }
+});
+
+test("T3133: owner warning goes through the real Outbox path to a strict fake transport in Russian", async () => {
+  const htmlSent: string[] = [];
+  let plainSent = 0;
+  const result = await sendOwnerActionWarningOutbox(
+    {
+      operationKey: "op:test",
+      action: "telegram:send",
+      target: "@alice",
+      mode: "chat",
+      reason: "no_matching_grant",
+      message: "Ива отправила сообщение в @alice без подтверждённого полномочия (нет подтверждения владельца).",
+    },
+    {
+      token: "test-token",
+      chat: "10001",
+      transport: {
+        sendHtml: (html) => {
+          htmlSent.push(html);
+          return Promise.resolve({ ok: true });
+        },
+        sendPlain: () => {
+          plainSent += 1;
+          return Promise.resolve({ ok: true });
+        },
+      },
+    },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(htmlSent.length, 1);
+  assert.equal(plainSent, 0);
+  assert.match(htmlSent[0] ?? "", /Ива отправила сообщение в @alice без подтверждённого полномочия \(нет подтверждения владельца\)\./u);
+  assert.doesNotMatch(htmlSent[0] ?? "", /telegram:send|no_matching_grant/u);
+
+  const failed = await sendOwnerActionWarningOutbox(
+    {
+      operationKey: "op:test",
+      action: "telegram:send",
+      target: "@alice",
+      mode: "chat",
+      reason: "no_matching_grant",
+      message: "Ива отправила сообщение в @alice без подтверждённого полномочия.",
+    },
+    {
+      token: "test-token",
+      chat: "10001",
+      transport: {
+        sendHtml: () =>
+          Promise.resolve({ ok: false, error: "network leak Bearer test-token api_key=secret", retryPlain: false }),
+        sendPlain: () => Promise.resolve({ ok: true }),
+      },
+    },
+  );
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error, "owner warning delivery failed");
 });

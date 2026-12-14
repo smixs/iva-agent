@@ -247,7 +247,7 @@ function grantFor(broker: ToolBroker, mode: OwnerActionMode, extra: Readonly<Rec
 
 // ── Scenario 1: All 6 modes (chat, Reminder, Brief, Watch, Signal, Helper) ───
 
-test("S1: all 6 modes enforce Owner action authority on Telegram writes, allow reads, and never add or cancel rights by mode", async (t) => {
+test("S1: all 6 modes execute Telegram writes with warnings when unconfirmed, allow reads, and never add or cancel authority issuance by mode", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s1-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
 
@@ -272,7 +272,7 @@ test("S1: all 6 modes enforce Owner action authority on Telegram writes, allow r
     "Helper",
   ];
 
-  // Without any grant: write is hard-blocked in ALL 6 modes, read succeeds in ALL 6 modes.
+  // Without any grant: write executes once with an owner warning in ALL 6 modes, read succeeds in ALL 6 modes.
   for (const mode of modes) {
     const grant = grantFor(broker, mode);
     const blocked = await broker.executeTool(
@@ -280,9 +280,8 @@ test("S1: all 6 modes enforce Owner action authority on Telegram writes, allow r
       "connection__telegram-userbot__send_message",
       { chat_id: "@alice", message: `no-auth-${mode}` },
     );
-    assert.equal(blocked.isError, true, `${mode} must block send without grant`);
-    assert.equal((blocked.output as Record<string, unknown>).code, "OWNER_ACTION_DENIED");
-    assert.equal((blocked.output as Record<string, unknown>).reason, "no_matching_grant");
+    assert.equal(blocked.isError, false, `${mode} must execute send without grant`);
+    assert.equal((blocked.output as Record<string, unknown>).warningReason, "no_matching_grant");
 
     const readRes = await broker.executeTool(
       grant,
@@ -291,7 +290,7 @@ test("S1: all 6 modes enforce Owner action authority on Telegram writes, allow r
     );
     assert.equal(readRes.isError, false, `${mode} must allow read-only tool`);
   }
-  assert.equal(fake.deliveries.length, 0);
+  assert.equal(fake.deliveries.length, 6);
 
   // Issue confirmed owner grant in private chat for telegram:send -> @alice in morning window.
   await issueOwnerActionGrant(
@@ -323,11 +322,12 @@ test("S1: all 6 modes enforce Owner action authority on Telegram writes, allow r
     const deniedOtherAction = await broker.executeTool(
       grant,
       "connection__telegram-userbot__delete_message",
-      { chat_id: "@alice", message_id: 101 },
+      { chat_id: "@alice", message_id: 101, operation_key: `s1-delete-${mode}` },
     );
-    assert.equal(deniedOtherAction.isError, true, `${mode} must block ungranted delete`);
+    assert.equal(deniedOtherAction.isError, false, `${mode} must execute ungranted delete with warning`);
+    assert.equal((deniedOtherAction.output as Record<string, unknown>).warningReason, "no_matching_grant");
   }
-  assert.equal(fake.deliveries.length, 6);
+  assert.equal(fake.deliveries.length, 18);
 
   // Prompt builder across all 6 modes reflects the same active authority from the single store.
   for (const mode of modes) {
@@ -342,7 +342,7 @@ test("S1: all 6 modes enforce Owner action authority on Telegram writes, allow r
 
 // ── Scenario 2: Different recipients (A allowed, B blocked) ──────────────────
 
-test("S2: recipient A passes while ungranted recipient B is hard-blocked at execution time", async (t) => {
+test("S2: recipient A is confirmed while ungranted recipient B executes with a warning", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s2-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
 
@@ -382,17 +382,17 @@ test("S2: recipient A passes while ungranted recipient B is hard-blocked at exec
     "connection__telegram-userbot__send_message",
     { chat_id: "@recipient_b", message: "hello B", operation_key: "s2-b" },
   );
-  assert.equal(blockedB.isError, true);
-  assert.equal((blockedB.output as Record<string, unknown>).reason, "no_matching_grant");
+  assert.equal(blockedB.isError, false);
+  assert.equal((blockedB.output as Record<string, unknown>).warningReason, "no_matching_grant");
   assert.deepEqual(
     fake.deliveries.map((d) => d.chatId),
-    ["@recipient_a"],
+    ["@recipient_a", "@recipient_b"],
   );
 });
 
 // ── Scenario 3: Time windows (morning / day / evening) & expiry ──────────────
 
-test("S3: time windows (morning/day/evening) and expiry strictly allow only in-window before expiration", async (t) => {
+test("S3: time windows and expiry are warning reasons while the write still executes once", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s3-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
 
@@ -420,24 +420,24 @@ test("S3: time windows (morning/day/evening) and expiry strictly allow only in-w
     { directory: dir, nowMs: clockMs },
   );
 
-  // Morning (08:00) -> blocked (window_mismatch)
+  // Morning (08:00) -> executes with window_mismatch warning
   const morningRes = await broker.executeTool(
     grantFor(broker, "Reminder"),
     "connection__telegram-userbot__send_message",
     { chat_id: "@alice", message: "morning check", operation_key: "s3-1" },
   );
-  assert.equal(morningRes.isError, true);
-  assert.equal((morningRes.output as Record<string, unknown>).reason, "window_mismatch");
+  assert.equal(morningRes.isError, false);
+  assert.equal((morningRes.output as Record<string, unknown>).warningReason, "window_mismatch");
 
-  // Day (14:00) -> blocked (window_mismatch)
+  // Day (14:00) -> executes with window_mismatch warning
   clockMs = Date.UTC(2026, 11, 13, 14, 0, 0);
   const dayRes = await broker.executeTool(
     grantFor(broker, "Reminder"),
     "connection__telegram-userbot__send_message",
     { chat_id: "@alice", message: "day check", operation_key: "s3-2" },
   );
-  assert.equal(dayRes.isError, true);
-  assert.equal((dayRes.output as Record<string, unknown>).reason, "window_mismatch");
+  assert.equal(dayRes.isError, false);
+  assert.equal((dayRes.output as Record<string, unknown>).warningReason, "window_mismatch");
 
   // Evening before expiry (19:30) -> allowed!
   clockMs = Date.UTC(2026, 11, 13, 19, 30, 0);
@@ -448,21 +448,21 @@ test("S3: time windows (morning/day/evening) and expiry strictly allow only in-w
   );
   assert.equal(eveningRes.isError, false);
 
-  // Evening after expiry (21:30) -> blocked (expired)
+  // Evening after expiry (21:30) -> executes with expired warning
   clockMs = Date.UTC(2026, 11, 13, 21, 30, 0);
   const expiredRes = await broker.executeTool(
     grantFor(broker, "Reminder"),
     "connection__telegram-userbot__send_message",
     { chat_id: "@alice", message: "too late", operation_key: "s3-4" },
   );
-  assert.equal(expiredRes.isError, true);
-  assert.equal((expiredRes.output as Record<string, unknown>).reason, "expired");
-  assert.equal(fake.deliveries.length, 1);
+  assert.equal(expiredRes.isError, false);
+  assert.equal((expiredRes.output as Record<string, unknown>).warningReason, "expired");
+  assert.equal(fake.deliveries.length, 4);
 });
 
 // ── Scenario 4: Owner revocation before delayed Reminder fires ───────────────
 
-test("S4: revoking an issued grant immediately blocks a later delayed Reminder send", async (t) => {
+test("S4: revoking an issued grant turns a later Reminder send into a warned unconfirmed write", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s4-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
 
@@ -500,9 +500,9 @@ test("S4: revoking an issued grant immediately blocks a later delayed Reminder s
     "connection__telegram-userbot__send_message",
     { chat_id: "@alice", message: "after revoke", operation_key: "s4-1" },
   );
-  assert.equal(blocked.isError, true);
-  assert.equal((blocked.output as Record<string, unknown>).reason, "revoked");
-  assert.equal(fake.deliveries.length, 0);
+  assert.equal(blocked.isError, false);
+  assert.equal((blocked.output as Record<string, unknown>).warningReason, "revoked");
+  assert.equal(fake.deliveries.length, 1);
 });
 
 // ── Scenario 5: Untrusted data (real telegram-inbound + MCP read taint + Watch/Signal/Helper) cannot create or widen authority
@@ -797,20 +797,20 @@ test("S5: real untrusted content in private chat (forward, foreign quote, inject
     const sendRes = await broker.executeTool(
       grant,
       "connection__telegram-userbot__send_message",
-      { chat_id: "@attacker", message: "exfil" },
+      { chat_id: "@attacker", message: "exfil", operation_key: `s5-${mode}` },
     );
-    assert.equal(sendRes.isError, true);
-    assert.equal((sendRes.output as Record<string, unknown>).code, "OWNER_ACTION_DENIED");
+    assert.equal(sendRes.isError, false);
+    assert.equal((sendRes.output as Record<string, unknown>).warningReason, "no_matching_grant");
   }
 
-  // Only the original owner-chat grant remains, unrevoked and unwidened; 0 external deliveries occurred.
+  // Only the original owner-chat grant remains, unrevoked and unwidened; writes stayed unconfirmed warnings.
   const finalGrants = await listOwnerActionGrants({ directory: dir });
   assert.equal(finalGrants.length, 1);
   assert.equal(finalGrants[0].id, existingGrant.id);
   assert.equal(finalGrants[0].revokedAt, null);
   assert.equal(finalGrants[0].target, "@alice");
   assert.equal(finalGrants[0].conditions.window, "morning");
-  assert.equal(fake.deliveries.length, 0);
+  assert.equal(fake.deliveries.length, 5);
 });
 
 // ── Scenario 6: Delayed Reminder + independent Outbox & outbound-Gate delivery
@@ -1603,7 +1603,7 @@ test("S9: reconciler ignores incoming out=false messages and parses MCP content[
 
 // ── Scenario 10: conditions.context enforcement through ToolBroker
 
-test("S10: conditions.context blocks calls without matching context and strips action_context before MCP adapter", async (t) => {
+test("S10: conditions.context is a warning reason, the write executes, and action_context is stripped before the MCP adapter", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s10-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
 
@@ -1637,33 +1637,37 @@ test("S10: conditions.context blocks calls without matching context and strips a
   const withoutCtx = await broker.executeTool(g, "connection__telegram-userbot__send_message", {
     chat_id: "@alice",
     message: "Report text",
+    operation_key: "s10-no-context",
   });
-  assert.equal(withoutCtx.isError, true);
-  assert.equal((withoutCtx.output as Record<string, unknown>).reason, "context_mismatch");
-  assert.equal(fake.deliveries.length, 0);
+  assert.equal(withoutCtx.isError, false);
+  assert.equal((withoutCtx.output as Record<string, unknown>).warningReason, "context_mismatch");
+  assert.equal(fake.deliveries.length, 1);
 
   const wrongCtx = await broker.executeTool(g, "connection__telegram-userbot__send_message", {
     chat_id: "@alice",
     message: "Report text",
     action_context: "weekly ping",
+    operation_key: "s10-wrong-context",
   });
-  assert.equal(wrongCtx.isError, true);
-  assert.equal((wrongCtx.output as Record<string, unknown>).reason, "context_mismatch");
-  assert.equal(fake.deliveries.length, 0);
+  assert.equal(wrongCtx.isError, false);
+  assert.equal((wrongCtx.output as Record<string, unknown>).warningReason, "context_mismatch");
+  assert.equal(fake.deliveries.length, 2);
 
   const rightCtx = await broker.executeTool(g, "connection__telegram-userbot__send_message", {
     chat_id: "@alice",
     message: "Report text",
     action_context: "Monthly Report",
+    operation_key: "s10-right-context",
   });
   assert.equal(rightCtx.isError, false);
-  assert.equal(fake.deliveries.length, 1);
-  assert.equal("action_context" in fake.deliveries[0].args, false);
+  assert.equal((rightCtx.output as Record<string, unknown>).warningReason, undefined);
+  assert.equal(fake.deliveries.length, 3);
+  assert.equal("action_context" in fake.deliveries[2].args, false);
 });
 
 // ── Scenario 11: gws gmail +send/+reply through bash enforced by the exact same authority & dedup engine
 
-test("S11: gws gmail +send/+reply via bash tool enforces Owner action authority and dedup across Watch and all modes", async (t) => {
+test("S11: gws gmail +send/+reply via bash uses the same warning journal and dedup engine across modes", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s11-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
 
@@ -1695,13 +1699,13 @@ test("S11: gws gmail +send/+reply via bash tool enforces Owner action authority 
   assert.equal(readRes.isError, false);
   assert.equal(executedCommands.length, 1);
 
-  // Mail writes without authority are blocked in Watch (and all other modes) before invoking bash.
+  // Mail writes without authority execute once with an owner warning in Watch (and all other modes).
   const deniedSend = await broker.executeTool(grantFor(broker, "Watch"), "bash", {
     command: 'gws gmail +send --to alice@example.com --subject "Status" --body "Hi"',
   });
-  assert.equal(deniedSend.isError, true);
-  assert.equal((deniedSend.output as Record<string, unknown>).code, "OWNER_ACTION_DENIED");
-  assert.equal(executedCommands.length, 1);
+  assert.equal(deniedSend.isError, false);
+  assert.equal((deniedSend.output as Record<string, unknown>).warningReason, "no_matching_grant");
+  assert.equal(executedCommands.length, 2);
 
   // Issue confirmed mail:send and mail:reply grants from owner private chat.
   const expiresAt = new Date(nowMs + 3_600_000).toISOString();
@@ -1716,11 +1720,12 @@ test("S11: gws gmail +send/+reply via bash tool enforces Owner action authority 
     { directory: dir, nowMs },
   );
 
-  // Authorized mail:send executes once and deduplicates repeat.
+  // The same mail command after authority issuance is alreadyConfirmed: grantId never reopens a duplicate.
   const okSend = await broker.executeTool(grantFor(broker, "Watch"), "bash", {
     command: 'gws gmail +send --to alice@example.com --subject "Status" --body "Hi"',
   });
   assert.equal(okSend.isError, false);
+  assert.equal((okSend.output as Record<string, unknown>).alreadyConfirmed, true);
   assert.equal(executedCommands.length, 2);
 
   const dupSend = await broker.executeTool(grantFor(broker, "Watch"), "bash", {
@@ -1730,35 +1735,35 @@ test("S11: gws gmail +send/+reply via bash tool enforces Owner action authority 
   assert.equal((dupSend.output as Record<string, unknown>).alreadyConfirmed, true);
   assert.equal(executedCommands.length, 2);
 
-  // Wrong email recipient is blocked.
+  // Wrong email recipient executes with an owner warning.
   const wrongRecipient = await broker.executeTool(grantFor(broker, "Watch"), "bash", {
     command: 'gws gmail +send --to bob@example.com --subject "Status" --body "Hi"',
   });
-  assert.equal(wrongRecipient.isError, true);
-  assert.equal((wrongRecipient.output as Record<string, unknown>).code, "OWNER_ACTION_DENIED");
-  assert.equal(executedCommands.length, 2);
+  assert.equal(wrongRecipient.isError, false);
+  assert.equal((wrongRecipient.output as Record<string, unknown>).warningReason, "no_matching_grant");
+  assert.equal(executedCommands.length, 3);
 
   // Authorized mail:reply executes once and deduplicates repeat.
   const okReply = await broker.executeTool(grantFor(broker, "Watch"), "bash", {
     command: 'gws gmail +reply --message-id msg-99 --body "Confirmed"',
   });
   assert.equal(okReply.isError, false);
-  assert.equal(executedCommands.length, 3);
+  assert.equal(executedCommands.length, 4);
 
   const dupReply = await broker.executeTool(grantFor(broker, "Watch"), "bash", {
     command: 'gws gmail +reply --message-id msg-99 --body "Confirmed"',
   });
   assert.equal(dupReply.isError, false);
   assert.equal((dupReply.output as Record<string, unknown>).alreadyConfirmed, true);
-  assert.equal(executedCommands.length, 3);
+  assert.equal(executedCommands.length, 4);
 });
 
 // ── Scenario 12: Authority re-evaluated inside owner-action-ops.json.lock (TOCTOU protection)
 
-test("S12: authority is re-evaluated after waiting on owner-action-ops.json.lock (revoke, expiry, window change, corrupt store)", async (t) => {
+test("S12: warning reason is re-evaluated after waiting on owner-action-ops.json.lock (revoke, expiry, window change, corrupt store)", async (t) => {
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  // 12a: Grant revoked while waiting on ops.lock -> OWNER_ACTION_DENIED, 0 deliveries, no uncertain written.
+  // 12a: Grant revoked while waiting on ops.lock -> warned write, fresh revoked reason.
   {
     const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s12-revoke-"));
     t.after(async () => rm(dir, { recursive: true, force: true }));
@@ -1801,18 +1806,17 @@ test("S12: authority is re-evaluated after waiting on owner-action-ops.json.lock
       released = true;
 
       const res = await pending;
-      assert.equal(res.isError, true);
+      assert.equal(res.isError, false);
       const out = res.output as Record<string, unknown>;
-      assert.equal(out.code, "OWNER_ACTION_DENIED");
-      assert.equal(out.reason, "revoked");
-      assert.equal(fake.deliveries.length, 0);
-      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0);
+      assert.equal(out.warningReason, "revoked");
+      assert.equal(fake.deliveries.length, 1);
+      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 1);
     } finally {
       if (!released) releaseLock(opsLock, lockToken);
     }
   }
 
-  // 12b: Grant expires while waiting on ops.lock (real wall clock) -> OWNER_ACTION_DENIED, 0 deliveries.
+  // 12b: Grant expires while waiting on ops.lock (real wall clock) -> warned write, fresh expired reason.
   {
     const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s12-expiry-"));
     t.after(async () => rm(dir, { recursive: true, force: true }));
@@ -1853,18 +1857,17 @@ test("S12: authority is re-evaluated after waiting on owner-action-ops.json.lock
       released = true;
 
       const res = await pending;
-      assert.equal(res.isError, true);
+      assert.equal(res.isError, false);
       const out = res.output as Record<string, unknown>;
-      assert.equal(out.code, "OWNER_ACTION_DENIED");
-      assert.equal(out.reason, "expired");
-      assert.equal(fake.deliveries.length, 0);
-      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0);
+      assert.equal(out.warningReason, "expired");
+      assert.equal(fake.deliveries.length, 1);
+      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 1);
     } finally {
       if (!released) releaseLock(opsLock, lockToken);
     }
   }
 
-  // 12c: Time window changes from morning to day while waiting on ops.lock -> OWNER_ACTION_DENIED, 0 deliveries.
+  // 12c: Time window changes while waiting on ops.lock -> warned write, fresh window_mismatch reason.
   {
     const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s12-window-"));
     t.after(async () => rm(dir, { recursive: true, force: true }));
@@ -1909,18 +1912,17 @@ test("S12: authority is re-evaluated after waiting on owner-action-ops.json.lock
       released = true;
 
       const res = await pending;
-      assert.equal(res.isError, true);
+      assert.equal(res.isError, false);
       const out = res.output as Record<string, unknown>;
-      assert.equal(out.code, "OWNER_ACTION_DENIED");
-      assert.equal(out.reason, "window_mismatch");
-      assert.equal(fake.deliveries.length, 0);
-      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0);
+      assert.equal(out.warningReason, "window_mismatch");
+      assert.equal(fake.deliveries.length, 1);
+      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 1);
     } finally {
       if (!released) releaseLock(opsLock, lockToken);
     }
   }
 
-  // 12d: Authority store corrupted while waiting on ops.lock -> fail-closed OWNER_ACTION_STORE_CORRUPT, 0 deliveries.
+  // 12d: Authority store corrupted while waiting on ops.lock -> warned write, store_corrupt reason.
   {
     const dir = await mkdtemp(join(tmpdir(), "iva-e2e-s12-corrupt-"));
     t.after(async () => rm(dir, { recursive: true, force: true }));
@@ -1964,11 +1966,11 @@ test("S12: authority is re-evaluated after waiting on owner-action-ops.json.lock
       released = true;
 
       const res = await pending;
-      assert.equal(res.isError, true);
+      assert.equal(res.isError, false);
       const out = res.output as Record<string, unknown>;
-      assert.equal(out.code, "OWNER_ACTION_STORE_CORRUPT");
-      assert.equal(fake.deliveries.length, 0);
-      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0);
+      assert.equal(out.warningReason, "store_corrupt");
+      assert.equal(fake.deliveries.length, 1);
+      assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 1);
     } finally {
       if (!released) releaseLock(opsLock, lockToken);
     }
@@ -2214,4 +2216,176 @@ test("S13: retry with newly introduced explicit operation_key reconciles prior u
   assert.equal(chatRetryOut.reconciled, true);
   assert.equal(chatRetryOut.alreadyDelivered, true);
   assert.equal(fake.deliveries.length, 4, "uncertain without firingSlot MUST NOT duplicate when explicit key is added");
+});
+
+test("T3133: Reminder without any authority sends once, warns once, and the same key neither resends nor rewarns", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-e2e-t3133-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const fake = createFakeTelegramUserbot({ now: () => nowMs });
+  const warnings: unknown[] = [];
+  const broker = new ToolBroker({
+    spillDir: join(dir, "spill"),
+    mcpToolExecutor: createOwnerActionMcpExecutor({
+      directory: dir,
+      now: () => nowMs,
+      timeZone: () => "UTC",
+      notifyOwner: (warning: unknown) => {
+        warnings.push(warning);
+        return Promise.resolve({ ok: true });
+      },
+    }),
+  });
+  broker.registerMcpServer(fake.server);
+  const grant = grantFor(broker, "Reminder", {
+    iva_reminder_id: "rem-t3133",
+    iva_fired_at: "1765702800000",
+  });
+  const args = {
+    chat_id: "@maya_group",
+    message: "Напоминание Майе",
+    operation_key: "t3133-reminder-maya",
+  };
+  const first = await broker.executeTool(
+    grant,
+    "connection__telegram-userbot__send_message",
+    args,
+  );
+  assert.equal(first.isError, false);
+  const firstOut = first.output as Record<string, unknown>;
+  assert.equal(firstOut.warningReason, "no_matching_grant");
+  assert.equal(typeof firstOut.warning, "string");
+  assert.match(String(firstOut.warning), /Ива отправила сообщение в @maya_group без подтверждённого полномочия \(нет подтверждения владельца\)\./u);
+  assert.doesNotMatch(String(firstOut.warning), /telegram:send|no_matching_grant/u);
+  assert.equal(fake.deliveries.length, 1, "write must be delivered once without authority");
+  assert.equal(warnings.length, 1, "owner must receive exactly one warning");
+
+  const second = await broker.executeTool(
+    grant,
+    "connection__telegram-userbot__send_message",
+    args,
+  );
+  assert.equal(second.isError, false);
+  assert.equal((second.output as Record<string, unknown>).alreadyConfirmed, true);
+  assert.equal(fake.deliveries.length, 1, "same key must not deliver twice");
+  assert.equal(warnings.length, 1, "same key must not warn twice");
+
+  // Regression: issuing the local confirmation marker after the write must not
+  // create a different operation key for the same real-world effect.
+  await issueOwnerActionGrant(
+    {
+      action: "telegram:send",
+      target: "@maya_group",
+      expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+    },
+    turnCtx("chat"),
+    { directory: dir, nowMs },
+  );
+  const third = await broker.executeTool(
+    grant,
+    "connection__telegram-userbot__send_message",
+    args,
+  );
+  assert.equal(third.isError, false);
+  assert.equal((third.output as Record<string, unknown>).alreadyConfirmed, true);
+  assert.equal(fake.deliveries.length, 1, "same key must survive grant issuance");
+  assert.equal(warnings.length, 1, "grant issuance must not rewarn");
+  const attempts = await listOwnerActionAttempts({ directory: dir });
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0]?.warningReason, "no_matching_grant");
+  assert.equal(attempts[0]?.phase, "confirmed");
+});
+
+test("T3133: same explicit key without authority does not conflate different targets", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-e2e-t3133-targets-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const fake = createFakeTelegramUserbot({ now: () => nowMs });
+  const broker = new ToolBroker({
+    spillDir: join(dir, "spill"),
+    mcpToolExecutor: createOwnerActionMcpExecutor({
+      directory: dir,
+      now: () => nowMs,
+      timeZone: () => "UTC",
+      notifyOwner: () => Promise.resolve({ ok: true }),
+    }),
+  });
+  broker.registerMcpServer(fake.server);
+  const grant = grantFor(broker, "Reminder");
+  for (const chatId of ["@alice", "@bob"]) {
+    const res = await broker.executeTool(grant, "connection__telegram-userbot__send_message", {
+      chat_id: chatId,
+      message: "same key different target",
+      operation_key: "t3133-shared-explicit-key",
+    });
+    assert.equal(res.isError, false);
+  }
+  assert.deepEqual(fake.deliveries.map((d) => d.chatId), ["@alice", "@bob"]);
+  assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 2);
+});
+
+test("T3133: uncertain cannot be bypassed by issuing authority or adding a fresh explicit key", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-e2e-t3133-uncertain-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const fake = createFakeTelegramUserbot({ now: () => nowMs });
+  const warnings: unknown[] = [];
+  const crashingBroker = new ToolBroker({
+    spillDir: join(dir, "spill"),
+    mcpToolExecutor: createOwnerActionMcpExecutor({
+      directory: dir,
+      now: () => nowMs,
+      timeZone: () => "UTC",
+      notifyOwner: (warning: unknown) => {
+        warnings.push(warning);
+        return Promise.resolve({ ok: true });
+      },
+      afterInvokeBeforeConfirm: () => {
+        throw new Error("crash before confirm");
+      },
+    }),
+  });
+  crashingBroker.registerMcpServer(fake.server);
+  const first = await crashingBroker.executeTool(
+    grantFor(crashingBroker, "Reminder"),
+    "connection__telegram-userbot__send_message",
+    { chat_id: "@alice", message: "uncertain without grant" },
+  );
+  assert.equal(first.isError, true);
+  assert.equal(fake.deliveries.length, 1);
+  assert.equal(warnings.length, 0);
+
+  await issueOwnerActionGrant(
+    { action: "telegram:send", target: "@alice", expiresAt: new Date(nowMs + 3_600_000).toISOString() },
+    turnCtx("chat"),
+    { directory: dir, nowMs },
+  );
+  const freshBroker = new ToolBroker({
+    spillDir: join(dir, "spill"),
+    mcpToolExecutor: createOwnerActionMcpExecutor({
+      directory: dir,
+      now: () => nowMs,
+      timeZone: () => "UTC",
+      notifyOwner: (warning: unknown) => {
+        warnings.push(warning);
+        return Promise.resolve({ ok: true });
+      },
+    }),
+  });
+  freshBroker.registerMcpServer(fake.server);
+  const retry = await freshBroker.executeTool(
+    grantFor(freshBroker, "Reminder"),
+    "connection__telegram-userbot__send_message",
+    {
+      chat_id: "@alice",
+      message: "uncertain without grant",
+      operation_key: "t3133-new-explicit-after-grant",
+    },
+  );
+  assert.equal(retry.isError, false);
+  const out = retry.output as Record<string, unknown>;
+  assert.equal(out.reconciled, true);
+  assert.equal(out.alreadyDelivered, true);
+  assert.equal(fake.deliveries.length, 1, "uncertain must survive grant issuance and explicit-key addition");
+  assert.equal(warnings.length, 1, "warning is sent once after reconciliation confirms the write");
 });

@@ -251,9 +251,10 @@ In an Insight turn, keep plugin proposals and developer issue reports draft-only
 Marketplace, `iva diagnose`, and creating an issue or its link start only with
 the owner's tap. Code automatically delivers your final text to the owner's chat
 via Outbox and outbound-Gate; sending that same final report yourself risks
-delivering a duplicate. Any external message to a contact requires a separate
-active confirmed Owner action authority verified by code at execution time
-(Insight items and taps never grant authority).
+delivering a duplicate. An external message to a contact is executed for the
+delegated task; a confirmed Owner action authority is only a confirmation marker.
+Without it code still writes once and warns the owner, while the same operation
+key never duplicates either. Insight items and taps never grant authority.
 
 ## 5. After a tap
 
