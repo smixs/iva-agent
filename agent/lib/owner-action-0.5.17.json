@@ -1,0 +1,452 @@
+{
+  "am": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-0261e913c05e": {
+          "id": "oa-0261e913c05e",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "window": "morning",
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T04:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T03:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-0261e913c05e:2026-12-14:morning:281cdf28b0c2d14e7ccd0735": {
+          "key": "oa-0261e913c05e:2026-12-14:morning:281cdf28b0c2d14e7ccd0735",
+          "grantId": "oa-0261e913c05e",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "chat",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T04:00:00.000Z",
+          "updatedAt": "2026-12-14T04:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "date": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-645e5cab86d9": {
+          "id": "oa-645e5cab86d9",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T04:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T03:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-645e5cab86d9:2026-12-14:2f67786f37c5150f428af9fa": {
+          "key": "oa-645e5cab86d9:2026-12-14:2f67786f37c5150f428af9fa",
+          "grantId": "oa-645e5cab86d9",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "chat",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T04:00:00.000Z",
+          "updatedAt": "2026-12-14T04:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "08-11": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-0b47aa78f200": {
+          "id": "oa-0b47aa78f200",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "startHour": 8,
+            "endHour": 11,
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T04:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T03:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-0b47aa78f200:2026-12-14:8-11:8a5316d544cc8937cab47ecd": {
+          "key": "oa-0b47aa78f200:2026-12-14:8-11:8a5316d544cc8937cab47ecd",
+          "grantId": "oa-0b47aa78f200",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "chat",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T04:00:00.000Z",
+          "updatedAt": "2026-12-14T04:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "13-17": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-4132987609e1": {
+          "id": "oa-4132987609e1",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "startHour": 13,
+            "endHour": 17,
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T09:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T08:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-4132987609e1:2026-12-14:13-17:7f58d7d1d4e31666b0deb4f5": {
+          "key": "oa-4132987609e1:2026-12-14:13-17:7f58d7d1d4e31666b0deb4f5",
+          "grantId": "oa-4132987609e1",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "chat",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T09:00:00.000Z",
+          "updatedAt": "2026-12-14T09:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "22-03": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-9e6f8cb467f1": {
+          "id": "oa-9e6f8cb467f1",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "startHour": 22,
+            "endHour": 3,
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-23T20:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-13T19:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-9e6f8cb467f1:2026-12-14:22-3:7dbc3acaf9240f25d761a2dc": {
+          "key": "oa-9e6f8cb467f1:2026-12-14:22-3:7dbc3acaf9240f25d761a2dc",
+          "grantId": "oa-9e6f8cb467f1",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "chat",
+          "phase": "confirmed",
+          "createdAt": "2026-12-13T20:00:00.000Z",
+          "updatedAt": "2026-12-13T20:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "23-05": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-01c421b06e7f": {
+          "id": "oa-01c421b06e7f",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "startHour": 23,
+            "endHour": 5,
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T18:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T17:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-01c421b06e7f:2026-12-14:23-5:ff3258225a8c14e2a6d3d7ac": {
+          "key": "oa-01c421b06e7f:2026-12-14:23-5:ff3258225a8c14e2a6d3d7ac",
+          "grantId": "oa-01c421b06e7f",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "chat",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T18:00:00.000Z",
+          "updatedAt": "2026-12-14T18:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "helper": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-ea5ecfe69ede": {
+          "id": "oa-ea5ecfe69ede",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T04:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T03:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-ea5ecfe69ede:helper:h-1234ab:5db67f8f87f6883553150bb0": {
+          "key": "oa-ea5ecfe69ede:helper:h-1234ab:5db67f8f87f6883553150bb0",
+          "grantId": "oa-ea5ecfe69ede",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "Helper",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T04:00:00.000Z",
+          "updatedAt": "2026-12-14T04:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "reminder": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-bf1a164b191b": {
+          "id": "oa-bf1a164b191b",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T04:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T03:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-bf1a164b191b:reminder:rem-1:7c55eca08dabe0653d53ac15": {
+          "key": "oa-bf1a164b191b:reminder:rem-1:7c55eca08dabe0653d53ac15",
+          "grantId": "oa-bf1a164b191b",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "Reminder",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T04:00:00.000Z",
+          "updatedAt": "2026-12-14T04:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "fire": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-7db9b538edc5": {
+          "id": "oa-7db9b538edc5",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T04:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T03:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-7db9b538edc5:fire:rem-1:1797138000000:54a4b5298d8bcefd79c196b4": {
+          "key": "oa-7db9b538edc5:fire:rem-1:1797138000000:54a4b5298d8bcefd79c196b4",
+          "grantId": "oa-7db9b538edc5",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "Reminder",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T04:00:00.000Z",
+          "updatedAt": "2026-12-14T04:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "firingSlot": "fire:rem-1:1797138000000",
+          "externalId": "501"
+        }
+      }
+    }
+  },
+  "explicit": {
+    "auth": {
+      "schemaVersion": 1,
+      "grants": {
+        "oa-630a6ab75cc9": {
+          "id": "oa-630a6ab75cc9",
+          "action": "telegram:send",
+          "target": "@alice",
+          "conditions": {
+            "timeZone": "Asia/Tashkent"
+          },
+          "expiresAt": "2026-12-24T04:00:00.000Z",
+          "revokedAt": null,
+          "issuedBy": {
+            "authenticator": "telegram-webhook",
+            "principalType": "user",
+            "principalId": "owner-user-1",
+            "chatId": "10001",
+            "chatType": "private",
+            "sessionId": "sess-owner-1",
+            "turnId": "turn-owner-1",
+            "issuedAt": "2026-12-14T03:59:00.000Z"
+          }
+        }
+      }
+    },
+    "journal": {
+      "schemaVersion": 1,
+      "ops": {
+        "oa-630a6ab75cc9:2026-12-14:resend": {
+          "key": "oa-630a6ab75cc9:2026-12-14:resend",
+          "grantId": "oa-630a6ab75cc9",
+          "action": "telegram:send",
+          "target": "@alice",
+          "mode": "chat",
+          "phase": "confirmed",
+          "createdAt": "2026-12-14T04:00:00.000Z",
+          "updatedAt": "2026-12-14T04:00:00.000Z",
+          "fingerprint": "b6ee4bfee6922ca3",
+          "externalId": "501"
+        }
+      }
+    }
+  }
+}

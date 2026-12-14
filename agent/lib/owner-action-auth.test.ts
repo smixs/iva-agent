@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1742,14 +1743,15 @@ test("T3206: legacy calendar slots do not suppress another day", async (t) => {
     assert.notEqual(bareNextDay.result.alreadyConfirmed, true);
   }
 
-  const overnightSameSlot = await probe({
+  const overnightNextDate = await probe({
     slot: "2026-12-14:23-5",
     conditions: { startHour: 23, endHour: 5, timeZone: T3206_TZ },
     seedAt: atTashkent(14, 23),
     runAt: atTashkent(15, 1),
   });
-  assert.equal(overnightSameSlot.invokes, 0);
-  assert.equal(overnightSameSlot.result.alreadyConfirmed, true);
+  assert.equal(overnightNextDate.invokes, 1);
+  assert.notEqual(overnightNextDate.result.alreadyConfirmed, true);
+  assert.equal(overnightNextDate.opsCount, 2);
 
   const overnightNextEvening = await probe({
     slot: "2026-12-14:23-5",
@@ -1850,3 +1852,133 @@ test("T3183: legacy confirmed entry does not suppress a different subject or fir
   assert.equal(sameAgain.alreadyConfirmed, true);
   assert.equal(invokes, 2);
 });
+
+// Snapshots written by baa54c1b, including the original grant, key and createdAt.
+// Each replay starts from an independent copy. Times below are local to the grant.
+const journals: Record<string, { auth: { grants: Record<string, unknown> }; journal: { ops: Record<string, unknown> } }> =
+  JSON.parse(readFileSync(new URL("./owner-action-0.5.17.json", import.meta.url), "utf8"));
+
+const turns = {
+  chat: OWNER_CHAT_CTX,
+  helper: bgCtx("helper"),
+  otherHelper: bgCtx("helper", { iva_helper: "h-9999ff" }),
+  reminder: bgCtx("reminder"),
+  fire: bgCtx("reminder", { iva_fired_at: "1797138000000" }),
+};
+
+type JournalCase = [
+  seed: string, day: number, time: string, same: boolean,
+  turn?: keyof typeof turns, change?: "subject" | "explicit",
+];
+
+// In the order of OwnerActionAuth!Scenarios, followed by transport controls.
+const journalCases: JournalCase[] = [
+  ["08-11", 14, "09:00", true],
+  ["13-17", 14, "14:00", true],
+  ["08-11", 14, "14:00", false],
+  ["23-05", 15, "01:00", false],
+  ["23-05", 15, "23:00", false],
+  ["date", 14, "15:00", true],
+  ["date", 15, "09:00", false],
+  ["date", 20, "09:00", false],
+  ["am", 14, "09:00", true],
+  ["am", 14, "15:00", false],
+  ["am", 14, "09:00", false, "helper"],
+  ["am", 14, "09:00", false, "reminder"],
+  ["helper", 14, "09:00", true, "helper"],
+  ["helper", 14, "09:00", false, "otherHelper"],
+  ["helper", 14, "09:00", false],
+  ["reminder", 14, "09:00", true, "reminder"],
+  ["fire", 14, "09:00", true, "fire"],
+  ["am", 14, "09:30", true],
+  ["am", 14, "11:59", true],
+  ["am", 14, "12:00", false],
+  ["am", 14, "19:00", false],
+  ["am", 14, "20:00", false],
+  ["22-03", 14, "01:30", true],
+  ["22-03", 14, "23:00", false],
+  ["22-03", 15, "01:00", false],
+  ["23-05", 14, "23:59", true],
+  ["23-05", 15, "00:00", false],
+  ["22-03", 14, "03:00", false],
+  ["am", 15, "09:00", false],
+  ["08-11", 15, "09:00", false],
+  ["08-11", 14, "09:30", false, "chat", "subject"],
+  ["date", 14, "09:30", false, "chat", "explicit"],
+  ["explicit", 15, "09:30", true, "chat", "explicit"],
+  ["helper", 15, "09:30", true, "helper"],
+  ["reminder", 15, "09:30", true, "reminder"],
+  ["fire", 15, "09:30", true, "fire"],
+];
+
+for (const [seed, day, time, same, turn = "chat", change] of journalCases) {
+  const { auth, journal } = journals[seed];
+  const at = Date.parse(`2026-12-${day}T${time}:00+05:00`);
+  const outside = (seed === "am" && time >= "12:00") ||
+    (seed === "08-11" && time === "14:00") || (seed === "22-03" && time === "03:00");
+  const args = {
+    chat_id: "@alice",
+    message: change === "subject" ? "other subject" : "same subject",
+    ...(change === "explicit" ? { operation_key: "2026-12-14:resend" } : {}),
+  };
+
+  for (const point of ["pre", "claim"]) {
+    for (const zone of [T3206_TZ, "UTC"]) {
+      test(`journal ${seed} -> ${day} ${time} ${change ?? turn} ${point} ${zone}`, async (t) => {
+        // ADR-0039: an active matching grant needs no warning. Also exercise
+        // the same transition without confirmation, requiring exactly one.
+        for (const revoked of outside ? [false] : [false, true]) {
+          const directory = await mkdtemp(join(tmpdir(), "iva-journal-"));
+          t.after(() => rm(directory, { recursive: true, force: true }));
+          await writeFile(join(directory, "owner-action-auth.json"), JSON.stringify(auth));
+          if (revoked) {
+            await revokeOwnerActionGrant(Object.keys(auth.grants)[0], OWNER_CHAT_CTX, { directory, nowMs: at });
+          }
+          const publish = () => writeFileSync(join(directory, "owner-action-ops.json"), JSON.stringify(journal));
+          if (point === "pre") publish();
+          let invokes = 0;
+          let evaluations = 0;
+          const warnings: string[] = [];
+          const result = (await executeExternalMcpTool({
+            connectionName: "telegram-userbot",
+            remoteTool: "send_message",
+            qualifiedName: "connection__telegram-userbot__send_message",
+            args,
+            auth: turns[turn].session?.auth,
+            sessionId: "s",
+            turnId: "t",
+            invoke: () => {
+              invokes++;
+              return Promise.resolve({ ok: true, message_id: 502 });
+            },
+            listServerTools: () => Promise.resolve([]),
+          }, {
+            directory,
+            now: () => at,
+            timeZone: () => { evaluations++; return zone; },
+            // The reconciler is selected after the first lookup, before ops.lock.
+            // Simulate another writer publishing the old journal in that gap.
+            get reconcile() {
+              if (point === "claim") publish();
+              return undefined;
+            },
+            notifyOwner: (warning) => {
+              warnings.push(warning.reason);
+              return Promise.resolve({ ok: true });
+            },
+          })) as Record<string, unknown>;
+          const ops = await listOwnerActionAttempts({ directory });
+          const reason = outside ? "window_mismatch" : "revoked";
+          assert.deepEqual(
+            { invokes, warnings, entries: ops.length, repeat: result.alreadyConfirmed === true },
+            { invokes: same ? 0 : 1, warnings: !same && (outside || revoked) ? [reason] : [],
+              entries: same ? 1 : 2, repeat: same },
+          );
+          assert.equal(evaluations, point === "pre" && same ? 1 : 2);
+          assert.ok(ops.every((op) => op.phase === "confirmed"));
+          if (same) assert.equal(result.operationKey, Object.keys(journal.ops)[0]);
+        }
+      });
+    }
+  }
+}
