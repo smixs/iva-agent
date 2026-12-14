@@ -60,6 +60,7 @@ const OWNER_CHAT_CTX: TurnContextLike = {
 
 function bgCtx(
   kind: "reminder" | "brief" | "watch" | "signal" | "helper",
+  extraAttrs: Record<string, string> = {},
 ): TurnContextLike {
   return {
     session: {
@@ -72,7 +73,9 @@ function bgCtx(
           principalType: "service",
           attributes: {
             iva_turn: kind,
+            ...(kind === "reminder" ? { iva_reminder_id: "rem-1" } : {}),
             ...(kind === "helper" ? { iva_helper: "h-1234ab" } : {}),
+            ...extraAttrs,
           },
         },
         current: {
@@ -81,7 +84,9 @@ function bgCtx(
           principalType: "service",
           attributes: {
             iva_turn: kind,
+            ...(kind === "reminder" ? { iva_reminder_id: "rem-1" } : {}),
             ...(kind === "helper" ? { iva_helper: "h-1234ab" } : {}),
+            ...extraAttrs,
           },
         },
       },
@@ -1141,7 +1146,7 @@ function legacyIntervalKey(
   slot: string,
   subject: string,
 ): string {
-  return `${grantId}:${slot}:${operationKeyDigest(action, target, subject)}`;
+  return legacyImplicitKey(grantId, action, target, slot, subject);
 }
 
 function legacyConfirmedEntry(key: string, fingerprint: string, nowMs: number): Record<string, unknown> {
@@ -1532,10 +1537,15 @@ test("T3206: helper turn with the same text is not a repeat of a chat window tur
 
   // Ход помощника с тем же текстом — отдельное поручение: он предупреждает о споре,
   // но не считается повтором записи чата и отправляется (R4173.2).
-  const helper = await probe(bgCtx("helper").session?.auth, true, { chat_id: "@alice", message: "T3206 helper same subject" });
+  const helper = await probe(bgCtx("helper").session?.auth, true);
   assert.equal(helper.invokes, 1, "the helper turn is a separate request, so it is sent");
   assert.notEqual(helper.result.alreadyConfirmed, true);
   assert.notEqual(helper.result.operationKey, morningKey);
+
+  const reminder = await probe(bgCtx("reminder").session?.auth, true);
+  assert.equal(reminder.invokes, 1, "the reminder turn is a separate request, so it is sent");
+  assert.notEqual(reminder.result.alreadyConfirmed, true);
+  assert.notEqual(reminder.result.operationKey, morningKey);
 
   // А тот же ход помощника второй раз не уходит.
   const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3206-helper-twice-"));
@@ -1572,6 +1582,184 @@ test("T3206: helper turn with the same text is not a repeat of a chat window tur
   await runHelper();
   await runHelper();
   assert.equal(invokes, 1, "the same helper turn must not send twice");
+});
+
+test("T3206: legacy helper, reminder and fire keys match only the same separate turn", async (t) => {
+  const nowMs = Date.UTC(2026, 11, 14, 4, 0, 0);
+  const args = { chat_id: "@alice", message: "same subject" };
+  const subject = canonicalOperationSubject("telegram:send", args);
+  const fingerprint = createHash("sha256").update(subject).digest("hex").slice(0, 16);
+  const probe = async (
+    slot: string,
+    auth: NonNullable<TurnContextLike["session"]>["auth"],
+  ): Promise<{ readonly result: Record<string, unknown>; readonly invokes: number }> => {
+    const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3206-legacy-separate-"));
+    t.after(async () => rm(dir, { recursive: true, force: true }));
+    await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: { timeZone: T3206_TZ },
+        expiresAt: new Date(nowMs + 72 * 3_600_000).toISOString(),
+      },
+      OWNER_CHAT_CTX,
+      { directory: dir, nowMs },
+    );
+    const legacyKey = legacyImplicitKey("oa-old", "telegram:send", "@alice", slot, subject);
+    await writeFile(
+      join(dir, "owner-action-ops.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        ops: { [legacyKey]: legacyConfirmedEntry(legacyKey, fingerprint, nowMs - 60_000) },
+      }),
+      "utf8",
+    );
+    let invokes = 0;
+    const result = (await executeExternalMcpTool(
+      {
+        connectionName: "telegram-userbot",
+        remoteTool: "send_message",
+        qualifiedName: "connection__telegram-userbot__send_message",
+        args,
+        auth,
+        sessionId: "sess-1",
+        turnId: "turn-1",
+        invoke: () => {
+          invokes += 1;
+          return Promise.resolve({ ok: true, message_id: 501 });
+        },
+        listServerTools: () => Promise.resolve([]),
+      },
+      {
+        directory: dir,
+        now: () => nowMs,
+        timeZone: () => T3206_TZ,
+        reconcile: () => Promise.resolve({ status: "absent" }),
+      },
+    )) as Record<string, unknown>;
+    return { result, invokes };
+  };
+
+  const sameHelper = await probe("helper:h-1234ab", bgCtx("helper").session?.auth);
+  assert.equal(sameHelper.invokes, 0);
+  assert.equal(sameHelper.result.alreadyConfirmed, true);
+
+  const otherHelper = await probe("helper:h-1234ab", bgCtx("helper", { iva_helper: "h-9999ff" }).session?.auth);
+  assert.equal(otherHelper.invokes, 1);
+  assert.notEqual(otherHelper.result.alreadyConfirmed, true);
+
+  const chat = await probe("helper:h-1234ab", OWNER_CHAT_CTX.session?.auth);
+  assert.equal(chat.invokes, 1);
+  assert.notEqual(chat.result.alreadyConfirmed, true);
+
+  const sameReminder = await probe("reminder:rem-1", bgCtx("reminder").session?.auth);
+  assert.equal(sameReminder.invokes, 0);
+  assert.equal(sameReminder.result.alreadyConfirmed, true);
+
+  const sameFire = await probe(
+    "fire:rem-1:1797138000000",
+    bgCtx("reminder", { iva_fired_at: "1797138000000" }).session?.auth,
+  );
+  assert.equal(sameFire.invokes, 0);
+  assert.equal(sameFire.result.alreadyConfirmed, true);
+});
+
+test("T3206: legacy calendar slots do not suppress another day", async (t) => {
+  const atTashkent = (day: number, hour: number, minute = 0) => Date.UTC(2026, 11, day, hour - 5, minute, 0);
+  const args = { chat_id: "@alice", message: "same subject" };
+  const subject = canonicalOperationSubject("telegram:send", args);
+  const fingerprint = createHash("sha256").update(subject).digest("hex").slice(0, 16);
+  const probe = async (input: {
+    readonly slot: string;
+    readonly conditions: Record<string, unknown>;
+    readonly seedAt: number;
+    readonly runAt: number;
+  }): Promise<{ readonly result: Record<string, unknown>; readonly invokes: number; readonly opsCount: number }> => {
+    const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3206-legacy-calendar-"));
+    t.after(async () => rm(dir, { recursive: true, force: true }));
+    await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: input.conditions,
+        expiresAt: new Date(input.seedAt + 10 * 24 * 3_600_000).toISOString(),
+      },
+      OWNER_CHAT_CTX,
+      { directory: dir, nowMs: input.seedAt },
+    );
+    const legacyKey = legacyImplicitKey("oa-old", "telegram:send", "@alice", input.slot, subject);
+    await writeFile(
+      join(dir, "owner-action-ops.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        ops: { [legacyKey]: legacyConfirmedEntry(legacyKey, fingerprint, input.seedAt) },
+      }),
+      "utf8",
+    );
+    let invokes = 0;
+    const result = (await executeExternalMcpTool(
+      {
+        connectionName: "telegram-userbot",
+        remoteTool: "send_message",
+        qualifiedName: "connection__telegram-userbot__send_message",
+        args,
+        auth: OWNER_CHAT_CTX.session?.auth,
+        sessionId: "sess-1",
+        turnId: "turn-1",
+        invoke: () => {
+          invokes += 1;
+          return Promise.resolve({ ok: true, message_id: 501 });
+        },
+        listServerTools: () => Promise.resolve([]),
+      },
+      {
+        directory: dir,
+        now: () => input.runAt,
+        timeZone: () => T3206_TZ,
+        reconcile: () => Promise.resolve({ status: "absent" }),
+      },
+    )) as Record<string, unknown>;
+    return { result, invokes, opsCount: (await listOwnerActionAttempts({ directory: dir })).length };
+  };
+
+  const bareSameDay = await probe({
+    slot: "2026-12-14",
+    conditions: { timeZone: T3206_TZ },
+    seedAt: atTashkent(14, 9),
+    runAt: atTashkent(14, 15),
+  });
+  assert.equal(bareSameDay.invokes, 0);
+  assert.equal(bareSameDay.result.alreadyConfirmed, true);
+
+  for (const day of [15, 20] as const) {
+    const bareNextDay = await probe({
+      slot: "2026-12-14",
+      conditions: { timeZone: T3206_TZ },
+      seedAt: atTashkent(14, 9),
+      runAt: atTashkent(day, 9),
+    });
+    assert.equal(bareNextDay.invokes, 1, `bare date must not suppress ${day}.12`);
+    assert.notEqual(bareNextDay.result.alreadyConfirmed, true);
+  }
+
+  const overnightSameSlot = await probe({
+    slot: "2026-12-14:23-5",
+    conditions: { startHour: 23, endHour: 5, timeZone: T3206_TZ },
+    seedAt: atTashkent(14, 23),
+    runAt: atTashkent(15, 1),
+  });
+  assert.equal(overnightSameSlot.invokes, 0);
+  assert.equal(overnightSameSlot.result.alreadyConfirmed, true);
+
+  const overnightNextEvening = await probe({
+    slot: "2026-12-14:23-5",
+    conditions: { startHour: 23, endHour: 5, timeZone: T3206_TZ },
+    seedAt: atTashkent(14, 23),
+    runAt: atTashkent(15, 23),
+  });
+  assert.equal(overnightNextEvening.invokes, 1);
+  assert.notEqual(overnightNextEvening.result.alreadyConfirmed, true);
+  assert.equal(overnightNextEvening.opsCount, 2);
 });
 
 test("T3183: legacy confirmed entry does not suppress a different subject or firing slot", async (t) => {

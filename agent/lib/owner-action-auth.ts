@@ -2075,104 +2075,120 @@ function isLegacyImplicitKey(key: string): boolean {
   return !key.startsWith("op:") && /:[0-9a-f]{24}$/u.test(key);
 }
 
-/**
- * Вид слота старого неявного ключа: `hours` — `ДАТА:H1-H2`, `window` — `ДАТА:<окно>`,
- * `named` — слот отдельного хода (`helper:<id>`, `voice:add`), `date` — голая дата.
- */
-type LegacyImplicitSlotKind = "hours" | "window" | "named" | "date";
+/** Слот записи журнала до T3133: часть ключа между grantId и digest. */
+function legacySlotOf(key: string): string | null {
+  const match = /^[^:]+:(.+):[0-9a-f]{24}$/u.exec(key);
+  return match?.[1] ?? null;
+}
 
-type LocalMoment = {
-  readonly dayKey: string;
-  readonly window: LocalTimeWindow;
-  readonly hour: number;
-};
+type LegacyJournalSlot =
+  | { readonly kind: "date"; readonly dayKey: string; readonly raw: string }
+  | {
+      readonly kind: "window";
+      readonly dayKey: string;
+      readonly window: LocalTimeWindow;
+      readonly raw: string;
+    }
+  | {
+      readonly kind: "hours";
+      readonly dayKey: string;
+      readonly startHour: number;
+      readonly endHour: number;
+      readonly raw: string;
+    }
+  | { readonly kind: "separate"; readonly raw: string }
+  | { readonly kind: "unknown"; readonly raw: string };
+
+function parseLegacyJournalSlot(slot: string): LegacyJournalSlot {
+  const dated = /^(\d{4}-\d{2}-\d{2})(?::(.*))?$/u.exec(slot);
+  if (dated === null) return { kind: "separate", raw: slot };
+  const dayKey = dated[1];
+  const rest = dated[2];
+  if (rest === undefined) return { kind: "date", dayKey, raw: slot };
+  if (LEGACY_SLOT_WINDOWS.has(rest)) {
+    return { kind: "window", dayKey, window: rest as LocalTimeWindow, raw: slot };
+  }
+  const hours = /^(\d{1,2})-(\d{1,2})$/u.exec(rest);
+  if (hours !== null) {
+    const startHour = Number(hours[1]);
+    const endHour = Number(hours[2]);
+    if (
+      Number.isInteger(startHour) &&
+      Number.isInteger(endHour) &&
+      startHour >= 0 &&
+      startHour <= 23 &&
+      endHour >= 0 &&
+      endHour <= 23 &&
+      startHour !== endHour
+    ) {
+      return { kind: "hours", dayKey, startHour, endHour, raw: slot };
+    }
+  }
+  return { kind: "unknown", raw: slot };
+}
 
 /** Локальная дата за день до `dayKey` (YYYY-MM-DD). */
 function dayKeyBefore(dayKey: string): string {
   const at = new Date(`${dayKey}T00:00:00.000Z`);
+  if (Number.isNaN(at.getTime())) return dayKey;
   at.setUTCDate(at.getUTCDate() - 1);
   return at.toISOString().slice(0, 10);
 }
 
-/**
- * Слот старого неявного ключа против момента хода (оба момента — в зоне полномочия,
- * её же журнал писал в слот):
- * - `ДАТА:H1-H2` — час хода в [H1,H2), переход через полночь как у startHour/endHour;
- *   дата та же или предыдущая (вчерашняя запись держит ход после полуночи);
- * - `ДАТА:<окно>` — то же окно дня;
- * - отдельный вид хода (`helper:<id>`, `voice:add`) — запись того же часа того же дня:
- *   ход другого вида не повтор этой записи (R4173.2);
- * - голая `ДАТА` — дата, которую вывёл бы старый код для этого хода. Код до T3133 брал
- *   дату из календарной метки записи (`Date.parse(createdAt)`, в UTC), поэтому так же
- *   сверяется и ход; у полуночи это может разойтись со слотом в зоне полномочия, но
- *   ложного повтора не даёт (R4173.2).
- * Сравнение точное, не по префиксу (T3206, R4163.1).
- */
-function legacySlotKindFor(
-  legacyKey: string,
-  written: { readonly dayKey: string; readonly window: LocalTimeWindow; readonly dateLabelDayKey: string },
-  now: LocalMoment,
-): LegacyImplicitSlotKind | null {
-  // Слот — всё после grantId до digest; у нового ключа слот идёт сразу после `op:`.
-  const legacy = /^(?:[^:]+|op):(.+):[0-9a-f]{24}$/u.exec(legacyKey);
-  if (legacy === null) return null;
-  const legacySlot = legacy[1];
-  const hours = /^(\d{4}-\d{2}-\d{2}):(\d{1,2})-(\d{1,2})$/u.exec(legacySlot);
-  if (hours !== null) {
-    const startHour = Number(hours[2]);
-    const endHour = Number(hours[3]);
-    const sameDay = hours[1] === now.dayKey;
-    const previousDay = hours[1] === dayKeyBefore(now.dayKey);
-    if (startHour > 23 || endHour > 24 || startHour === endHour) return null;
-    if (!(sameDay || (previousDay && startHour > endHour))) return null;
-    const inRange =
-      endHour === 24
-        ? now.hour >= startHour
-        : startHour < endHour
-          ? now.hour >= startHour && now.hour < endHour
-          : now.hour >= startHour || now.hour < endHour;
-    return inRange ? "hours" : null;
+function hourInLegacyInterval(hour: number, startHour: number, endHour: number): boolean {
+  return startHour < endHour
+    ? hour >= startHour && hour < endHour
+    : hour >= startHour || hour < endHour;
+}
+
+/** Слот, который код 0.5.17 вывел бы для хода без `authSlotKey`. */
+function legacyDefaultSlotForGrant(
+  grant: OwnerActionGrant | undefined,
+  dayKey: string,
+  fallbackWindow: LocalTimeWindow,
+): string {
+  if (grant === undefined) return `${dayKey}:${fallbackWindow}`;
+  if (grant.conditions.window !== undefined) {
+    return `${dayKey}:${grant.conditions.window}`;
   }
-  const dated = /^(\d{4}-\d{2}-\d{2})(?::(.*))?$/u.exec(legacySlot);
-  if (dated === null) return null;
-  const rest = dated[2] ?? "";
-  if (rest.includes(":")) return null;
-  if (rest.length === 0) return dated[1] === written.dateLabelDayKey ? "date" : null;
-  if (dated[1] !== now.dayKey) return null;
-  if (LEGACY_SLOT_WINDOWS.has(rest)) return rest === now.window ? "window" : null;
-  return written.dayKey === now.dayKey && written.window === now.window ? "named" : null;
+  if (grant.conditions.startHour !== undefined && grant.conditions.endHour !== undefined) {
+    return `${dayKey}:${grant.conditions.startHour}-${grant.conditions.endHour}`;
+  }
+  return dayKey;
 }
 
 /**
- * Зона для сверки слота старого неявного ключа: зона действующего полномочия хода,
- * а если его нет — зона полномочия, которому не хватило лишь окна времени (T3133 всё
- * равно исполнит запись, и журнал писал слот по его зоне); иначе запасная зона хода.
- * R4163.1: запасная зона вместо зоны полномочия давала ложный повтор вне интервала.
+ * Таблица «старая запись журнала -> ход» (T3206, D6326, A4184): ход с authSlotKey
+ * узнаёт только тот же helper/reminder/fire-слот; календарная запись чата не узнаёт
+ * отдельный ход; голая дата — та же локальная дата; окно — точно тот же слот
+ * полномочия; интервал — та же дата и час внутри интервала, а вчерашняя дата
+ * допустима только для ночного интервала после полуночи.
  */
-function legacySlotZone(evaluation: OwnerActionEvaluation, fallbackTimeZone: string): string {
-  const grant =
-    evaluation.decision === "allow"
-      ? evaluation.grant
-      : evaluation.allow === false && evaluation.reason === "window_mismatch"
-        ? evaluation.grant
-        : undefined;
-  return grant?.conditions.timeZone ?? fallbackTimeZone;
-}
-
-/**
- * Метки записи старого журнала: её час и окно в зоне журнала и дата, которую выводил
- * бы старый код для голой `ДАТА` (календарная дата `createdAt`).
- */
-function legacyWrittenLabels(
-  createdAt: string,
-  timeZone: string,
-): { readonly dayKey: string; readonly window: LocalTimeWindow; readonly dateLabelDayKey: string } {
-  const at = Date.parse(createdAt);
-  return {
-    dayKey: localWindowAt(at, timeZone).dayKey,
-    window: localWindowAt(at, timeZone).window,
-    dateLabelDayKey: new Date(at).toISOString().slice(0, 10),
-  };
+function legacyJournalSlotMatches(
+  slot: LegacyJournalSlot,
+  context: {
+    readonly nowMs: number;
+    readonly timeZone: string;
+    readonly grant: OwnerActionGrant | undefined;
+    readonly authSlotKey: string | null;
+  },
+): boolean {
+  if (context.authSlotKey !== null) {
+    return slot.kind === "separate" && slot.raw === context.authSlotKey;
+  }
+  if (slot.kind === "separate" || slot.kind === "unknown") return false;
+  const now = localWindowAt(context.nowMs, context.timeZone);
+  if (slot.kind === "date") return slot.dayKey === now.dayKey;
+  if (slot.kind === "window") {
+    return slot.raw === legacyDefaultSlotForGrant(context.grant, now.dayKey, now.window);
+  }
+  if (!hourInLegacyInterval(now.hour, slot.startHour, slot.endHour)) return false;
+  if (slot.dayKey === now.dayKey) return true;
+  return (
+    slot.startHour > slot.endHour &&
+    now.hour < slot.endHour &&
+    slot.dayKey === dayKeyBefore(now.dayKey)
+  );
 }
 
 function sameSubject(
@@ -2199,13 +2215,12 @@ function findMatchingAttempt(
     readonly target: string;
     readonly fingerprint: string;
     readonly firingSlot: string | null;
-    /**
-     * Место сверки слота старого неявного ключа: зона полномочия хода (без полномочия —
-     * полномочия, которому не хватило лишь окна, иначе запасная зона) и момент хода.
-     */
-    readonly legacySlot: {
-      readonly timeZone: string;
+    /** Момент хода, полномочие и отдельный слот для таблицы старых записей журнала. */
+    readonly legacy: {
       readonly nowMs: number;
+      readonly timeZone: string;
+      readonly grant: OwnerActionGrant | undefined;
+      readonly authSlotKey: string | null;
     };
   },
 ): OwnerActionAttempt | undefined {
@@ -2213,34 +2228,20 @@ function findMatchingAttempt(
   if (direct) return direct;
 
   // Журнал до T3133 хранил ключ `${grantId}:${slot}:${digest}` без firingSlot и без
-  // operation_key. Совпадение слота и предмета операции узнаёт тот же ход; иначе
-  // запись сразу после выкладки даёт вторую доставку (T3183).
-  // Только у неявного ключа: явный operation_key не перехватывается старой записью (R4163.1).
-  // Слот сверяется целым, не по префиксу (T3206): явный `ДАТА:resend` сюда не доходит
-  // (explicitKey не null), а интервальная запись 8-11 узнаёт повтор только в свой час.
-  // Прежний ключ включал и отдельный вид хода (`helper:<id>`, `voice:add`): такой ход
-  // узнаёт лишь свой слот, а не запись всего дня (R4173.2).
-  if (match.firingSlot === null && match.explicitKey === null) {
-    const { timeZone, nowMs } = match.legacySlot;
-    const now = localWindowAt(nowMs, timeZone);
-    const legacy: Array<{
-      readonly op: OwnerActionAttempt;
-      readonly kind: LegacyImplicitSlotKind;
-    }> = [];
+  // operation_key. Слот читается целиком по таблице старого формата: отдельный ход
+  // (helper/reminder/fire) совпадает только с самим собой, а календарные записи не
+  // глушат другой день и не поглощают отдельные поручения (T3206, R4183).
+  if (match.explicitKey === null) {
+    let legacyUncertain: OwnerActionAttempt | undefined;
     for (const op of Object.values(ops)) {
       if (!isLegacyImplicitKey(op.key) || !sameSubject(op, match)) continue;
-      const kind = legacySlotKindFor(op.key, legacyWrittenLabels(op.createdAt, timeZone), now);
-      if (kind !== null) legacy.push({ op, kind });
+      const rawSlot = legacySlotOf(op.key);
+      if (rawSlot === null) continue;
+      if (!legacyJournalSlotMatches(parseLegacyJournalSlot(rawSlot), match.legacy)) continue;
+      if (op.phase === "confirmed") return op;
+      legacyUncertain ??= op;
     }
-    // Кто узнаётся первым: интервал, окно, отдельный вид хода, голая дата. Внутри
-    // вида — сначала confirmed, иначе первая попытка.
-    const order: readonly LegacyImplicitSlotKind[] = ["hours", "window", "named", "date"];
-    for (const kind of order) {
-      const ofKind = legacy.filter((entry) => entry.kind === kind);
-      const confirmed = ofKind.find((entry) => entry.op.phase === "confirmed");
-      if (confirmed) return confirmed.op;
-      if (ofKind.length > 0) return ofKind[0].op;
-    }
+    if (legacyUncertain) return legacyUncertain;
   }
 
   // Журнал до T3133 хранил explicit key как `${grantId}:${explicitKey}`. Смена
@@ -2358,9 +2359,11 @@ async function claimWriteAheadOp(params: {
       target,
       fingerprint: params.fingerprint,
       firingSlot: params.firingSlot,
-      legacySlot: {
-        timeZone: legacySlotZone(freshEval, freshTz),
+      legacy: {
         nowMs: freshNowMs,
+        timeZone: freshEval.grant?.conditions.timeZone ?? freshTz,
+        grant: freshEval.grant,
+        authSlotKey: params.authSlotKey,
       },
     });
     if (existing) {
@@ -2812,7 +2815,12 @@ async function executeAuthorizedExternalAction(
     target,
     fingerprint,
     firingSlot,
-    legacySlot: { timeZone: legacySlotZone(preEval, tz), nowMs },
+    legacy: {
+      nowMs,
+      timeZone: preEval.grant?.conditions.timeZone ?? tz,
+      grant: preEval.grant,
+      authSlotKey,
+    },
   });
   const matchedKey = existing?.key ?? derivedOperationKey;
 
