@@ -16,7 +16,8 @@
 //
 // Учёт не участвует в основном пути: сбой записи строки уходит в журнал, а компактация,
 // описание картинки и пробник идут дальше, как будто учёта нет.
-import type { LanguageModelMiddleware, LanguageModelUsage } from "ai";
+import type { LanguageModelMiddleware } from "ai";
+import { stepUsageFromSdk, type SdkUsage } from "eve";
 import { createHash } from "node:crypto";
 import { resolveModelProvider } from "./model-provider.ts";
 import {
@@ -94,14 +95,13 @@ export function providerUsageTokens(
 }
 
 /** Расход в форме результата AI SDK (generateText/streamText) → числа лога. */
-export function sdkUsageTokens(
-  usage: LanguageModelUsage | undefined,
-): UsageTokens | null {
+export function sdkUsageTokens(usage: SdkUsage | undefined): UsageTokens | null {
+  const step = stepUsageFromSdk(usage);
   return readUsageTokens({
-    in: usage?.inputTokens,
-    out: usage?.outputTokens,
-    cacheRead: usage?.inputTokenDetails?.cacheReadTokens,
-    cacheWrite: usage?.inputTokenDetails?.cacheWriteTokens,
+    in: step.inputTokens,
+    out: step.outputTokens,
+    cacheRead: step.cacheReadTokens,
+    cacheWrite: step.cacheWriteTokens,
   });
 }
 
@@ -190,7 +190,7 @@ export function recordVisionUsage(
  */
 export async function recordVisionStreamUsage(
   model: string,
-  usage: PromiseLike<LanguageModelUsage>,
+  usage: PromiseLike<SdkUsage>,
 ): Promise<boolean> {
   try {
     return recordVisionUsage(model, sdkUsageTokens(await usage));

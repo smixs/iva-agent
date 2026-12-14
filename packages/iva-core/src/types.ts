@@ -308,6 +308,7 @@ export interface StepUsage {
   readonly cacheWriteTokens?: number;
   readonly totalTokens?: number;
   readonly reasoningTokens?: number;
+  /** @deprecated Legacy SDK alias; step.completed reports cacheReadTokens. */
   readonly cachedInputTokens?: number;
   readonly noCacheInputTokens?: number;
 }
