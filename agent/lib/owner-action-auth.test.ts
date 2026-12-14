@@ -6,6 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import fc from "fast-check";
 import journals from "./owner-action-0.5.17.json" with { type: "json" };
 import {
@@ -1985,3 +1986,83 @@ for (const [seed, day, time, same, turn = "chat", change] of journalCases) {
     }
   }
 }
+
+test("owner_action_auth wire schema is a flat object and still rejects every invalid call per action", async () => {
+  const { serializeInputSchema } = await import("eve/tools");
+  const schema = ownerActionTool.inputSchema as StandardSchemaV1;
+  const wire = serializeInputSchema(schema);
+  assert.equal(wire.type, "object");
+  assert.equal(typeof wire.properties, "object");
+  for (const key of ["oneOf", "anyOf", "allOf", "not", "$ref"])
+    assert.ok(!(key in wire), key);
+
+  const issue = {
+    action: "issue",
+    externalAction: "telegram:send",
+    target: "@alice",
+    expiresAt: "2026-12-31T00:00:00Z",
+  };
+  const valid: unknown[] = [
+    { action: "list" },
+    issue,
+    {
+      ...issue,
+      externalAction: "external:linear:create_issue",
+      conditions: { window: "day" },
+      note: "n",
+    },
+    { action: "revoke", id: "grant-1" },
+  ];
+  for (const value of valid) {
+    const result = await schema["~standard"].validate(value);
+    assert.equal(result.issues, undefined, JSON.stringify(value));
+    assert.deepEqual(result.value, value);
+  }
+
+  const without = (key: keyof typeof issue) =>
+    Object.fromEntries(Object.entries(issue).filter(([k]) => k !== key));
+  const noAction = without("externalAction");
+  const noTarget = without("target");
+  const noExpiry = without("expiresAt");
+  const invalid: [unknown, string, RegExp][] = [
+    [noAction, "externalAction", /required for action=issue/u],
+    [noTarget, "target", /required for action=issue/u],
+    [noExpiry, "expiresAt", /required for action=issue/u],
+    [
+      { ...issue, externalAction: "telegram:spam" },
+      "externalAction",
+      /Unsupported externalAction/u,
+    ],
+    [{ ...issue, target: "" }, "target", /./u],
+    [{ action: "revoke" }, "id", /required for action=revoke/u],
+    [{ action: "revoke", id: "" }, "id", /./u],
+    [{ action: "revoke", id: "grant-1", extra: 1 }, "", /Unrecognized key/u],
+    [{ action: "list", id: "grant-1" }, "id", /not allowed for action=list/u],
+    [
+      { action: "revoke", id: "grant-1", target: "@alice" },
+      "target",
+      /not allowed for action=revoke/u,
+    ],
+    [{ ...issue, id: "grant-1" }, "id", /not allowed for action=issue/u],
+    [{ action: "grant" }, "action", /./u],
+    [{}, "action", /./u],
+  ];
+  for (const [value, path, message] of invalid) {
+    const result = await schema["~standard"].validate(value);
+    assert.ok(
+      result.issues && result.issues.length > 0,
+      `accepted: ${JSON.stringify(value)}`,
+    );
+    const hit = result.issues.find(
+      (i) =>
+        (i.path ?? [])
+          .map((p) => String(typeof p === "object" ? p.key : p))
+          .join(".") === path,
+    );
+    assert.ok(
+      hit,
+      `${JSON.stringify(value)}: no issue at "${path}": ${JSON.stringify(result.issues)}`,
+    );
+    assert.match(hit.message, message);
+  }
+});
