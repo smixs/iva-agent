@@ -1,0 +1,294 @@
+Переход с журнала 0.5.17 • локальный протокол проверки 14.12.2026
+Node v26.12.0. Внешние вызовы и уведомления только через заглушки.
+Образцы записаны кодом baa54c1b0e878b86f6e2b989ebd8a1a67bd03683
+Сначала тесты 83ac86e9c11550481ef88f4c1d884423b76f57f1
+Модель 27f05fcc8208325986d42ffab54f281789c9b462
+Код и окончательная версия тестов be876c953a2efb0e7494de7cf10e5944a82c62a9
+База beta 33a3e80faad8bcde0445cdf9f5937b9484e2769b
+Совмещённая копия 97b69631b057d82f3f1c6b6409c5749ca643deb0
+
+Модель и тесты
+Каждому имени ниже соответствуют четыре теста с окончаниями
+«pre Asia/Tashkent», «pre UTC», «claim Asia/Tashkent», «claim UTC».
+pre читает журнал сразу. claim получает ту же запись между первой сверкой
+и захватом блокировки. Зона полномочия во всех случаях Asia/Tashkent.
+Время создания для 22-03 равно 01:00, для 23-05 равно 23:00, для 13-17
+равно 14:00, для остальных образцов 09:00. Все даты в декабре 2026 года.
+Повтор означает 0 вызовов, 0 уведомлений и прежнюю запись. Новая операция
+даёт 1 вызов и 1 новую запись. Вне окна проверяется одно предупреждение
+window_mismatch. Для остальных строк проверены и действующее полномочие
+(без предупреждения по ADR-0039), и отозванное (одно при новой операции).
+
+OwnerActionAuth.tla  same   Имя теста
+413                  TRUE   journal 08-11 -> 14 09:00 chat
+414                  TRUE   journal 13-17 -> 14 14:00 chat
+416                  FALSE  journal 08-11 -> 14 14:00 chat
+418                  FALSE  journal 23-05 -> 15 01:00 chat
+419                  FALSE  journal 23-05 -> 15 23:00 chat
+421                  TRUE   journal date -> 14 15:00 chat
+422                  FALSE  journal date -> 15 09:00 chat
+423                  FALSE  journal date -> 20 09:00 chat
+425                  TRUE   journal am -> 14 09:00 chat
+426                  FALSE  journal am -> 14 15:00 chat
+428                  FALSE  journal am -> 14 09:00 helper
+429                  FALSE  journal am -> 14 09:00 reminder
+431                  TRUE   journal helper -> 14 09:00 helper
+432                  FALSE  journal helper -> 14 09:00 otherHelper
+433                  FALSE  journal helper -> 14 09:00 chat
+434                  TRUE   journal reminder -> 14 09:00 reminder
+435                  TRUE   journal fire -> 14 09:00 fire
+437                  TRUE   journal am -> 14 09:30 chat
+438                  TRUE   journal am -> 14 11:59 chat
+439                  FALSE  journal am -> 14 12:00 chat
+440                  FALSE  journal am -> 14 19:00 chat
+441                  FALSE  journal am -> 14 20:00 chat
+442                  TRUE   journal 22-03 -> 14 01:30 chat
+443                  FALSE  journal 22-03 -> 14 23:00 chat
+444                  FALSE  journal 22-03 -> 15 01:00 chat
+445                  TRUE   journal 23-05 -> 14 23:59 chat
+446                  FALSE  journal 23-05 -> 15 00:00 chat
+447                  FALSE  journal 22-03 -> 14 03:00 chat
+448                  FALSE  journal am -> 15 09:00 chat
+449                  FALSE  journal 08-11 -> 15 09:00 chat
+контроль             FALSE  journal 08-11 -> 14 09:30 subject
+контроль             FALSE  journal date -> 14 09:30 explicit
+контроль             TRUE   journal explicit -> 15 09:30 explicit
+контроль             TRUE   journal helper -> 15 09:30 helper
+контроль             TRUE   journal reminder -> 15 09:30 reminder
+контроль             TRUE   journal fire -> 15 09:30 fire
+
+Команда для каждой копии
+node --test --test-concurrency=1 agent/lib/owner-action-auth.test.ts scripts/owner-action-auth.e2e.test.ts
+Старые версии распакованы отдельно через git archive, в каждой копии
+npm ci --offline --ignore-scripts --no-fund --no-audit. node_modules/eve
+разрешается в packages/iva-core той же копии. Для сравнения перенесены
+только owner-action-auth.test.ts и owner-action-0.5.17.json из be876c95.
+Первый прогон до изменения логики на тестах 83ac86e9 дал 33 и 67 падений.
+Дополнительная проверка окна в новом ключе обнаружила ещё 8 ошибок UTC на
+2d3cd739. Ниже результаты одного и того же итогового набора во всех копиях.
+
+ac9201b89a598695c12877160d39d5f8c0c14ebd
+ac9201b8 node exit=1
+ℹ tests 197
+ℹ suites 0
+ℹ pass 164
+ℹ fail 33
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8815.794459
+✖ T3206: legacy calendar slots do not suppress another day
+✖ journal 23-05 -> 15 01:00 chat pre Asia/Tashkent
+✖ journal 23-05 -> 15 01:00 chat pre UTC
+✖ journal 23-05 -> 15 01:00 chat claim Asia/Tashkent
+✖ journal 23-05 -> 15 01:00 chat claim UTC
+✖ journal am -> 14 15:00 chat pre Asia/Tashkent
+✖ journal am -> 14 15:00 chat pre UTC
+✖ journal am -> 14 15:00 chat claim Asia/Tashkent
+✖ journal am -> 14 15:00 chat claim UTC
+✖ journal am -> 14 12:00 chat pre Asia/Tashkent
+✖ journal am -> 14 12:00 chat pre UTC
+✖ journal am -> 14 12:00 chat claim Asia/Tashkent
+✖ journal am -> 14 12:00 chat claim UTC
+✖ journal am -> 14 19:00 chat pre Asia/Tashkent
+✖ journal am -> 14 19:00 chat pre UTC
+✖ journal am -> 14 19:00 chat claim Asia/Tashkent
+✖ journal am -> 14 19:00 chat claim UTC
+✖ journal am -> 14 20:00 chat pre Asia/Tashkent
+✖ journal am -> 14 20:00 chat pre UTC
+✖ journal am -> 14 20:00 chat claim Asia/Tashkent
+✖ journal am -> 14 20:00 chat claim UTC
+✖ journal 22-03 -> 14 23:00 chat pre Asia/Tashkent
+✖ journal 22-03 -> 14 23:00 chat pre UTC
+✖ journal 22-03 -> 14 23:00 chat claim Asia/Tashkent
+✖ journal 22-03 -> 14 23:00 chat claim UTC
+✖ journal 22-03 -> 15 01:00 chat pre Asia/Tashkent
+✖ journal 22-03 -> 15 01:00 chat pre UTC
+✖ journal 22-03 -> 15 01:00 chat claim Asia/Tashkent
+✖ journal 22-03 -> 15 01:00 chat claim UTC
+✖ journal 23-05 -> 15 00:00 chat pre Asia/Tashkent
+✖ journal 23-05 -> 15 00:00 chat pre UTC
+✖ journal 23-05 -> 15 00:00 chat claim Asia/Tashkent
+✖ journal 23-05 -> 15 00:00 chat claim UTC
+
+2d3cd739d9d7bec206b221923cd78bdf2eb3cfdd
+2d3cd739 node exit=1
+ℹ tests 197
+ℹ suites 0
+ℹ pass 122
+ℹ fail 75
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9267.806084
+✖ T3206: helper turn with the same text is not a repeat of a chat window turn (R4173.2)
+✖ T3206: legacy helper, reminder and fire keys match only the same separate turn
+✖ T3206: legacy calendar slots do not suppress another day
+✖ journal 08-11 -> 14 09:00 chat pre UTC
+✖ journal 08-11 -> 14 09:00 chat claim UTC
+✖ journal 13-17 -> 14 14:00 chat pre UTC
+✖ journal 13-17 -> 14 14:00 chat claim UTC
+✖ journal 23-05 -> 15 01:00 chat pre Asia/Tashkent
+✖ journal 23-05 -> 15 01:00 chat pre UTC
+✖ journal 23-05 -> 15 01:00 chat claim Asia/Tashkent
+✖ journal 23-05 -> 15 01:00 chat claim UTC
+✖ journal 23-05 -> 15 23:00 chat pre Asia/Tashkent
+✖ journal 23-05 -> 15 23:00 chat pre UTC
+✖ journal 23-05 -> 15 23:00 chat claim Asia/Tashkent
+✖ journal 23-05 -> 15 23:00 chat claim UTC
+✖ journal date -> 15 09:00 chat pre Asia/Tashkent
+✖ journal date -> 15 09:00 chat pre UTC
+✖ journal date -> 15 09:00 chat claim Asia/Tashkent
+✖ journal date -> 15 09:00 chat claim UTC
+✖ journal date -> 20 09:00 chat pre Asia/Tashkent
+✖ journal date -> 20 09:00 chat pre UTC
+✖ journal date -> 20 09:00 chat claim Asia/Tashkent
+✖ journal date -> 20 09:00 chat claim UTC
+✖ journal am -> 14 09:00 chat pre UTC
+✖ journal am -> 14 09:00 chat claim UTC
+✖ journal am -> 14 15:00 chat pre UTC
+✖ journal am -> 14 15:00 chat claim UTC
+✖ journal am -> 14 09:00 helper pre Asia/Tashkent
+✖ journal am -> 14 09:00 helper pre UTC
+✖ journal am -> 14 09:00 helper claim Asia/Tashkent
+✖ journal am -> 14 09:00 helper claim UTC
+✖ journal am -> 14 09:00 reminder pre Asia/Tashkent
+✖ journal am -> 14 09:00 reminder pre UTC
+✖ journal am -> 14 09:00 reminder claim Asia/Tashkent
+✖ journal am -> 14 09:00 reminder claim UTC
+✖ journal helper -> 14 09:00 helper pre Asia/Tashkent
+✖ journal helper -> 14 09:00 helper pre UTC
+✖ journal helper -> 14 09:00 helper claim Asia/Tashkent
+✖ journal helper -> 14 09:00 helper claim UTC
+✖ journal reminder -> 14 09:00 reminder pre Asia/Tashkent
+✖ journal reminder -> 14 09:00 reminder pre UTC
+✖ journal reminder -> 14 09:00 reminder claim Asia/Tashkent
+✖ journal reminder -> 14 09:00 reminder claim UTC
+✖ journal am -> 14 09:30 chat pre UTC
+✖ journal am -> 14 09:30 chat claim UTC
+✖ journal am -> 14 12:00 chat pre UTC
+✖ journal am -> 14 12:00 chat claim UTC
+✖ journal am -> 14 19:00 chat pre UTC
+✖ journal am -> 14 19:00 chat claim UTC
+✖ journal am -> 14 20:00 chat pre UTC
+✖ journal am -> 14 20:00 chat claim UTC
+✖ journal 22-03 -> 14 01:30 chat pre UTC
+✖ journal 22-03 -> 14 01:30 chat claim UTC
+✖ journal 22-03 -> 14 23:00 chat pre Asia/Tashkent
+✖ journal 22-03 -> 14 23:00 chat pre UTC
+✖ journal 22-03 -> 14 23:00 chat claim Asia/Tashkent
+✖ journal 22-03 -> 14 23:00 chat claim UTC
+✖ journal 22-03 -> 15 01:00 chat pre Asia/Tashkent
+✖ journal 22-03 -> 15 01:00 chat pre UTC
+✖ journal 22-03 -> 15 01:00 chat claim Asia/Tashkent
+✖ journal 22-03 -> 15 01:00 chat claim UTC
+✖ journal 23-05 -> 14 23:59 chat pre UTC
+✖ journal 23-05 -> 14 23:59 chat claim UTC
+✖ journal 23-05 -> 15 00:00 chat pre Asia/Tashkent
+✖ journal 23-05 -> 15 00:00 chat pre UTC
+✖ journal 23-05 -> 15 00:00 chat claim Asia/Tashkent
+✖ journal 23-05 -> 15 00:00 chat claim UTC
+✖ journal helper -> 15 09:30 helper pre Asia/Tashkent
+✖ journal helper -> 15 09:30 helper pre UTC
+✖ journal helper -> 15 09:30 helper claim Asia/Tashkent
+✖ journal helper -> 15 09:30 helper claim UTC
+✖ journal reminder -> 15 09:30 reminder pre Asia/Tashkent
+✖ journal reminder -> 15 09:30 reminder pre UTC
+✖ journal reminder -> 15 09:30 reminder claim Asia/Tashkent
+✖ journal reminder -> 15 09:30 reminder claim UTC
+
+branch
+branch node exit=0
+ℹ tests 197
+ℹ suites 0
+ℹ pass 197
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 18551.400416
+$ npm run typecheck
+> iva@0.5.17 typecheck
+> tsgo
+exit=0
+$ npm run lint
+> iva@0.5.17 lint
+> eslint --flag unstable_native_nodejs_ts_config .
+exit=0
+
+combined
+combined node exit=0
+ℹ tests 197
+ℹ suites 0
+ℹ pass 197
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9993.840333
+$ npm run typecheck
+> iva@0.5.17 typecheck
+> tsgo
+exit=0
+$ npm run lint
+> iva@0.5.17 lint
+> eslint --flag unstable_native_nodejs_ts_config .
+exit=0
+
+$ bash specs/owner-action-auth-check.sh
+OK OwnerActionAuth: no error
+OK OwnerActionAuth-mut-skip-auth: UnconfirmedWriteVisible violated (expected)
+OK OwnerActionAuth-mut-skip-target-action: UnconfirmedWriteVisible violated (expected)
+OK OwnerActionAuth-mut-skip-revoke: UnconfirmedWriteVisible violated (expected)
+OK OwnerActionAuth-mut-skip-expiry: UnconfirmedWriteVisible violated (expected)
+OK OwnerActionAuth-mut-skip-window: UnconfirmedWriteVisible violated (expected)
+OK OwnerActionAuth-mut-escalation: AuthorityOnlyFromOwnerChat violated (expected)
+OK OwnerActionAuth-mut-blind-retry: NoDuplicateDelivery violated (expected)
+OK OwnerActionAuth-mut-conflate-autodelivery: AutoDeliveryIndependent violated (expected)
+OK OwnerActionAuth-mut-mode-flat-ban: NoDuplicateDelivery violated (expected)
+OK OwnerActionAuth-witness-bg-reconcile: NoUnconfirmedWarnedReconcile violated (expected)
+OK OwnerActionAuth-mut-chat-swallows-helper: DifferentOperationWritten violated (expected)
+OK OwnerActionAuth-mut-same-helper-duplicate: NoDuplicateEntry violated (expected)
+OK OwnerActionAuth-mut-date-sticky: DifferentOperationWritten violated (expected)
+OK OwnerActionAuth-mut-overnight-sticky: DifferentOperationWritten violated (expected)
+OK OwnerActionAuth-mut-grant-window: DifferentOperationWritten violated (expected)
+OK OwnerActionAuth-mut-different-night: DifferentOperationWritten violated (expected)
+exit=0
+88189 states generated, 3156 distinct states found, 0 states left on queue.
+
+Получение образцов в чистой копии. Идентификаторы полномочий
+генерируются заново при каждом вызове issueOwnerActionGrant.
+
+root=$(mktemp -d)
+git archive baa54c1b | tar -x -C "$root"
+(cd "$root" && npm ci --offline --ignore-scripts --no-fund --no-audit)
+(cd "$root" && TMPDIR="$root" node --input-type=module) >agent/lib/owner-action-0.5.17.json <<'EOF'
+import {mkdtemp, readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+const api = await import(join(process.cwd(), 'agent/lib/owner-action-auth.ts'));
+const records = {};
+for (const [name,hour,conditions,attrs] of [
+  ['am',9,{window:'morning'}], ['date',9,{}], ['08-11',9,{startHour:8,endHour:11}],
+  ['13-17',14,{startHour:13,endHour:17}], ['22-03',1,{startHour:22,endHour:3}],
+  ['23-05',23,{startHour:23,endHour:5}], ['helper',9,{}, {iva_turn:'helper',iva_helper:'h-1234ab'}],
+  ['reminder',9,{}, {iva_turn:'reminder',iva_reminder_id:'rem-1'}],
+  ['fire',9,{}, {iva_turn:'reminder',iva_reminder_id:'rem-1',iva_fired_at:'1797138000000'}],
+  ['explicit',9,{}],
+]) {
+  const directory=await mkdtemp(join(tmpdir(),'seed-')), now=Date.UTC(2026,11,14,hour-5), timeZone='Asia/Tashkent';
+  const auth=p=>({initiator:p,current:p});
+  const owner=auth({authenticator:'telegram-webhook',principalType:'user',principalId:'owner-user-1',attributes:{chat_id:'10001',chat_type:'private'}});
+  await api.issueOwnerActionGrant({action:'telegram:send',target:'@alice',conditions:{...conditions,timeZone},expiresAt:new Date(now+864000000).toISOString()},
+    {session:{id:'sess-owner-1',turn:{id:'turn-owner-1'},auth:owner}},{directory,nowMs:now-60000});
+  const args={chat_id:'@alice',message:'same subject',...name==='explicit'?{operation_key:'2026-12-14:resend'}:{}};
+  const result=await api.executeExternalMcpTool({connectionName:'telegram-userbot',remoteTool:'send_message',qualifiedName:'connection__telegram-userbot__send_message',args,
+    auth:attrs?auth({authenticator:'iva-bearer',principalId:'iva-internal-client',principalType:'service',attributes:attrs}):owner,
+    sessionId:'s',turnId:'t',invoke:async()=>({ok:true,message_id:501}),listServerTools:async()=>[]},
+    {directory,now:()=>now,timeZone:()=>timeZone});
+  if(!result.ok) throw Error(JSON.stringify(result));
+  const load=async suffix=>JSON.parse(await readFile(join(directory,'owner-action-'+suffix+'.json'),'utf8'));
+  records[name]={auth:await load('auth'),journal:await load('ops')};
+}
+console.log(JSON.stringify(records,null,2));
+EOF
