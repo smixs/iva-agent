@@ -44,13 +44,18 @@ type Usage = {
   };
 };
 
-function usage(input: number, cacheRead: number, output: number): Usage {
+function usage(
+  input: number,
+  cacheRead: number,
+  output: number,
+  cacheWrite = 0,
+): Usage {
   return {
     inputTokens: {
       total: input,
-      noCache: input - cacheRead,
+      noCache: input - cacheRead - cacheWrite,
       cacheRead,
-      cacheWrite: 0,
+      cacheWrite,
     },
     outputTokens: { total: output, text: output, reasoning: 0 },
   };
@@ -170,7 +175,7 @@ await test("fingerprint failures preserve model params and usage, with one warni
 await test("компактация eve пишет строку расхода source=compaction с usage провайдера", () =>
   withDir(async (dir) => {
     const model = wrapLanguageModel({
-      model: mockModel(usage(5000, 1000, 300)),
+      model: mockModel(usage(5000, 1000, 300, 75)),
       middleware: [compactionUsageMiddleware(LABEL)],
     });
     await compactMessages(
@@ -187,7 +192,7 @@ await test("компактация eve пишет строку расхода so
     assert.equal(row.step, 2);
     assert.deepEqual(
       [row.in, row.out, row.cacheRead, row.cacheWrite, row.total],
-      [5000, 300, 1000, 0, 5300],
+      [5000, 300, 1000, 75, 5300],
     );
   }));
 
@@ -518,17 +523,77 @@ await test("компактация проходит, даже если лог н
     }
   }));
 
+await test("ai@7 vision: inputTokenDetails wins over legacy counters, including zero", () =>
+  withDir(async (dir) => {
+    const reply = {
+      inputTokens: 31261,
+      outputTokens: 12,
+      inputTokenDetails: {
+        noCacheTokens: 221,
+        cacheReadTokens: 30976,
+        cacheWriteTokens: 64,
+      },
+      outputTokenDetails: { textTokens: 12, reasoningTokens: 0 },
+      totalTokens: 31273,
+      cachedInputTokens: 9,
+      cacheReadTokens: 8,
+      cacheWriteTokens: 7,
+    };
+    await recordVisionStreamUsage("vm", Promise.resolve(reply));
+    assert.deepEqual(
+      readEntries(dir).map((r) => [
+        r.source,
+        r.cacheRead,
+        r.cacheWrite,
+        r.total,
+      ]),
+      [["vision", 30976, 64, 31273]],
+    );
+    const zero = {
+      noCacheTokens: 31261,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    assert.deepEqual(
+      sdkUsageTokens({ ...reply, inputTokenDetails: zero }),
+      TOKENS(31261, 12),
+    );
+  }));
+
+await test("legacy SDK: both read aliases, write and per-field fallback", () => {
+  const legacy = {
+    inputTokens: 100,
+    outputTokens: 5,
+    cacheReadTokens: 80,
+    cacheWriteTokens: 10,
+  };
+  const expected = { in: 100, out: 5, cacheRead: 80, cacheWrite: 10 };
+  assert.deepEqual(sdkUsageTokens(legacy), expected);
+  assert.deepEqual(sdkUsageTokens({ ...legacy, cachedInputTokens: 81 }), {
+    ...expected,
+    cacheRead: 81,
+  });
+  assert.deepEqual(
+    sdkUsageTokens({ ...legacy, inputTokenDetails: { cacheReadTokens: 82 } }),
+    { ...expected, cacheRead: 82 },
+  );
+  assert.equal(
+    sdkUsageTokens({ ...legacy, inputTokenDetails: { cacheWriteTokens: -1 } }),
+    null,
+  );
+});
+
 await test("расход без вложенных объектов читается как ноль, а не падает", () => {
   assert.doesNotThrow(() =>
     providerUsageTokens({} as Parameters<typeof providerUsageTokens>[0]),
   );
-  assert.doesNotThrow(() =>
-    sdkUsageTokens({ inputTokens: 5 } as Parameters<typeof sdkUsageTokens>[0]),
-  );
-  assert.deepEqual(
-    sdkUsageTokens({ inputTokens: 5 } as Parameters<typeof sdkUsageTokens>[0]),
-    { in: 5, out: 0, cacheRead: 0, cacheWrite: 0 },
-  );
+  assert.doesNotThrow(() => sdkUsageTokens({ inputTokens: 5 }));
+  assert.deepEqual(sdkUsageTokens({ inputTokens: 5 }), {
+    in: 5,
+    out: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
 });
 
 await test("отказ обещания usage у стрима зрения — строки нет, ошибка не наружу", async (t) => {
@@ -550,7 +615,7 @@ await test("отказ обещания usage у стрима зрения — �
         Promise.resolve({
           inputTokens: 700,
           outputTokens: 20,
-        } as Parameters<typeof sdkUsageTokens>[0] & object),
+        }),
       ),
       true,
     );

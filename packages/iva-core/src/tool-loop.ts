@@ -18,6 +18,7 @@ import {
   type TurnStepPolicy,
 } from "./step-ceiling.ts";
 import type { ToolBroker, TurnBrokerGrant } from "./tool-broker.ts";
+import { stepUsageFromSdk } from "./usage.ts";
 import { failedTurnOutcome } from "./turn-outcome.ts";
 import type { InputOption, MessageStreamEvent } from "./types.ts";
 
@@ -682,12 +683,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
 
     let stepText = "";
     let stepFinishReason = "stop";
-    let stepUsage = {
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-    };
+    let stepUsage = stepUsageFromSdk();
     let responseMessages: ModelMessage[] = [];
     let attemptError: unknown = null;
 
@@ -770,13 +766,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               stream.response,
             ]);
             stepFinishReason = String(resFinish ?? "stop");
-            const u = resUsage as unknown as Record<string, number | undefined> | undefined;
-            stepUsage = {
-              inputTokens: u?.inputTokens ?? u?.promptTokens ?? 0,
-              outputTokens: u?.outputTokens ?? u?.completionTokens ?? 0,
-              cacheReadTokens: u?.cachedInputTokens ?? u?.cacheReadTokens ?? 0,
-              cacheWriteTokens: u?.cacheWriteTokens ?? 0,
-            };
+            stepUsage = stepUsageFromSdk(resUsage);
             responseMessages = resResp?.messages ?? [];
             if (
               !grant.abortController.signal.aborted &&
