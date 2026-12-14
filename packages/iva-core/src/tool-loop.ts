@@ -6,6 +6,7 @@ import {
   compactMessages,
   estimateTokens,
   getInputTokenCount,
+  measureContextTokensAfterCompaction,
   shouldCompact,
   type CompactionConfig,
   type CompactionResult,
@@ -35,6 +36,18 @@ export const activeBrokerStorage = new AsyncLocalStorage<ActiveBrokerEnv>();
 
 const activeBackgroundCompactions = new Map<string, Promise<void>>();
 
+function providerPeakInputTokens(metadata: unknown): number | undefined {
+  if (typeof metadata !== "object" || metadata === null) return undefined;
+  for (const value of Object.values(metadata)) {
+    if (typeof value !== "object" || value === null) continue;
+    const peak = (value as { peakInputTokens?: unknown }).peakInputTokens;
+    if (typeof peak === "number" && Number.isFinite(peak) && peak > 0) {
+      return Math.ceil(peak);
+    }
+  }
+  return undefined;
+}
+
 export function getActiveBrokerEnv(): ActiveBrokerEnv | undefined {
   return activeBrokerStorage.getStore();
 }
@@ -42,6 +55,7 @@ export function getActiveBrokerEnv(): ActiveBrokerEnv | undefined {
 function applyPendingBackgroundCheckpoint(
   messages: ModelMessage[],
   compaction: SessionCompactionState,
+  systemTokens: number,
   onSaveState?: () => void,
 ): ModelMessage[] {
   if (
@@ -52,6 +66,7 @@ function applyPendingBackgroundCheckpoint(
   ) {
     return messages;
   }
+  const beforeMessages = [...messages];
   const tail = messages.slice(compaction.pendingCompactedCount);
   const nextMessages: ModelMessage[] = [
     ...buildCheckpointMessages(compaction.pendingSummary),
@@ -63,8 +78,14 @@ function applyPendingBackgroundCheckpoint(
   compaction.pendingAtMessageCount = undefined;
   compaction.manualRequested = false;
   compaction.failedAttemptInputTokens = undefined;
-  compaction.lastKnownInputTokens = estimateTokens(nextMessages);
+  compaction.lastKnownInputTokens = measureContextTokensAfterCompaction(
+    beforeMessages,
+    nextMessages,
+    compaction.lastKnownInputTokens ?? estimateTokens(beforeMessages) + systemTokens,
+    systemTokens,
+  );
   compaction.lastKnownPromptMessageCount = nextMessages.length;
+  compaction.lastKnownSystemTokens = systemTokens;
   onSaveState?.();
   return nextMessages;
 }
@@ -542,8 +563,8 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   let steps = 0;
   let preStepCompactionFailed = false;
 
-  // Apply any precomputed background compaction checkpoint before step 0
-  messages = applyPendingBackgroundCheckpoint(messages, compaction, onSaveState);
+  const systemTokens = Math.ceil(input.systemPrompt.length / 4);
+  messages = applyPendingBackgroundCheckpoint(messages, compaction, systemTokens, onSaveState);
 
   for (let stepIndex = 0; stepIndex < hardSteps; stepIndex++) {
     if (grant.abortController.signal.aborted) {
@@ -557,22 +578,23 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
 
     // Universal pre-step auto-compaction guard (Goal 3):
     // NEVER send an unbounded prompt on ANY provider, and NEVER halt at 40M cumulative tokens.
-    const systemTokens = Math.ceil(input.systemPrompt.length / 4);
-    const effectiveThreshold = Math.max(
+    const contextThreshold = Math.max(8_000, stepModel.compactionThresholdTokens);
+    const messageBudgetThreshold = Math.max(
       8_000,
       stepModel.compactionThresholdTokens - systemTokens,
     );
     const compactCfg: CompactionConfig = {
-      threshold: effectiveThreshold,
+      threshold: contextThreshold,
       lastKnownInputTokens: compaction.lastKnownInputTokens,
       lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
+      lastKnownSystemTokens: systemTokens,
       failedAttemptInputTokens: compaction.failedAttemptInputTokens,
       manualRequested: compaction.manualRequested,
     };
 
     const scaledTailBudget = Math.max(
       500,
-      Math.min(20_000, Math.floor(effectiveThreshold * 0.25)),
+      Math.min(20_000, Math.floor(messageBudgetThreshold * 0.25)),
     );
 
     // Never launch a second concurrent compaction for the same session:
@@ -586,7 +608,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       if (grant.abortController.signal.aborted) {
         return { messages, finalText, steps, finishReason: "cancelled", cancelled: true };
       }
-      messages = applyPendingBackgroundCheckpoint(messages, compaction, onSaveState);
+      messages = applyPendingBackgroundCheckpoint(messages, compaction, systemTokens, onSaveState);
     }
 
     const hasPriorAssistantTurn = messages.some((m) => m.role === "assistant");
@@ -609,6 +631,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         data: { sessionId, turnId, mode: "pre-step" },
       });
       const beforeCompactionTokens = getInputTokenCount(messages, compactCfg);
+      const messagesBeforeCompaction = [...messages];
       let compacted: CompactionResult | null = null;
       try {
         compacted = await compactMessages({
@@ -616,6 +639,10 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           model: stepModel.compactionModel ?? stepModel.model,
           abortSignal: grant.abortController.signal,
           tailBudgetTokens: scaledTailBudget,
+          threshold: contextThreshold,
+          lastKnownInputTokens: compaction.lastKnownInputTokens,
+          lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
+          systemTokens,
           allowFallback: false,
         });
       } catch (err) {
@@ -640,8 +667,14 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         compaction.pendingSummary = undefined;
         compaction.pendingCompactedCount = undefined;
         compaction.pendingAtMessageCount = undefined;
-        compaction.lastKnownInputTokens = estimateTokens(messages);
+        compaction.lastKnownInputTokens = measureContextTokensAfterCompaction(
+          messagesBeforeCompaction,
+          messages,
+          beforeCompactionTokens,
+          systemTokens,
+        );
         compaction.lastKnownPromptMessageCount = messages.length;
+        compaction.lastKnownSystemTokens = systemTokens;
         onSaveState?.();
         emit({
           type: "compaction.completed",
@@ -672,7 +705,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     // Only the runaway protection owns a final tool-free step. The soft ceiling itself
     // warns and leaves tools available; a fresh policy can arrive on every turn.
     const protectionStep = stepIndex + 1 >= hardSteps;
-    const toolSpecs = protectionStep ? [] : await broker.listTools({ compact: false });
+    const toolSpecs = await broker.listTools({ compact: false });
     const aiTools = buildAiSdkToolSet(broker, grant, toolSpecs);
     const ceilingNote = protectionStep
       ? runawayProtectionNote(stepIndex + 1)
@@ -684,6 +717,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     let stepText = "";
     let stepFinishReason = "stop";
     let stepUsage = stepUsageFromSdk();
+    let stepContextInputTokens: number | undefined;
     let responseMessages: ModelMessage[] = [];
     let attemptError: unknown = null;
 
@@ -712,6 +746,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               system: input.systemPrompt,
               messages: callMessages,
               tools: aiTools,
+              toolChoice: protectionStep ? "none" : "auto",
               abortSignal: grant.abortController.signal,
               onToolExecutionStart: () => {
                 toolExecuted = true;
@@ -760,13 +795,15 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
                 }
               }
             }
-            const [resFinish, resUsage, resResp] = await Promise.all([
+            const [resFinish, resUsage, resResp, resProviderMetadata] = await Promise.all([
               stream.finishReason,
               stream.usage,
               stream.response,
+              stream.providerMetadata,
             ]);
             stepFinishReason = String(resFinish ?? "stop");
             stepUsage = stepUsageFromSdk(resUsage);
+            stepContextInputTokens = providerPeakInputTokens(resProviderMetadata);
             responseMessages = resResp?.messages ?? [];
             if (
               !grant.abortController.signal.aborted &&
@@ -829,9 +866,11 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     // while still triggering background compaction promptly when context grows large.
     const estimatedNow = estimateTokens(messages) + systemTokens;
     compaction.lastKnownInputTokens =
-      stepUsage.inputTokens > 0
-        ? Math.min(stepUsage.inputTokens, Math.max(estimatedNow * 2, stepModel.contextWindowTokens))
-        : estimatedNow;
+      stepContextInputTokens !== undefined
+        ? stepContextInputTokens
+        : stepUsage.inputTokens > 0
+          ? Math.min(stepUsage.inputTokens, Math.max(estimatedNow * 2, stepModel.contextWindowTokens))
+          : estimatedNow;
     compaction.lastKnownPromptMessageCount = messages.length;
     compaction.lastKnownSystemTokens = systemTokens;
     onSaveState?.();
@@ -870,11 +909,12 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     }
     if (stepFinishReason !== "tool-calls") {
       // Schedule non-blocking background compaction when approaching 80% of threshold
-      const bgThreshold = Math.floor(effectiveThreshold * 0.85);
+      const bgThreshold = Math.floor(contextThreshold * 0.85);
       const bgCfg: CompactionConfig = {
         threshold: bgThreshold,
         lastKnownInputTokens: compaction.lastKnownInputTokens,
         lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
+        lastKnownSystemTokens: systemTokens,
         failedAttemptInputTokens: compaction.failedAttemptInputTokens,
       };
       if (
@@ -897,7 +937,12 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           messages: snapshotMsgs,
           model: stepModel.compactionModel ?? stepModel.model,
           tailBudgetTokens: scaledTailBudget,
+          threshold: contextThreshold,
+          lastKnownInputTokens: compaction.lastKnownInputTokens,
+          lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
+          systemTokens,
           allowFallback: false,
+          allowPruneOnly: false,
         })
           .then((bg) => {
             if (compaction.compactionEpoch !== bgEpoch) return;

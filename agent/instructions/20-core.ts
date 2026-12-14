@@ -9,10 +9,10 @@ import {
 } from "../lib/vault-error.ts";
 import { resolveVaultDir } from "@iva/vault-dir";
 
-// Динамическая инструкция: каждый турн инжектит CORE (vault/CORE.md) в системный
-// промпт — кто пользователь, постоянные предпочтения, активные цели, указатели. Это always-on
-// RAM памяти (аналог core memory у MemGPT): маленькое, переживает компактацию (инструкции —
-// не часть сжимаемой истории диалога). Пишет CORE ночной rollup; живой чат правит его только
+// Динамическая инструкция: каждый турн инжектит CORE (vault/CORE.md) в доверенный
+// user-хвост запроса — кто пользователь, постоянные предпочтения, активные цели, указатели. Это always-on
+// RAM памяти (аналог core memory у MemGPT): маленькое, переживает компактацию за счёт
+// свежей подачи каждый ход. Пишет CORE ночной rollup; живой чат правит его только
 // на явное «запомни …». Clamp чистый и общий с ночным brain.
 function coreMarkdown(): string {
   let core: string;
@@ -36,6 +36,6 @@ function coreMarkdown(): string {
 export default defineDynamic({
   events: {
     // turn.started — перечитывается каждый турн, чтобы CORE не «застывал» после правок.
-    "turn.started": () => defineInstructions({ markdown: coreMarkdown() }),
+    "turn.started": () => defineInstructions({ role: "user", markdown: coreMarkdown() }),
   },
 });

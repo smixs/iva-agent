@@ -28,6 +28,7 @@ import {
   AcpSessionStore,
   AntigravityAcpError,
   buildAcpChildEnv,
+  estimateAcpContextTokens,
   extractPromptParts,
   makeAntigravityAcpModel,
   resetAcpRuntimeForTests,
@@ -294,7 +295,7 @@ function handleRequest(msg) {
             sessionId: params.sessionId,
             update: {
               sessionUpdate: "usage_update",
-              usage: { inputTokens: 800, outputTokens: 40 },
+              usage: typeof config.usageUpdate === "object" ? config.usageUpdate : { inputTokens: 800, outputTokens: 40 },
             },
           },
         });
@@ -418,7 +419,7 @@ type FakeServerConfig = {
   readonly requestPermission?: boolean;
   readonly hangUntilCancel?: boolean;
   readonly hangingToolCall?: boolean;
-  readonly usageUpdate?: boolean;
+  readonly usageUpdate?: boolean | { readonly inputTokens?: number; readonly outputTokens?: number };
   readonly ignoreCancel?: boolean;
   readonly spawnGrandchild?: boolean;
 };
@@ -2452,6 +2453,29 @@ test("pre-aborted abortSignal rejects immediately without spawning a child proce
 
 // ─── 6. Multimodal image block passes through as base64 ACP image block ───
 
+test("T3128: image bytes do not count as text in the one-context estimate", () => {
+  const imageBytes = new Uint8Array(400_000);
+  const extracted = extractPromptParts([
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Describe this image." },
+        {
+          type: "file",
+          mediaType: "image/png",
+          data: { type: "data", data: imageBytes },
+        },
+      ],
+    },
+  ]);
+
+  assert.equal(extracted.latestUserImages.length, 1);
+  assert.ok(
+    estimateAcpContextTokens(extracted) < 3_000,
+    "a large encoded image is estimated as an image, not as base64 text",
+  );
+});
+
 test("multimodal image file parts pass through as base64 ACP image blocks", async () => {
   const harness = createHarness({
     thoughtChunks: [],
@@ -3450,11 +3474,123 @@ test("AcpCompactionRotation PendingSummaryDurableUntilDelivered: intervening tur
   }
 });
 
+test("cumulative final ACP usage alone does not trigger durable session rotation", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["Small reply"],
+    usage: { inputTokens: 400_000, outputTokens: 20 },
+  });
+
+  try {
+    const storePath = join(harness.dataDir, ACP_SESSIONS_FILENAME);
+    const store = new AcpSessionStore(storePath);
+    const eveSessionId = "eve-cumulative-usage-is-not-context";
+    const model = makeAntigravityAcpModel("gemini-4-neon", {
+      sessionId: eveSessionId,
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+      compactionThresholdTokens: 250_000,
+    });
+
+    for (const text of ["First", "Second"]) {
+      const stream = await model.doStream({
+        prompt: [
+          { role: "system", content: "System" },
+          { role: "user", content: [{ type: "text", text }] },
+        ],
+      });
+      await collectStream(stream.stream);
+    }
+
+    assert.equal(store.get(eveSessionId)?.acpSessionId, "acp-sess-1");
+    assert.ok((store.get(eveSessionId)?.lastPeakInputTokens ?? 0) < 250_000);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("T3128: threshold rotation does not install an invisible rejected checkpoint summary", async () => {
+  const harness = createHarness({
+    thoughtChunks: [],
+    textChunks: ["First reply"],
+    usage: { inputTokens: 400_000, outputTokens: 20 },
+    usageUpdate: { inputTokens: 350_000, outputTokens: 20 },
+  });
+
+  try {
+    const storePath = join(harness.dataDir, ACP_SESSIONS_FILENAME);
+    const store = new AcpSessionStore(storePath);
+    const eveSessionId = "eve-threshold-rejected-summary-stays-out";
+    const model = makeAntigravityAcpModel("gemini-4-neon", {
+      sessionId: eveSessionId,
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+      compactionThresholdTokens: 250_000,
+    });
+
+    const first = await model.doStream({
+      prompt: [
+        { role: "system", content: "System" },
+        { role: "user", content: [{ type: "text", text: "Hello" }] },
+      ],
+    });
+    await collectStream(first.stream);
+    const current = store.get(eveSessionId);
+    assert.ok(current);
+    store.set(eveSessionId, {
+      ...current,
+      pendingCheckpointSummary: "Rejected checkpoint summary must stay out",
+    });
+
+    harness.updateConfig({
+      textChunks: ["Rotated clean reply"],
+      usage: { inputTokens: 5_000, outputTokens: 20 },
+      usageUpdate: { inputTokens: 5_000, outputTokens: 20 },
+    });
+    const second = await model.doStream({
+      prompt: [
+        { role: "system", content: "System" },
+        { role: "user", content: [{ type: "text", text: "Continue" }] },
+      ],
+    });
+    await collectStream(second.stream);
+
+    const news = harness
+      .readLogs()
+      .filter(
+        (entry) => entry.event === "request" && entry.method === "session/new",
+      );
+    assert.equal(
+      news.length,
+      2,
+      "high per-request peak still rotates the durable session",
+    );
+    const append = (
+      news.at(-1)?.params as {
+        _meta?: { antigravity?: { systemPrompt?: { append?: string } } };
+      }
+    )._meta?.antigravity?.systemPrompt?.append;
+    assert.equal(append, "System");
+    assert.equal(
+      store.get(eveSessionId)?.pendingCheckpointSummary,
+      "Rejected checkpoint summary must stay out",
+      "an unconsumed pending summary survives threshold-only rotation",
+    );
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("AcpCompactionRotation PendingSummaryDurableUntilDelivered: threshold rotation does not wipe a concurrently persisted pendingCheckpointSummary", async () => {
   const harness = createHarness({
     thoughtChunks: [],
     textChunks: ["Turn 1 reply"],
     usage: { inputTokens: 300_000, outputTokens: 20 },
+    usageUpdate: { inputTokens: 300_000, outputTokens: 20 },
   });
 
   try {
@@ -3487,6 +3623,7 @@ test("AcpCompactionRotation PendingSummaryDurableUntilDelivered: threshold rotat
       promptDelayMs: 400,
       textChunks: ["Rotated reply"],
       usage: { inputTokens: 5_000, outputTokens: 20 },
+      usageUpdate: { inputTokens: 5_000, outputTokens: 20 },
     });
     const turn2Promise = (async () => {
       const s = await model.doStream({

@@ -25,6 +25,7 @@ export interface CompactionConfig {
   readonly summaryMaxOutputTokens?: number;
   readonly lastKnownInputTokens?: number;
   readonly lastKnownPromptMessageCount?: number;
+  readonly lastKnownSystemTokens?: number;
   readonly failedAttemptInputTokens?: number;
   readonly manualRequested?: boolean;
 }
@@ -109,19 +110,7 @@ export function getInputTokenCount(
   messages: readonly ModelMessage[],
   config: CompactionConfig,
 ): number {
-  const estimated = estimateTokens(messages);
-  const prior = config.lastKnownInputTokens;
-  const priorCount = config.lastKnownPromptMessageCount;
-  if (
-    prior === undefined ||
-    priorCount === undefined ||
-    !Number.isInteger(priorCount) ||
-    priorCount < 0 ||
-    priorCount > messages.length
-  ) {
-    return estimated;
-  }
-  return Math.max(estimated, prior + estimateTokens(messages.slice(priorCount)));
+  return measureContextTokensBeforeCompaction(messages, config);
 }
 
 export function measureContextTokensBeforeCompaction(
@@ -345,11 +334,13 @@ export async function compactMessages(input: {
   readonly abortSignal?: AbortSignal;
   readonly tailBudgetTokens?: number;
   readonly allowFallback?: boolean;
+  readonly allowPruneOnly?: boolean;
   readonly appendResumptionGuard?: boolean;
   readonly alignTailToUser?: boolean;
   readonly threshold?: number;
   readonly lastKnownInputTokens?: number;
   readonly lastKnownPromptMessageCount?: number;
+  readonly systemTokens?: number;
 }): Promise<CompactionResult>;
 export async function compactMessages(
   messages: readonly ModelMessage[] | readonly { readonly role: string; readonly content: unknown }[],
@@ -361,6 +352,7 @@ export async function compactMessages(
     readonly summaryMaxOutputTokens?: number;
     readonly lastKnownInputTokens?: number;
     readonly lastKnownPromptMessageCount?: number;
+    readonly systemTokens?: number;
   },
 ): Promise<ModelMessage[] | null>;
 export async function compactMessages(
@@ -371,11 +363,13 @@ export async function compactMessages(
         readonly abortSignal?: AbortSignal;
         readonly tailBudgetTokens?: number;
         readonly allowFallback?: boolean;
+        readonly allowPruneOnly?: boolean;
         readonly appendResumptionGuard?: boolean;
         readonly alignTailToUser?: boolean;
         readonly threshold?: number;
         readonly lastKnownInputTokens?: number;
         readonly lastKnownPromptMessageCount?: number;
+        readonly systemTokens?: number;
       }
     | readonly ModelMessage[]
     | readonly { readonly role: string; readonly content: unknown }[],
@@ -387,6 +381,7 @@ export async function compactMessages(
     readonly summaryMaxOutputTokens?: number;
     readonly lastKnownInputTokens?: number;
     readonly lastKnownPromptMessageCount?: number;
+    readonly systemTokens?: number;
   },
 ): Promise<CompactionResult | ModelMessage[] | null> {
   if (Array.isArray(first)) {
@@ -397,6 +392,7 @@ export async function compactMessages(
       threshold: legacyConfig?.threshold,
       lastKnownInputTokens: legacyConfig?.lastKnownInputTokens,
       lastKnownPromptMessageCount: legacyConfig?.lastKnownPromptMessageCount,
+      systemTokens: legacyConfig?.systemTokens,
       allowFallback: false,
     });
     return res.compactedMessageCount > 0 ? res.messages : null;
@@ -407,23 +403,27 @@ export async function compactMessages(
     readonly abortSignal?: AbortSignal;
     readonly tailBudgetTokens?: number;
     readonly allowFallback?: boolean;
+    readonly allowPruneOnly?: boolean;
     readonly appendResumptionGuard?: boolean;
     readonly alignTailToUser?: boolean;
     readonly threshold?: number;
     readonly lastKnownInputTokens?: number;
     readonly lastKnownPromptMessageCount?: number;
+    readonly systemTokens?: number;
   };
   const allowFallback = input.allowFallback ?? false;
+  const allowPruneOnly = input.allowPruneOnly ?? true;
   const appendResumptionGuard = input.appendResumptionGuard ?? true;
 
   // Stage 1: cheap tool-result pruning without LLM call if it brings prompt under threshold
-  if (input.threshold !== undefined && input.threshold > 0) {
+  if (allowPruneOnly && input.threshold !== undefined && input.threshold > 0) {
     const { pruned, changed } = pruneToolResults(input.messages);
     if (changed) {
       const estBefore = estimateTokens(input.messages);
       const estAfter = estimateTokens(pruned);
       const saved = Math.max(0, estBefore - estAfter);
-      let adjustedCount = estAfter;
+      const systemTokens = Math.max(0, input.systemTokens ?? 0);
+      let adjustedCount = estAfter + systemTokens;
       if (
         input.lastKnownInputTokens !== undefined &&
         input.lastKnownPromptMessageCount !== undefined &&
@@ -435,7 +435,7 @@ export async function compactMessages(
           input.lastKnownInputTokens -
           saved +
           estimateTokens(pruned.slice(input.lastKnownPromptMessageCount));
-        adjustedCount = Math.max(estAfter, afterPrefixCount);
+        adjustedCount = Math.max(estAfter + systemTokens, afterPrefixCount);
       }
       if (adjustedCount < input.threshold) {
         return {
@@ -557,7 +557,7 @@ export async function compactMessages(
   let kept = [...tail];
   let nextMessages = withResumptionGuard([...summaryHead, ...kept]);
   if (!allowFallback && input.threshold !== undefined) {
-    while (estimateTokens(nextMessages) > input.threshold) {
+    while (estimateTokens(nextMessages) + Math.max(0, input.systemTokens ?? 0) > input.threshold) {
       if (kept.length === 0 || kept[0]?.role === "user") {
         return {
           summary: "",

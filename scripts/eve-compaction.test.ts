@@ -12,6 +12,7 @@ import {
   COMPACTION_CHECKPOINT_MARKER,
   compactMessages,
   estimateTokens,
+  getInputTokenCount,
   shouldCompact,
 } from "eve/core/compaction";
 
@@ -279,4 +280,44 @@ void test("D4: прошлый пересказ фоновой свёртки и�
   await compactMessages({ messages, model, tailBudgetTokens: 2_000 });
 
   assert.equal(previousCheckpointBlock(summaryPromptText(model)), prior);
+});
+
+void test("T3128: порог свёртки сравнивается с полным контекстом, system учитывается один раз", () => {
+  const messages: ModelMessage[] = [
+    { role: "user", content: "x".repeat(28_000) },
+    { role: "assistant", content: "ok" },
+  ];
+  const messageTokens = estimateTokens(messages);
+  const systemTokens = 1_000;
+  const threshold = messageTokens + systemTokens;
+  assert.equal(
+    shouldCompact(messages, {
+      threshold,
+      lastKnownSystemTokens: systemTokens,
+    }),
+    true,
+    "message estimate below threshold still compacts when system crosses it",
+  );
+  assert.equal(
+    shouldCompact(messages, {
+      threshold: threshold + 1,
+      lastKnownSystemTokens: systemTokens,
+    }),
+    false,
+    "the same system tokens are not subtracted twice from the budget",
+  );
+
+  const priorCount = messages.length;
+  const priorTotal = messageTokens + systemTokens;
+  const grown = [...messages, { role: "user" as const, content: "more" }];
+  assert.equal(
+    getInputTokenCount(grown, {
+      threshold,
+      lastKnownInputTokens: priorTotal,
+      lastKnownPromptMessageCount: priorCount,
+      lastKnownSystemTokens: systemTokens,
+    }),
+    priorTotal + estimateTokens(grown.slice(priorCount)),
+    "a provider-measured full request grows only by the appended messages",
+  );
 });

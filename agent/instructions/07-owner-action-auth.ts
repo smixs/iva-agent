@@ -1,6 +1,7 @@
 import { defineDynamic, defineInstructions } from "eve/instructions";
 import {
   formatOwnerActionAuthorityForPrompt,
+  formatOwnerActionAuthorityRulesForPrompt,
   turnModeOf,
   type TurnAuthLike,
 } from "../lib/owner-action-auth.ts";
@@ -25,9 +26,9 @@ export async function ownerActionAuthorityMarkdown(
 
 export default defineDynamic({
   events: {
-    "turn.started": async (_event, ctx) =>
+    "turn.started": () =>
       defineInstructions({
-        markdown: await ownerActionAuthorityMarkdown(ctx),
+        markdown: formatOwnerActionAuthorityRulesForPrompt(),
       }),
   },
 });

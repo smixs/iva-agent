@@ -140,7 +140,7 @@ test("iva-core: live HTTP server + Client health, auth, compact, and reset lifec
   }
 });
 
-test("iva-core: resolveTurnInstructions preserves object defineInstructions ({markdown} and {content, role}) including T2307 open-failures", async () => {
+test("iva-core: resolveTurnInstructions keeps volatile context in trusted user messages and stable instructions in system", async () => {
   assert.deepEqual(normalizeInstructionPiece("  plain  "), { role: "system", content: "plain" });
   assert.deepEqual(normalizeInstructionPiece({ markdown: "  ## Block  " }), {
     role: "system",
@@ -213,16 +213,44 @@ test("iva-core: resolveTurnInstructions preserves object defineInstructions ({ma
     const resolved = await resolveTurnInstructions(app, startEvent, ownerCtx);
     const systemPrompt = resolved.systemParts.join("\n\n");
 
-    assert.match(
+    assert.doesNotMatch(
       systemPrompt,
       /reminder-cmd-t2307.*abandoned: failed after 3 retries \(exit 7\)/su,
-      "40-open-failures.ts {markdown} must reach systemPrompt in iva-core",
+      "40-open-failures.ts volatile state must stay out of systemPrompt in iva-core",
     );
     assert.match(systemPrompt, /## Язык \/ Language/u, "05-language.ts {markdown} must reach systemPrompt");
     assert.match(
       systemPrompt,
+      /## Owner action authority \(confirmation marker, not a write permit\)/u,
+      "stable owner-action rules stay in systemPrompt",
+    );
+    assert.doesNotMatch(
+      systemPrompt,
+      /Current turn mode: chat\./u,
+      "volatile owner-action turn mode stays out of systemPrompt",
+    );
+    assert.doesNotMatch(
+      systemPrompt,
       /Owner prefers concise answers\./u,
-      "20-core.ts {markdown} must reach systemPrompt",
+      "20-core.ts volatile memory must stay out of systemPrompt",
+    );
+    const trustedUserText = resolved.userMessages
+      .map((m) => (typeof m.content === "string" ? m.content : ""))
+      .join("\n\n");
+    assert.match(
+      trustedUserText,
+      /reminder-cmd-t2307.*abandoned: failed after 3 retries \(exit 7\)/su,
+      "40-open-failures.ts must reach the trusted user tail",
+    );
+    assert.match(
+      trustedUserText,
+      /Owner prefers concise answers\./u,
+      "20-core.ts must reach the trusted user tail",
+    );
+    assert.match(
+      trustedUserText,
+      /## Current owner action authority state\nCurrent turn mode: chat\./u,
+      "owner-action volatile state must reach the trusted user tail",
     );
     assert.doesNotMatch(
       systemPrompt,
@@ -262,7 +290,14 @@ test("iva-core: resolveTurnInstructions preserves object defineInstructions ({ma
     const helperSystem = helperResolved.systemParts.join("\n\n");
     assert.match(helperSystem, /background helper of Iva/u);
     assert.doesNotMatch(helperSystem, /reminder-cmd-t2307/u);
-    assert.equal(helperResolved.userMessages.length, 0);
+    const helperUserText = helperResolved.userMessages
+      .map((m) => (typeof m.content === "string" ? m.content : ""))
+      .join("\n\n");
+    assert.doesNotMatch(helperUserText, /reminder-cmd-t2307/u);
+    assert.doesNotMatch(
+      helperUserText,
+      /(?:Текущая дата и время пользователя:|Current user date and time:)/u,
+    );
   } finally {
     if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
     else process.env.ASSISTANT_DATA_DIR = prevData;
@@ -277,6 +312,7 @@ test("iva-core: live startIvaServer turn injects {markdown} into system prompt a
   const capturePath = join(tmpApp, "captured-prompt.json");
   mkdirSync(join(tmpApp, "agent", "instructions"), { recursive: true });
   mkdirSync(join(tmpApp, "agent", "channels"), { recursive: true });
+  mkdirSync(join(tmpApp, "agent", "skills"), { recursive: true });
   symlinkSync(join(process.cwd(), "node_modules"), join(tmpApp, "node_modules"));
 
   writeFileSync(
@@ -315,6 +351,17 @@ export default defineAgent({
 export default eveChannel({
   auth: () => ({ authenticator: "test", attributes: {} }),
 });
+`,
+    "utf8",
+  );
+  writeFileSync(
+    join(tmpApp, "agent", "skills", "demo.md"),
+    `---
+name: demo
+description: Demo skill catalog entry.
+---
+
+# Demo
 `,
     "utf8",
   );
@@ -394,6 +441,8 @@ export default defineDynamic({
             : "",
       );
     assert.deepEqual(userTexts, ["Current time: 15:00", "check status"]);
+    assert.match(systemText, /## Available skills/u);
+    assert.match(systemText, /- demo: Demo skill catalog entry\./u);
   } finally {
     await srv.close();
     if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;

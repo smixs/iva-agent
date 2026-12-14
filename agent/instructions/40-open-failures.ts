@@ -19,9 +19,13 @@ export default defineDynamic({
       // узнать: он получает причину текстом и чинит сам, ход из-за неё не падает.
       try {
         const failures = await openFailures();
-        return defineInstructions({ markdown: openFailuresMarkdown(failures) });
+        return defineInstructions({
+          role: "user",
+          markdown: openFailuresMarkdown(failures),
+        });
       } catch (error) {
         return defineInstructions({
+          role: "user",
           markdown: brokenFailureSourceMarkdown(error),
         });
       }

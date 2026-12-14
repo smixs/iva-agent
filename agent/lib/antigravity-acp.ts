@@ -710,6 +710,26 @@ export function extractPromptParts(
   };
 }
 
+const ESTIMATED_ACP_IMAGE_TOKENS = 2_048;
+
+export function estimateAcpContextTokens(
+  extracted: ExtractedPromptParts,
+): number {
+  const chars =
+    extracted.systemPrompt.length +
+    extracted.compactHistoryText.length +
+    extracted.latestUserText.length;
+  let imageCount = extracted.latestUserImages.length;
+  for (const entry of extracted.history) {
+    imageCount += entry.images?.length ?? 0;
+  }
+  return (
+    Math.ceil(chars / 4) +
+    extracted.history.length * 4 +
+    imageCount * ESTIMATED_ACP_IMAGE_TOKENS
+  );
+}
+
 function buildJsonFormatInstructions(
   responseFormat: Extract<
     NonNullable<LanguageModelV4CallOptions["responseFormat"]>,
@@ -2032,6 +2052,7 @@ async function runAcpTurn(params: {
     normalizedSessionId.length > 0 &&
     callOptions.responseFormat?.type !== "json";
   const extracted = extractPromptParts(callOptions.prompt);
+  const estimatedContextTokens = estimateAcpContextTokens(extracted);
   const isCompactionCheckpoint =
     hasLogicalSession && isEveCompactionCheckpoint(extracted);
   const isDurable = hasLogicalSession && !isCompactionCheckpoint;
@@ -2252,13 +2273,21 @@ async function runAcpTurn(params: {
     const contextOverThreshold =
       storedBefore !== undefined &&
       (storedBefore.lastPeakInputTokens ?? 0) >= thresholdTokens;
-    const durablePendingSummary = pendingCompactionSummary ?? diskPendingSummary;
+    const durablePendingSummary =
+      rejectedPendingSummary !== undefined &&
+      pendingCompactionSummary === rejectedPendingSummary
+        ? undefined
+        : (pendingCompactionSummary ?? diskPendingSummary);
+    const visibleDurablePendingSummary =
+      durablePendingSummary !== undefined &&
+      compactionCheckpointIndex(extracted.conversationEntries, durablePendingSummary) >= 0
+        ? durablePendingSummary
+        : undefined;
     const rotateForDurableCompaction =
       rotateForAppliedCompaction ||
       epochChanged ||
       contextOverThreshold ||
-      (diskPendingSummary !== undefined &&
-        compactionCheckpointIndex(extracted.conversationEntries, diskPendingSummary) >= 0);
+      visibleDurablePendingSummary !== undefined;
     const savedSession =
       isDurable && store !== undefined && !rotateForDurableCompaction
         ? storedBefore
@@ -2311,10 +2340,10 @@ async function runAcpTurn(params: {
       }
     } else {
       acpSessionId = await createNewSession(
-        rotateForDurableCompaction && durablePendingSummary !== undefined
+        rotateForDurableCompaction && visibleDurablePendingSummary !== undefined
           ? buildCheckpointSessionSystemPrompt(
               extracted.systemPrompt,
-              durablePendingSummary,
+              visibleDurablePendingSummary,
             )
           : extracted.systemPrompt,
       );
@@ -2413,10 +2442,10 @@ async function runAcpTurn(params: {
     }
 
     const rotatedHistory =
-      rotateForDurableCompaction && durablePendingSummary !== undefined
+      rotateForDurableCompaction && visibleDurablePendingSummary !== undefined
         ? historyWithoutCompactionCheckpoint(
             extracted.history,
-            durablePendingSummary,
+            visibleDurablePendingSummary,
           )
         : undefined;
     const rawPromptBlocks = buildPromptBlocks(extracted, {
@@ -2540,27 +2569,23 @@ async function runAcpTurn(params: {
     const observedPeakTokens = Math.max(
       peakUpdateInputTokens,
       rotateForDurableCompaction ? 0 : (storedBefore?.lastPeakInputTokens ?? 0),
-      // If usage_update wasn't emitted, estimate conservatively from turn usage capped
-      // against total input so long single-request contexts still trigger rotation.
-      peakUpdateInputTokens === 0
-        ? Math.min(resultUsage?.inputTokens ?? streamedUsage?.inputTokens ?? 0, thresholdTokens)
-        : 0,
+      estimatedContextTokens,
     );
 
     if (rotateForDurableCompaction) {
       saveDurableRecord(acpSessionId, {
-        clearConsumedSummary: durablePendingSummary,
+        clearConsumedSummary: visibleDurablePendingSummary,
         lastPeakInputTokens: 0,
       });
-      if (pendingCompactionKey !== undefined && durablePendingSummary !== undefined) {
+      if (pendingCompactionKey !== undefined && visibleDurablePendingSummary !== undefined) {
         rememberAppliedCompactionCheckpoint(
           pendingCompactionKey,
-          durablePendingSummary,
+          visibleDurablePendingSummary,
         );
         if (
           pendingCompactionCheckpoints
             .get(pendingCompactionKey)
-            ?.summary.trim() === durablePendingSummary
+            ?.summary.trim() === visibleDurablePendingSummary
         ) {
           pendingCompactionCheckpoints.delete(pendingCompactionKey);
         }
@@ -2620,6 +2645,8 @@ async function runAcpTurn(params: {
           stopReason: rawStopReason,
           resumed: didResume,
           permissionDenials,
+          peakInputTokens: observedPeakTokens,
+          turnInputTokens: resultUsage?.inputTokens ?? streamedUsage?.inputTokens ?? 0,
         },
       },
     });

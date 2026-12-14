@@ -115,3 +115,76 @@ await test("#452: Claude fixture → ai@7 stream → step.completed → helper u
     },
   );
 });
+
+await test("T3128: cumulative ACP turn usage stays accounting metadata; per-request peak drives compaction", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "iva-acp-peak-usage-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const model = new MockLanguageModelV4({
+    doStream: () =>
+      Promise.resolve({
+        stream: convertArrayToReadableStream([
+          { type: "text-start", id: "t1" },
+          { type: "text-delta", id: "t1", delta: "ok" },
+          { type: "text-end", id: "t1" },
+          {
+            type: "finish",
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: {
+              inputTokens: {
+                total: 400_000,
+                noCache: 400_000,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+              outputTokens: { total: 20, text: 20, reasoning: 0 },
+            },
+            providerMetadata: {
+              "iva-antigravity": {
+                peakInputTokens: 1_000,
+                turnInputTokens: 400_000,
+              },
+            },
+          },
+        ]),
+      }),
+  });
+  const broker = new ToolBroker({ spillDir: dir });
+  const grant = broker.issueGrant({
+    sessionId: "s-acp-usage",
+    turnId: "turn_0",
+    auth: null,
+    channelKind: "http",
+    abortController: new AbortController(),
+    skills: new Map(),
+    emit: () => undefined,
+  });
+  t.after(() => broker.revokeGrant(grant.token));
+  const compaction = { compactionEpoch: 0 };
+  const events: string[] = [];
+  const result = await runToolLoop({
+    sessionId: "s-acp-usage",
+    turnId: "turn_0",
+    messages: [{ role: "user", content: "small prompt" }],
+    systemPrompt: "stable system",
+    broker,
+    grant,
+    brokerUrl: "http://127.0.0.1:0",
+    compaction,
+    resolveStepModel: () =>
+      Promise.resolve({
+        model,
+        contextWindowTokens: 1_000_000,
+        compactionThresholdTokens: 8_000,
+      }),
+    emit(event) {
+      events.push(event.type);
+    },
+  });
+  assert.equal(result.finishReason, "stop");
+  assert.equal(
+    events.filter((type) => type === "compaction.requested").length,
+    0,
+    "cumulative session/prompt usage must not compact a small per-request context",
+  );
+  assert.equal(compaction.compactionEpoch, 0);
+});

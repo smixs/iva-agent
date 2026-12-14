@@ -69,9 +69,11 @@ async function resolveAt(
   for (const [file, resolver] of resolvers) {
     const result = await resolver();
     if (result !== null) {
-      const instruction = result as { content: string; role?: string };
+      const instruction = result as { content?: string; markdown?: string; role?: string };
+      const content = instruction.content ?? instruction.markdown;
+      if (typeof content !== "string") continue;
       results.set(file, {
-        content: instruction.content,
+        content,
         role: instruction.role ?? "system",
       });
     }
@@ -86,6 +88,24 @@ test("в system нет часов: за одни сутки меняется т�
   t.after(() => rmSync(home, { recursive: true, force: true }));
   t.mock.timers.enable({ apis: ["Date"], now: LOCAL_MIDNIGHT });
   assert.ok(resolvers.has("now.ts"), "инструкция времени найдена");
+  const initial = await resolveAt(t.mock.timers, LOCAL_MIDNIGHT);
+  for (const file of [
+    "07-owner-action-auth-state.ts",
+    "20-core.ts",
+    "40-open-failures.ts",
+    "now.ts",
+  ]) {
+    assert.equal(
+      initial.get(file)?.role,
+      "user",
+      `${file} is volatile turn context and must stay out of system`,
+    );
+  }
+  assert.equal(
+    initial.get("07-owner-action-auth.ts")?.role,
+    "system",
+    "stable owner-action rules remain in the cached system prefix",
+  );
   await fc.assert(
     fc.asyncProperty(
       fc.integer({ min: 0, max: DAY_MS - 1 }),
