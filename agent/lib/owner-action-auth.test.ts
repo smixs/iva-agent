@@ -950,3 +950,80 @@ test("T3133: owner warning goes through the real Outbox path to a strict fake tr
   assert.equal(failed.ok, false);
   assert.equal(failed.error, "owner warning delivery failed");
 });
+
+test("T3133: concurrent reconcile waits for the first owner warning ack and does not duplicate it", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-warning-race-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  let htmlCalls = 0;
+  let plainCalls = 0;
+  let invokes = 0;
+  let releaseHtml = (): void => {};
+  let markHtmlStarted = (): void => {};
+  const htmlGate = new Promise<void>((resolve) => {
+    releaseHtml = resolve;
+  });
+  const htmlStarted = new Promise<void>((resolve) => {
+    markHtmlStarted = resolve;
+  });
+  let markReconcileStarted = (): void => {};
+  const reconcileStarted = new Promise<void>((resolve) => {
+    markReconcileStarted = resolve;
+  });
+
+  const input = () => ({
+    connectionName: "telegram-userbot",
+    remoteTool: "send_message",
+    qualifiedName: "connection__telegram-userbot__send_message",
+    args: { chat_id: "@alice", message: "race warning", operation_key: "t3133-warning-race" },
+    auth: OWNER_CHAT_CTX.session?.auth,
+    invoke: () => {
+      invokes += 1;
+      return Promise.resolve({ ok: true, message_id: 901 });
+    },
+    listServerTools: () => Promise.resolve([]),
+  });
+  const options = {
+    directory: dir,
+    now: () => nowMs,
+    timeZone: () => "UTC",
+    reconcile: () => {
+      markReconcileStarted();
+      return Promise.resolve({ status: "found" as const });
+    },
+    notifyOwner: (warning: Parameters<typeof sendOwnerActionWarningOutbox>[0]) =>
+      sendOwnerActionWarningOutbox(warning, {
+        token: "test-token",
+        chat: "10001",
+        transport: {
+          sendHtml: () => {
+            htmlCalls += 1;
+            markHtmlStarted();
+            return htmlGate.then(() => ({ ok: true }));
+          },
+          sendPlain: () => {
+            plainCalls += 1;
+            return Promise.resolve({ ok: true });
+          },
+        },
+      }),
+  };
+
+  const firstPromise = executeExternalMcpTool(input(), options);
+  await htmlStarted;
+  const secondPromise = executeExternalMcpTool(input(), options);
+  await reconcileStarted;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(htmlCalls, 1, "parallel reconcile must wait for the first warning ack");
+  releaseHtml();
+  const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+  assert.equal((first as Record<string, unknown>).warningReason, "no_matching_grant");
+  assert.equal((second as Record<string, unknown>).reconciled, true);
+  assert.equal(invokes, 1, "one real write");
+  assert.equal(htmlCalls, 1, "one owner warning through the strict fake transport");
+  assert.equal(plainCalls, 0);
+  const attempts = await listOwnerActionAttempts({ directory: dir });
+  assert.equal(attempts.length, 1);
+  assert.equal(typeof attempts[0]?.warningSentAt, "string");
+});

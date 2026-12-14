@@ -2415,16 +2415,14 @@ type OwnerWarningDelivery = {
   readonly error?: string;
 };
 
-async function deliverOwnerWarningOnce(
-  attempt: OwnerActionAttempt,
-  opsFile: string,
-  nowIso: string,
-  options: ExecuteExternalMcpToolOptions,
-): Promise<OwnerWarningDelivery | undefined> {
-  if (attempt.warningReason === undefined || attempt.warningSentAt !== undefined) {
-    return undefined;
-  }
-  const warning: OwnerActionWarning = {
+function ownerWarningLockFile(opsFile: string, operationKey: string): string {
+  const digest = createHash("sha256").update(operationKey).digest("hex").slice(0, 24);
+  return `${opsFile}.warning-${digest}.lock`;
+}
+
+function warningForAttempt(attempt: OwnerActionAttempt): OwnerActionWarning | undefined {
+  if (attempt.warningReason === undefined) return undefined;
+  return {
     operationKey: attempt.key,
     action: attempt.action,
     target: attempt.target,
@@ -2436,23 +2434,68 @@ async function deliverOwnerWarningOnce(
       reason: attempt.warningReason,
     }),
   };
+}
+
+async function deliverOwnerWarningOnce(
+  attempt: OwnerActionAttempt,
+  opsFile: string,
+  nowIso: string,
+  options: ExecuteExternalMcpToolOptions,
+): Promise<OwnerWarningDelivery | undefined> {
+  const initialWarning = warningForAttempt(attempt);
+  if (initialWarning === undefined || attempt.warningSentAt !== undefined) {
+    return undefined;
+  }
   const sink = options.notifyOwner;
   if (sink === undefined) {
-    return { warning, delivered: false, error: "owner warning sink is not configured" };
+    return { warning: initialWarning, delivered: false, error: "owner warning sink is not configured" };
+  }
+
+  // Сериализуем только выдачу предупреждения этого operationKey отдельным замком.
+  // Общий ops.lock во время сетевого ack не держим; после ожидания чужой выдачи
+  // свежий журнал проверяется повторно, поэтому параллельный reconcile не шлёт дубль.
+  const warningLock = ownerWarningLockFile(opsFile, attempt.key);
+  let lockToken: string;
+  try {
+    lockToken = await acquireLock(warningLock);
+  } catch {
+    return {
+      warning: initialWarning,
+      delivered: false,
+      error: "owner warning is already being delivered",
+    };
   }
   try {
-    const sent = await sink(warning);
-    if (sent.ok) {
-      await markOpWarning(opsFile, attempt.key, nowIso, { sent: true }).catch(() => {});
-      return { warning, delivered: true };
+    let fresh: OwnerActionAttempt | undefined;
+    try {
+      fresh = (await readOpsTable(opsFile)).ops[attempt.key];
+    } catch {
+      return {
+        warning: initialWarning,
+        delivered: false,
+        error: "owner warning journal is unavailable",
+      };
     }
-    const error = sent.error ?? "owner warning was not delivered";
-    await markOpWarning(opsFile, attempt.key, nowIso, { sent: false, error }).catch(() => {});
-    return { warning, delivered: false, error };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    await markOpWarning(opsFile, attempt.key, nowIso, { sent: false, error: message }).catch(() => {});
-    return { warning, delivered: false, error: message };
+    if (fresh?.warningSentAt !== undefined) return undefined;
+    const warning = fresh === undefined ? undefined : warningForAttempt(fresh);
+    if (warning === undefined) return undefined;
+
+    try {
+      const sent = await sink(warning);
+      if (sent.ok) {
+        await markOpWarning(opsFile, attempt.key, nowIso, { sent: true }).catch(() => {});
+        return { warning, delivered: true };
+      }
+      const error = sent.error ?? "owner warning was not delivered";
+      await markOpWarning(opsFile, attempt.key, nowIso, { sent: false, error }).catch(() => {});
+      return { warning, delivered: false, error };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await markOpWarning(opsFile, attempt.key, nowIso, { sent: false, error: message }).catch(() => {});
+      return { warning, delivered: false, error: message };
+    }
+  } finally {
+    releaseLock(warningLock, lockToken);
   }
 }
 
