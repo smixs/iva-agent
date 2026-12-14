@@ -86,6 +86,11 @@ const CHILD = `
   // Двойник eve: ход идёт и молчит, пока сервис не остановят.
   const response = Object.assign(
     (async function* () {
+      // Настоящий ход держит процесс открытым соединением с eve. Пустой промис держит
+      // только await, не цикл событий: без живой ручки Node выйдет с кодом 13 (unsettled
+      // top-level await) до SIGTERM. Раньше процесс держал таймер сторожа тишины
+      // reminder-turn.ts, его убрал 9f7bb90f (T2455); таймер здесь — ручка соединения.
+      setInterval(() => {}, 60_000);
       writeFileSync(process.env.R284_CLAIMED, "claimed");
       await new Promise(() => {});
     })(),
