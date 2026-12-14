@@ -1129,6 +1129,210 @@ test("T3183: legacy confirmed implicit journal entry without operation_key and f
   assert.equal(attempts.length, 1);
 });
 
+function operationKeyDigest(action: string, target: string, subject: string): string {
+  return createHash("sha256").update(JSON.stringify([action, target, subject])).digest("hex").slice(0, 24);
+}
+
+/** Журнал старого формата: `grantId:ДАТА:H1-H2:<24hex>` без firingSlot и operation_key. */
+function legacyIntervalKey(
+  grantId: string,
+  action: string,
+  target: string,
+  slot: string,
+  subject: string,
+): string {
+  return `${grantId}:${slot}:${operationKeyDigest(action, target, subject)}`;
+}
+
+function legacyConfirmedEntry(key: string, fingerprint: string, nowMs: number): Record<string, unknown> {
+  return {
+    key,
+    grantId: "oa-old",
+    action: "telegram:send",
+    target: "@alice",
+    mode: "chat",
+    phase: "confirmed",
+    createdAt: new Date(nowMs - 60_000).toISOString(),
+    updatedAt: new Date(nowMs - 60_000).toISOString(),
+    fingerprint,
+    warningSentAt: new Date(nowMs - 60_000).toISOString(),
+    externalId: "501",
+  };
+}
+
+test("T3206: legacy confirmed ДАТА:H1-H2 entry without operation_key blocks the same turn in its hour", async (t) => {
+  for (const interval of [8, 13] as const) {
+    const endHour = interval + 3;
+    const dir = await mkdtemp(join(tmpdir(), `iva-oa-t3206-legacy-hours-${interval}-`));
+    t.after(async () => rm(dir, { recursive: true, force: true }));
+    const nowMs = Date.UTC(2026, 11, 14, interval + 1, 0, 0); // 09:00 и 14:00 по UTC
+    const payload = `T3206 interval ${interval}-${endHour}`;
+    const args = { chat_id: "@alice", message: payload };
+    const subject = canonicalOperationSubject("telegram:send", args);
+    const fingerprint = createHash("sha256").update(subject).digest("hex").slice(0, 16);
+    const { dayKey, hour } = localWindowAt(nowMs, "UTC");
+    assert.equal(hour, interval + 1);
+    const legacyKey = legacyIntervalKey(
+      "oa-old",
+      "telegram:send",
+      "@alice",
+      `${dayKey}:${interval}-${endHour}`,
+      subject,
+    );
+    await issueOwnerActionGrant(
+      {
+        action: "telegram:send",
+        target: "@alice",
+        conditions: { startHour: interval, endHour, timeZone: "UTC" },
+        expiresAt: new Date(nowMs + 3_600_000).toISOString(),
+      },
+      OWNER_CHAT_CTX,
+      { directory: dir, nowMs },
+    );
+    await writeFile(
+      join(dir, "owner-action-ops.json"),
+      JSON.stringify({ schemaVersion: 1, ops: { [legacyKey]: legacyConfirmedEntry(legacyKey, fingerprint, nowMs) } }),
+      "utf8",
+    );
+
+    let invokes = 0;
+    const warnings: unknown[] = [];
+    const result = (await executeExternalMcpTool(
+      {
+        connectionName: "telegram-userbot",
+        remoteTool: "send_message",
+        qualifiedName: "connection__telegram-userbot__send_message",
+        args,
+        auth: OWNER_CHAT_CTX.session?.auth,
+        sessionId: "sess-owner-1",
+        turnId: "turn-owner-1",
+        invoke: () => {
+          invokes += 1;
+          return Promise.resolve({ ok: true, message_id: 999 });
+        },
+        listServerTools: () => Promise.resolve([]),
+      },
+      {
+        directory: dir,
+        now: () => nowMs,
+        timeZone: () => "UTC",
+        notifyOwner: (warning: unknown) => {
+          warnings.push(warning);
+          return Promise.resolve({ ok: true });
+        },
+      },
+    )) as Record<string, unknown>;
+    assert.equal(invokes, 0, `interval ${interval}-${endHour}: legacy confirmed entry must block the second delivery`);
+    assert.equal(warnings.length, 0, "no second owner warning");
+    assert.equal(result.alreadyConfirmed, true);
+    assert.equal(result.operationKey, legacyKey);
+    assert.equal(result.externalId, "501");
+    assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 1);
+  }
+});
+
+test("T3206: legacy interval entry does not suppress another subject, another day or an hour outside the interval", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3206-legacy-hours-controls-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const caseA = { chat_id: "@alice", message: "T3206 interval same turn" };
+  const subjectA = canonicalOperationSubject("telegram:send", caseA);
+  const fingerprintA = createHash("sha256").update(subjectA).digest("hex").slice(0, 16);
+  const { dayKey } = localWindowAt(nowMs, "UTC");
+  const legacyKey = legacyIntervalKey("oa-old", "telegram:send", "@alice", `${dayKey}:8-11`, subjectA);
+  await writeFile(
+    join(dir, "owner-action-ops.json"),
+    JSON.stringify({ schemaVersion: 1, ops: { [legacyKey]: legacyConfirmedEntry(legacyKey, fingerprintA, nowMs) } }),
+    "utf8",
+  );
+
+  let invokes = 0;
+  const warnings: unknown[] = [];
+  const run = (args: Record<string, unknown>, now: number) =>
+    executeExternalMcpTool(
+      {
+        connectionName: "telegram-userbot",
+        remoteTool: "send_message",
+        qualifiedName: "connection__telegram-userbot__send_message",
+        args,
+        auth: OWNER_CHAT_CTX.session?.auth,
+        sessionId: "sess-owner-1",
+        turnId: "turn-owner-1",
+        invoke: () => {
+          invokes += 1;
+          return Promise.resolve({ ok: true, message_id: 900 + invokes });
+        },
+        listServerTools: () => Promise.resolve([]),
+      },
+      {
+        directory: dir,
+        now: () => now,
+        timeZone: () => "UTC",
+        notifyOwner: (warning: unknown) => {
+          warnings.push(warning);
+          return Promise.resolve({ ok: true });
+        },
+      },
+    ) as Promise<Record<string, unknown>>;
+
+  const other = await run({ chat_id: "@alice", message: "T3206 interval other subject" }, nowMs);
+  assert.notEqual(other.alreadyConfirmed, true, "another subject must be delivered");
+  assert.equal(invokes, 1);
+
+  const nextDay = await run(caseA, nowMs + 24 * 60 * 60 * 1000);
+  assert.notEqual(nextDay.alreadyConfirmed, true, "another day must be delivered");
+  assert.equal(invokes, 2);
+
+  const outside = await run(caseA, Date.UTC(2026, 11, 14, 13, 0, 0));
+  assert.notEqual(outside.alreadyConfirmed, true, "an hour outside the interval must be delivered");
+  assert.equal(invokes, 3);
+
+  const sameTurn = await run(caseA, nowMs);
+  assert.equal(sameTurn.alreadyConfirmed, true, "the same hour is still blocked by the legacy entry");
+  assert.equal(sameTurn.operationKey, legacyKey);
+  assert.equal(invokes, 3);
+});
+
+test("T3206: an explicit operation_key is not captured by a legacy bare-date entry (R4163.1)", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3206-explicit-key-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const args = { chat_id: "@alice", message: "T3206 explicit resend", operation_key: `${localWindowAt(nowMs, "UTC").dayKey}:resend` };
+  const subject = canonicalOperationSubject("telegram:send", args);
+  const fingerprint = createHash("sha256").update(subject).digest("hex").slice(0, 16);
+  const { dayKey } = localWindowAt(nowMs, "UTC");
+  // Старый ключ только со слотом-датой (24 hex digest), как до T3133 у явного `ДАТА:resend`.
+  const legacyKey = `oa-old:${dayKey}:${operationKeyDigest("telegram:send", "@alice", subject)}`;
+  await writeFile(
+    join(dir, "owner-action-ops.json"),
+    JSON.stringify({ schemaVersion: 1, ops: { [legacyKey]: legacyConfirmedEntry(legacyKey, fingerprint, nowMs) } }),
+    "utf8",
+  );
+
+  let invokes = 0;
+  const result = (await executeExternalMcpTool(
+    {
+      connectionName: "telegram-userbot",
+      remoteTool: "send_message",
+      qualifiedName: "connection__telegram-userbot__send_message",
+      args,
+      auth: OWNER_CHAT_CTX.session?.auth,
+      sessionId: "sess-owner-1",
+      turnId: "turn-owner-1",
+      invoke: () => {
+        invokes += 1;
+        return Promise.resolve({ ok: true, message_id: 999 });
+      },
+      listServerTools: () => Promise.resolve([]),
+    },
+    { directory: dir, now: () => nowMs, timeZone: () => "UTC" },
+  )) as Record<string, unknown>;
+  assert.equal(invokes, 1, "explicit operation_key must be delivered");
+  assert.notEqual(result.alreadyConfirmed, true);
+  assert.equal(typeof result.operationKey, "string");
+  assert.notEqual(result.operationKey, legacyKey);
+});
+
 test("T3183: legacy confirmed entry does not suppress a different subject or firing slot", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3183-legacy-distinct-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));

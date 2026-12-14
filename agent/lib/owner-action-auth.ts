@@ -2068,22 +2068,63 @@ const defaultReconciler: OwnerActionReconciler = async ({
   }
 };
 
+const LEGACY_SLOT_WINDOWS: ReadonlySet<string> = new Set(["morning", "day", "evening", "night"]);
+
+/** Неявный ключ до T3133: digest — ровно 24 hex в конце (не `external:<t>` и не `op:`). */
+function isLegacyImplicitKey(key: string): boolean {
+  return !key.startsWith("op:") && /:[0-9a-f]{24}$/u.test(key);
+}
+
+/** Вид слота старого неявного ключа, совпавший с текущим моментом. */
+type LegacyImplicitSlotMatch = "hours" | "window" | "date";
+
+type LocalMoment = {
+  readonly dayKey: string;
+  readonly window: LocalTimeWindow;
+  readonly hour: number;
+};
+
 /**
  * Старый неявный ключ `${grantId}:${slot}:${digest}` и новый `op:${slot}:${digest}` нельзя
  * сравнить по строке: digest считается по разному набору полей — старый включает grantId
  * (`[grantId, action, target, slot, subject]`), новый нет (`[action, target, slot, subject]`),
- * поэтому хвосты `<slot>:<digest>` заведомо разные. Сопоставляем только слот с обеих
- * сторон и требуем, чтобы это был действительно неявный ключ (24 hex после слота).
+ * поэтому хвосты `<slot>:<digest>` заведомо разные. Сопоставляем слот с обеих сторон и
+ * требуем, чтобы это был действительно неявный ключ (24 hex после слота).
  * Старый явный ключ `${grantId}:${explicitKey}` сюда не попадает: он не заканчивается
  * на `:<slot>:<24 hex>` и сопоставляется отдельно по explicitKey.
+ *
+ * Слот сравнивается точно, не по префиксу (T3206, R4163.1): явный operation_key
+ * `ДАТА:resend` не узнаётся старой записью слота `ДАТА`.
+ * - `ДАТА` — та же локальная дата;
+ * - `ДАТА:<окно>` — та же дата и то же текущее окно;
+ * - `ДАТА:H1-H2` — та же дата и текущий час в [H1,H2), с переходом через полночь,
+ *   как у условия полномочия startHour/endHour.
  */
-function isLegacyImplicitKeyFor(legacyKey: string, currentKey: string): boolean {
-  if (!currentKey.startsWith("op:")) return false;
+function legacyImplicitSlotFor(legacyKey: string, now: LocalMoment): LegacyImplicitSlotMatch | null {
   // digest неявного ключа — ровно 24 hex в конце.
-  if (!/:[0-9a-f]{24}$/u.test(legacyKey)) return false;
+  if (!/:[0-9a-f]{24}$/u.test(legacyKey)) return null;
   // Слот — всё после grantId до digest; у нового ключа слот идёт сразу после `op:`.
   const match = /^[^:]+:(.+):[0-9a-f]{24}$/u.exec(legacyKey);
-  return match !== null && currentKey.startsWith(`op:${match[1]}:`);
+  if (match === null) return null;
+  const legacySlot = match[1];
+  // Слот на ту же локальную дату: голая `ДАТА`, `ДАТА:<окно>` или `ДАТА:H1-H2`.
+  let rest: string;
+  if (legacySlot === now.dayKey) rest = "";
+  else if (legacySlot.startsWith(`${now.dayKey}:`)) rest = legacySlot.slice(now.dayKey.length + 1);
+  else return null;
+  if (rest.includes(":")) return null;
+  if (rest.length === 0) return "date";
+  if (LEGACY_SLOT_WINDOWS.has(rest)) return rest === now.window ? "window" : null;
+  const hours = /^(\d{1,2})-(\d{1,2})$/u.exec(rest);
+  if (hours === null) return null;
+  const startHour = Number(hours[1]);
+  const endHour = Number(hours[2]);
+  if (startHour > 23 || endHour > 24 || startHour === endHour) return null;
+  let inRange: boolean;
+  if (endHour === 24) inRange = now.hour >= startHour;
+  else if (startHour < endHour) inRange = now.hour >= startHour && now.hour < endHour;
+  else inRange = now.hour >= startHour || now.hour < endHour;
+  return inRange ? "hours" : null;
 }
 
 function findMatchingAttempt(
@@ -2095,6 +2136,8 @@ function findMatchingAttempt(
     readonly target: string;
     readonly fingerprint: string;
     readonly firingSlot: string | null;
+    /** Текущий момент в зоне полномочия — для слота старого неявного ключа. */
+    readonly localNow: LocalMoment;
   },
 ): OwnerActionAttempt | undefined {
   const direct = ops[match.key];
@@ -2108,13 +2151,24 @@ function findMatchingAttempt(
   // Журнал до T3133 хранил ключ `${grantId}:${slot}:${digest}` без firingSlot и без
   // operation_key. Совпадение слота и предмета операции узнаёт тот же ход; иначе
   // запись сразу после выкладки даёт вторую доставку (T3183).
-  if (match.firingSlot === null) {
-    let legacySlotUncertain: OwnerActionAttempt | undefined;
+  // Только у неявного ключа: явный operation_key не перехватывается старой записью (R4163.1).
+  if (match.firingSlot === null && match.explicitKey === null) {
+    // Интервальный слот узнаётся лишь в свой час, поэтому проверяется раньше окна
+    // и даты: иначе старая «ДАТА:morning» съела бы запись 8-11 в 09:00 (T3206).
+    const order: Readonly<Record<LegacyImplicitSlotMatch, number>> = { hours: 0, window: 1, date: 2 };
+    // Слот старого ключа может не совпасть со слотом нового (`ДАТА:8-11` против
+    // `ДАТА:morning`), поэтому узнаём его по времени, а не по префиксу ключа.
+    const legacy: Array<{ readonly op: OwnerActionAttempt; readonly kind: LegacyImplicitSlotMatch }> = [];
     for (const op of Object.values(ops)) {
-      if (op.key.startsWith("op:") || !sameSubject(op) || !isLegacyImplicitKeyFor(op.key, match.key)) continue;
-      if (op.phase === "confirmed") return op;
-      legacySlotUncertain ??= op;
+      if (!isLegacyImplicitKey(op.key) || !sameSubject(op)) continue;
+      const kind = legacyImplicitSlotFor(op.key, match.localNow);
+      if (kind !== null) legacy.push({ op, kind });
     }
+    legacy.sort((a, b) => order[a.kind] - order[b.kind]);
+    for (const entry of legacy) {
+      if (entry.op.phase === "confirmed") return entry.op;
+    }
+    const legacySlotUncertain = legacy[0]?.op;
     if (legacySlotUncertain) return legacySlotUncertain;
   }
 
@@ -2209,7 +2263,7 @@ async function claimWriteAheadOp(params: {
           : undefined;
     const target = operationTargetOf(params.target);
     const freshEffectiveTz = validGrant?.conditions.timeZone ?? freshTz;
-    const { dayKey: freshDayKey, window: freshWindow } = localWindowAt(
+    const { dayKey: freshDayKey, window: freshWindow, hour: freshHour } = localWindowAt(
       freshNowMs,
       freshEffectiveTz,
     );
@@ -2233,6 +2287,7 @@ async function claimWriteAheadOp(params: {
       target,
       fingerprint: params.fingerprint,
       firingSlot: params.firingSlot,
+      localNow: { dayKey: freshDayKey, window: freshWindow, hour: freshHour },
     });
     if (existing) {
       return { status: "existing", attempt: existing };
@@ -2661,7 +2716,7 @@ async function executeAuthorizedExternalAction(
   const validGrant = preEval.decision === "allow" ? preEval.grant : undefined;
   const target = operationTargetOf(input.target);
   const effectiveTz = validGrant?.conditions.timeZone ?? tz;
-  const { dayKey, window } = localWindowAt(nowMs, effectiveTz);
+  const { dayKey, window, hour: localHour } = localWindowAt(nowMs, effectiveTz);
   const authSlotKey = firingSlotOf(input.auth);
   const firingSlot = exactFiringSlotOf(input.auth);
   const slotKey = authSlotKey ?? `${dayKey}:${window}`;
@@ -2684,6 +2739,7 @@ async function executeAuthorizedExternalAction(
     target,
     fingerprint,
     firingSlot,
+    localNow: { dayKey, window, hour: localHour },
   });
   const matchedKey = existing?.key ?? derivedOperationKey;
 
