@@ -1,12 +1,13 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
+import journals from "./owner-action-0.5.17.json" with { type: "json" };
 import {
   authorityPhase,
   canonicalOperationSubject,
@@ -1855,9 +1856,6 @@ test("T3183: legacy confirmed entry does not suppress a different subject or fir
 
 // Snapshots written by baa54c1b, including the original grant, key and createdAt.
 // Each replay starts from an independent copy. Times below are local to the grant.
-const journals: Record<string, { auth: { grants: Record<string, unknown> }; journal: { ops: Record<string, unknown> } }> =
-  JSON.parse(readFileSync(new URL("./owner-action-0.5.17.json", import.meta.url), "utf8"));
-
 const turns = {
   chat: OWNER_CHAT_CTX,
   helper: bgCtx("helper"),
@@ -1867,7 +1865,7 @@ const turns = {
 };
 
 type JournalCase = [
-  seed: string, day: number, time: string, same: boolean,
+  seed: keyof typeof journals, day: number, time: string, same: boolean,
   turn?: keyof typeof turns, change?: "subject" | "explicit",
 ];
 
@@ -1977,6 +1975,11 @@ for (const [seed, day, time, same, turn = "chat", change] of journalCases) {
           assert.equal(evaluations, point === "pre" && same ? 1 : 2);
           assert.ok(ops.every((op) => op.phase === "confirmed"));
           if (same) assert.equal(result.operationKey, Object.keys(journal.ops)[0]);
+          if (seed === "am" && outside) {
+            const window = time < "18:00" ? "day" : "evening";
+            assert.equal(result.warningReason, "window_mismatch");
+            assert.ok(ops.some((op) => op.key.startsWith(`op:2026-12-14:${window}:`)));
+          }
         }
       });
     }

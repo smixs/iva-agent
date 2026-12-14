@@ -1180,10 +1180,7 @@ function timeConditionsMatch(
     return { ok: false, window, hour };
   }
   if (conditions.startHour !== undefined && conditions.endHour !== undefined) {
-    const inRange =
-      conditions.startHour < conditions.endHour
-        ? hour >= conditions.startHour && hour < conditions.endHour
-        : hour >= conditions.startHour || hour < conditions.endHour;
+    const inRange = hourInInterval(hour, conditions.startHour, conditions.endHour);
     if (!inRange) return { ok: false, window, hour };
   }
   return { ok: true, window, hour };
@@ -2127,68 +2124,35 @@ function parseLegacyJournalSlot(slot: string): LegacyJournalSlot {
   return { kind: "unknown", raw: slot };
 }
 
-/** Локальная дата за день до `dayKey` (YYYY-MM-DD). */
-function dayKeyBefore(dayKey: string): string {
-  const at = new Date(`${dayKey}T00:00:00.000Z`);
-  if (Number.isNaN(at.getTime())) return dayKey;
-  at.setUTCDate(at.getUTCDate() - 1);
-  return at.toISOString().slice(0, 10);
-}
-
-function hourInLegacyInterval(hour: number, startHour: number, endHour: number): boolean {
+function hourInInterval(hour: number, startHour: number, endHour: number): boolean {
   return startHour < endHour
     ? hour >= startHour && hour < endHour
     : hour >= startHour || hour < endHour;
 }
 
-/** Слот, который код 0.5.17 вывел бы для хода без `authSlotKey`. */
-function legacyDefaultSlotForGrant(
-  grant: OwnerActionGrant | undefined,
-  dayKey: string,
-  fallbackWindow: LocalTimeWindow,
-): string {
-  if (grant === undefined) return `${dayKey}:${fallbackWindow}`;
-  if (grant.conditions.window !== undefined) {
-    return `${dayKey}:${grant.conditions.window}`;
-  }
-  if (grant.conditions.startHour !== undefined && grant.conditions.endHour !== undefined) {
-    return `${dayKey}:${grant.conditions.startHour}-${grant.conditions.endHour}`;
-  }
-  return dayKey;
-}
+type JournalTurn = {
+  readonly authSlotKey: string | null;
+  readonly timeZone: string;
+  readonly local: ReturnType<typeof localWindowAt>;
+};
 
-/**
- * Таблица «старая запись журнала -> ход» (T3206, D6326, A4184): ход с authSlotKey
- * узнаёт только тот же helper/reminder/fire-слот; календарная запись чата не узнаёт
- * отдельный ход; голая дата — та же локальная дата; окно — точно тот же слот
- * полномочия; интервал — та же дата и час внутри интервала, а вчерашняя дата
- * допустима только для ночного интервала после полуночи.
- */
+/** OwnerActionAuth!BaseMatches. Окно определяет местное время хода.
+ * Для интервала через полночь одна дата содержит части двух разных ночей. */
 function legacyJournalSlotMatches(
   slot: LegacyJournalSlot,
-  context: {
-    readonly nowMs: number;
-    readonly timeZone: string;
-    readonly grant: OwnerActionGrant | undefined;
-    readonly authSlotKey: string | null;
-  },
+  createdAt: string,
+  { authSlotKey, timeZone, local }: JournalTurn,
 ): boolean {
-  if (context.authSlotKey !== null) {
-    return slot.kind === "separate" && slot.raw === context.authSlotKey;
-  }
-  if (slot.kind === "separate" || slot.kind === "unknown") return false;
-  const now = localWindowAt(context.nowMs, context.timeZone);
-  if (slot.kind === "date") return slot.dayKey === now.dayKey;
-  if (slot.kind === "window") {
-    return slot.raw === legacyDefaultSlotForGrant(context.grant, now.dayKey, now.window);
-  }
-  if (!hourInLegacyInterval(now.hour, slot.startHour, slot.endHour)) return false;
-  if (slot.dayKey === now.dayKey) return true;
-  return (
-    slot.startHour > slot.endHour &&
-    now.hour < slot.endHour &&
-    slot.dayKey === dayKeyBefore(now.dayKey)
-  );
+  if (authSlotKey !== null) return slot.kind === "separate" && slot.raw === authSlotKey;
+  if (slot.kind === "separate" || slot.kind === "unknown" || slot.dayKey !== local.dayKey) return false;
+  if (slot.kind === "date") return true;
+  if (slot.kind === "window") return slot.window === local.window;
+  if (!hourInInterval(local.hour, slot.startHour, slot.endHour)) return false;
+  if (slot.startHour < slot.endHour) return true;
+  const createdMs = Date.parse(createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  const created = localWindowAt(createdMs, timeZone);
+  return (created.hour < slot.endHour) === (local.hour < slot.endHour);
 }
 
 function sameSubject(
@@ -2215,13 +2179,7 @@ function findMatchingAttempt(
     readonly target: string;
     readonly fingerprint: string;
     readonly firingSlot: string | null;
-    /** Момент хода, полномочие и отдельный слот для таблицы старых записей журнала. */
-    readonly legacy: {
-      readonly nowMs: number;
-      readonly timeZone: string;
-      readonly grant: OwnerActionGrant | undefined;
-      readonly authSlotKey: string | null;
-    };
+    readonly turn: JournalTurn;
   },
 ): OwnerActionAttempt | undefined {
   const direct = ops[match.key];
@@ -2237,7 +2195,7 @@ function findMatchingAttempt(
       if (!isLegacyImplicitKey(op.key) || !sameSubject(op, match)) continue;
       const rawSlot = legacySlotOf(op.key);
       if (rawSlot === null) continue;
-      if (!legacyJournalSlotMatches(parseLegacyJournalSlot(rawSlot), match.legacy)) continue;
+      if (!legacyJournalSlotMatches(parseLegacyJournalSlot(rawSlot), op.createdAt, match.turn)) continue;
       if (op.phase === "confirmed") return op;
       legacyUncertain ??= op;
     }
@@ -2284,19 +2242,53 @@ type ClaimWriteAheadResult =
     }
   | { readonly status: "existing"; readonly attempt: OwnerActionAttempt };
 
-async function claimWriteAheadOp(params: {
-  readonly authFile: string;
-  readonly opsFile: string;
+type JournalRequest = Pick<
+  ExecuteAuthorizedWriteInput,
+  "action" | "target" | "explicitKey" | "payloadText" | "subject"
+> & {
   readonly mode: OwnerActionMode;
-  readonly action: OwnerActionKind | "telegram:unknown";
-  readonly target: string | null;
   readonly requestContext: string | null;
-  readonly explicitKey: string | null;
-  readonly payloadText: string;
-  readonly subject: string;
   readonly fingerprint: string;
   readonly authSlotKey: string | null;
   readonly firingSlot: string | null;
+};
+
+// Обе сверки используют один снимок времени и журнала на каждое чтение.
+// Даже при window_mismatch полномочие задаёт зону, а окно вычисляется заново.
+function lookupOperation(
+  store: OwnerActionStores,
+  request: JournalRequest,
+  nowMs: number,
+  fallbackTimeZone: string,
+) {
+  const { action, mode, explicitKey, authSlotKey, firingSlot, fingerprint } = request;
+  const evaluation = evaluateOwnerAction(
+    store.grants,
+    { mode, action, target: request.target, context: request.requestContext, timeZone: fallbackTimeZone },
+    nowMs,
+    "none",
+  );
+  const target = operationTargetOf(request.target);
+  const timeZone = evaluation.grant?.conditions.timeZone ?? fallbackTimeZone;
+  const local = localWindowAt(nowMs, timeZone);
+  const key = deriveOperationKey({
+    explicitKey, action, target,
+    dayKey: local.dayKey,
+    window: local.window,
+    slotKey: authSlotKey,
+    payloadText: request.payloadText,
+    subject: request.subject,
+  });
+  const existing = findMatchingAttempt(store.opsTable.ops, {
+    key, explicitKey, action, target, fingerprint, firingSlot,
+    turn: { authSlotKey, timeZone, local },
+  });
+  return { evaluation, target, key, existing };
+}
+
+async function claimWriteAheadOp(params: JournalRequest & {
+  readonly authFile: string;
+  readonly opsFile: string;
   readonly initialCorrupt: string | null;
   readonly now: () => number;
   readonly timeZone: () => string;
@@ -2311,20 +2303,8 @@ async function claimWriteAheadOp(params: {
     // но по правилу владельца больше не останавливает саму внешнюю запись.
     const freshNowMs = params.now();
     const freshNowIso = new Date(freshNowMs).toISOString();
-    const freshTz = params.timeZone();
-    const freshEval = evaluateOwnerAction(
-      store.grants,
-      {
-        mode: params.mode,
-        action: params.action,
-        target: params.target,
-        context: params.requestContext,
-        timeZone: freshTz,
-      },
-      freshNowMs,
-      "none",
-      { timeZone: freshTz },
-    );
+    const { evaluation: freshEval, target, key: claimKey, existing } =
+      lookupOperation(store, params, freshNowMs, params.timeZone());
     const validGrant = freshEval.decision === "allow" ? freshEval.grant : undefined;
     const corrupt = store.corrupt ?? params.initialCorrupt;
     const warningReason: OwnerActionWarningReason | undefined =
@@ -2333,39 +2313,7 @@ async function claimWriteAheadOp(params: {
         : freshEval.decision === "deny"
           ? freshEval.reason
           : undefined;
-    const target = operationTargetOf(params.target);
-    const freshEffectiveTz = validGrant?.conditions.timeZone ?? freshTz;
-    const { dayKey: freshDayKey, window: freshWindow } = localWindowAt(
-      freshNowMs,
-      freshEffectiveTz,
-    );
-    const freshSlotKey = params.authSlotKey ?? `${freshDayKey}:${freshWindow}`;
     const grantId = validGrant?.id ?? UNCONFIRMED_GRANT_ID;
-    const claimKey = deriveOperationKey({
-      explicitKey: params.explicitKey,
-      action: params.action,
-      target,
-      dayKey: freshDayKey,
-      window: freshWindow,
-      slotKey: freshSlotKey,
-      payloadText: params.payloadText,
-      subject: params.subject,
-    });
-
-    const existing = findMatchingAttempt(store.opsTable.ops, {
-      key: claimKey,
-      explicitKey: params.explicitKey,
-      action: params.action,
-      target,
-      fingerprint: params.fingerprint,
-      firingSlot: params.firingSlot,
-      legacy: {
-        nowMs: freshNowMs,
-        timeZone: freshEval.grant?.conditions.timeZone ?? freshTz,
-        grant: freshEval.grant,
-        authSlotKey: params.authSlotKey,
-      },
-    });
     if (existing) {
       return { status: "existing", attempt: existing };
     }
@@ -2777,52 +2725,20 @@ async function executeAuthorizedExternalAction(
 
   // 2. Предварительная оценка только вычисляет локальную отметку подтверждения
   // и ключ операции. Она не превращается в отказ: deny — причина предупреждения.
-  const preEval = evaluateOwnerAction(
-    store.grants,
-    {
-      mode,
-      action: input.action,
-      target: input.target,
-      context: requestContext,
-      timeZone: tz,
-    },
-    nowMs,
-    "none",
-    { timeZone: tz },
-  );
-  const validGrant = preEval.decision === "allow" ? preEval.grant : undefined;
-  const target = operationTargetOf(input.target);
-  const effectiveTz = validGrant?.conditions.timeZone ?? tz;
-  const { dayKey, window } = localWindowAt(nowMs, effectiveTz);
-  const authSlotKey = firingSlotOf(input.auth);
-  const firingSlot = exactFiringSlotOf(input.auth);
-  const fingerprint = payloadFingerprint(input.subject);
-  const derivedOperationKey = deriveOperationKey({
-    explicitKey: input.explicitKey,
+  const request: JournalRequest = {
+    mode,
     action: input.action,
-    target,
-    dayKey,
-    window,
-    slotKey: authSlotKey ?? `${dayKey}:${window}`,
+    target: input.target,
+    requestContext,
+    explicitKey: input.explicitKey,
     payloadText: input.payloadText,
     subject: input.subject,
-  });
-
-  const existing = findMatchingAttempt(store.opsTable.ops, {
-    key: derivedOperationKey,
-    explicitKey: input.explicitKey,
-    action: input.action,
-    target,
-    fingerprint,
-    firingSlot,
-    legacy: {
-      nowMs,
-      timeZone: preEval.grant?.conditions.timeZone ?? tz,
-      grant: preEval.grant,
-      authSlotKey,
-    },
-  });
-  const matchedKey = existing?.key ?? derivedOperationKey;
+    fingerprint: payloadFingerprint(input.subject),
+    authSlotKey: firingSlotOf(input.auth),
+    firingSlot: exactFiringSlotOf(input.auth),
+  };
+  const { existing, key } = lookupOperation(store, request, nowMs, tz);
+  const matchedKey = existing?.key ?? key;
 
   // 3. Защита от дублей не зависит от наличия полномочия: confirmed не исполняется
   // второй раз, uncertain сначала сверяется и никогда не повторяется вслепую.
@@ -2923,18 +2839,9 @@ async function executeAuthorizedExternalAction(
   // 4. Write-ahead фиксация uncertain под ops.lock. Свежая оценка внутри замка
   // определяет warningReason в журнале, но не останавливает invokeWrite.
   const claimed = await claimWriteAheadOp({
+    ...request,
     authFile,
     opsFile,
-    mode,
-    action: input.action,
-    target: input.target,
-    requestContext,
-    explicitKey: input.explicitKey,
-    payloadText: input.payloadText,
-    subject: input.subject,
-    fingerprint,
-    authSlotKey,
-    firingSlot,
     initialCorrupt: store.corrupt,
     now: nowFn,
     timeZone: timeZoneFn,
