@@ -2068,6 +2068,24 @@ const defaultReconciler: OwnerActionReconciler = async ({
   }
 };
 
+/**
+ * Старый неявный ключ `${grantId}:${slot}:${digest}` и новый `op:${slot}:${digest}` нельзя
+ * сравнить по строке: digest считается по разному набору полей — старый включает grantId
+ * (`[grantId, action, target, slot, subject]`), новый нет (`[action, target, slot, subject]`),
+ * поэтому хвосты `<slot>:<digest>` заведомо разные. Сопоставляем только слот с обеих
+ * сторон и требуем, чтобы это был действительно неявный ключ (24 hex после слота).
+ * Старый явный ключ `${grantId}:${explicitKey}` сюда не попадает: он не заканчивается
+ * на `:<slot>:<24 hex>` и сопоставляется отдельно по explicitKey.
+ */
+function isLegacyImplicitKeyFor(legacyKey: string, currentKey: string): boolean {
+  if (!currentKey.startsWith("op:")) return false;
+  // digest неявного ключа — ровно 24 hex в конце.
+  if (!/:[0-9a-f]{24}$/u.test(legacyKey)) return false;
+  // Слот — всё после grantId до digest; у нового ключа слот идёт сразу после `op:`.
+  const match = /^[^:]+:(.+):[0-9a-f]{24}$/u.exec(legacyKey);
+  return match !== null && currentKey.startsWith(`op:${match[1]}:`);
+}
+
 function findMatchingAttempt(
   ops: Readonly<Record<string, OwnerActionAttempt>>,
   match: {
@@ -2086,6 +2104,19 @@ function findMatchingAttempt(
     op.action === match.action &&
     op.target === match.target &&
     op.fingerprint === match.fingerprint;
+
+  // Журнал до T3133 хранил ключ `${grantId}:${slot}:${digest}` без firingSlot и без
+  // operation_key. Совпадение слота и предмета операции узнаёт тот же ход; иначе
+  // запись сразу после выкладки даёт вторую доставку (T3183).
+  if (match.firingSlot === null) {
+    let legacySlotUncertain: OwnerActionAttempt | undefined;
+    for (const op of Object.values(ops)) {
+      if (op.key.startsWith("op:") || !sameSubject(op) || !isLegacyImplicitKeyFor(op.key, match.key)) continue;
+      if (op.phase === "confirmed") return op;
+      legacySlotUncertain ??= op;
+    }
+    if (legacySlotUncertain) return legacySlotUncertain;
+  }
 
   // Журнал до T3133 хранил explicit key как `${grantId}:${explicitKey}`. Смена
   // локальной отметки не делает старый confirmed чужим: узнаём его по суффиксу,

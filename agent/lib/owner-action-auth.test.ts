@@ -20,6 +20,7 @@ import {
   issueOwnerActionGrant,
   listOwnerActionAttempts,
   listOwnerActionGrants,
+  localWindowAt,
   OWNER_ACTION_MODES,
   OWNER_ACTION_WINDOWS,
   OwnerActionOriginError,
@@ -1026,4 +1027,193 @@ test("T3133: concurrent reconcile waits for the first owner warning ack and does
   const attempts = await listOwnerActionAttempts({ directory: dir });
   assert.equal(attempts.length, 1);
   assert.equal(typeof attempts[0]?.warningSentAt, "string");
+});
+
+function legacyImplicitKey(
+  grantId: string,
+  action: string,
+  target: string,
+  slot: string,
+  subject: string,
+): string {
+  // Формат журнала до T3133: `${grantId}:${slot}:${digest}`, digest считается по grantId.
+  const digest = createHash("sha256")
+    .update(JSON.stringify([grantId, action, target, slot, subject]))
+    .digest("hex")
+    .slice(0, 24);
+  return `${grantId}:${slot}:${digest}`;
+}
+
+test("T3183: legacy confirmed implicit journal entry without operation_key and firingSlot blocks the same turn", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3183-legacy-implicit-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const payload = "T3183 same turn after deploy";
+  const args = { chat_id: "@alice", message: payload };
+  const subject = canonicalOperationSubject("telegram:send", args);
+  const fingerprint = createHash("sha256").update(subject).digest("hex").slice(0, 16);
+  const { dayKey, window } = localWindowAt(nowMs, "UTC");
+  const legacyKey = legacyImplicitKey(
+    "oa-old",
+    "telegram:send",
+    "@alice",
+    `${dayKey}:${window}`,
+    subject,
+  );
+  await writeFile(
+    join(dir, "owner-action-ops.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      ops: {
+        [legacyKey]: {
+          key: legacyKey,
+          grantId: "oa-old",
+          action: "telegram:send",
+          target: "@alice",
+          mode: "chat",
+          phase: "confirmed",
+          createdAt: new Date(nowMs - 60_000).toISOString(),
+          updatedAt: new Date(nowMs - 60_000).toISOString(),
+          fingerprint,
+          warningReason: "no_matching_grant",
+          warningSentAt: new Date(nowMs - 60_000).toISOString(),
+          externalId: "501",
+        },
+      },
+    }),
+    "utf8",
+  );
+
+  const warnings: unknown[] = [];
+  let invokes = 0;
+  const invoke = () => {
+    invokes += 1;
+    return Promise.resolve({ ok: true, message_id: 999 });
+  };
+  const input = {
+    connectionName: "telegram-userbot",
+    remoteTool: "send_message",
+    qualifiedName: "connection__telegram-userbot__send_message",
+    args,
+    auth: OWNER_CHAT_CTX.session?.auth,
+    sessionId: "sess-owner-1",
+    turnId: "turn-owner-1",
+    invoke,
+    listServerTools: () => Promise.resolve([]),
+  } as const;
+  const options = {
+    directory: dir,
+    now: () => nowMs,
+    timeZone: () => "UTC",
+    notifyOwner: (warning: unknown) => {
+      warnings.push(warning);
+      return Promise.resolve({ ok: true });
+    },
+  } as const;
+
+  const result = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
+  assert.equal(invokes, 0, "legacy confirmed entry must block the second delivery");
+  assert.equal(warnings.length, 0, "no second owner warning");
+  assert.equal(result.alreadyConfirmed, true);
+  assert.equal(result.idempotent, true);
+  assert.equal(result.operationKey, legacyKey);
+  assert.equal(result.externalId, "501");
+  assert.equal(result.warning, undefined);
+
+  // Повтор в том же ходе тоже не даёт ни записи, ни предупреждения.
+  const again = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
+  assert.equal(again.alreadyConfirmed, true);
+  assert.equal(invokes, 0);
+  assert.equal(warnings.length, 0);
+  const attempts = await listOwnerActionAttempts({ directory: dir });
+  assert.equal(attempts.length, 1);
+});
+
+test("T3183: legacy confirmed entry does not suppress a different subject or firing slot", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3183-legacy-distinct-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
+  const caseA = { chat_id: "@alice", message: "T3183 first hook" };
+  const subjectA = canonicalOperationSubject("telegram:send", caseA);
+  const fingerprintA = createHash("sha256").update(subjectA).digest("hex").slice(0, 16);
+  const { dayKey, window } = localWindowAt(nowMs, "UTC");
+  const slot = `${dayKey}:${window}`;
+  const legacyKeyA = legacyImplicitKey("oa-old", "telegram:send", "@alice", slot, subjectA);
+  const legacyKeyB = legacyImplicitKey("oa-old", "telegram:send", "@alice", slot, subjectA);
+  const legacyOtherSlot = legacyImplicitKey(
+    "oa-old",
+    "telegram:send",
+    "@alice",
+    "fire:rem-1:1797163195000",
+    subjectA,
+  );
+  const entry = (key: string, fingerprint: string) => ({
+    key,
+    grantId: "oa-old",
+    action: "telegram:send",
+    target: "@alice",
+    mode: "chat",
+    phase: "confirmed",
+    createdAt: new Date(nowMs - 60_000).toISOString(),
+    updatedAt: new Date(nowMs - 60_000).toISOString(),
+    fingerprint,
+    warningSentAt: new Date(nowMs - 60_000).toISOString(),
+  });
+  await writeFile(
+    join(dir, "owner-action-ops.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      ops: {
+        [legacyKeyA]: entry(legacyKeyA, fingerprintA),
+        [legacyOtherSlot]: entry(legacyOtherSlot, fingerprintA),
+      },
+    }),
+    "utf8",
+  );
+  assert.equal(legacyKeyA, legacyKeyB);
+
+  let invokes = 0;
+  const warnings: unknown[] = [];
+  const run = (args: Record<string, unknown>, now: number) =>
+    executeExternalMcpTool(
+      {
+        connectionName: "telegram-userbot",
+        remoteTool: "send_message",
+        qualifiedName: "connection__telegram-userbot__send_message",
+        args,
+        auth: OWNER_CHAT_CTX.session?.auth,
+        sessionId: "sess-owner-1",
+        turnId: "turn-owner-1",
+        invoke: () => {
+          invokes += 1;
+          return Promise.resolve({ ok: true, message_id: 900 + invokes });
+        },
+        listServerTools: () => Promise.resolve([]),
+      },
+      {
+        directory: dir,
+        now: () => now,
+        timeZone: () => "UTC",
+        notifyOwner: (warning: unknown) => {
+          warnings.push(warning);
+          return Promise.resolve({ ok: true });
+        },
+      },
+    ) as Promise<Record<string, unknown>>;
+
+  // Другая тема того же хода — новая операция, её надо выполнить.
+  const other = await run({ chat_id: "@alice", message: "T3183 second hook" }, nowMs);
+  assert.equal(other.isError, undefined);
+  assert.notEqual(other.alreadyConfirmed, true);
+  assert.equal(invokes, 1);
+
+  // Другой слот (новый день, то же содержимое) — тоже новая операция.
+  const nextDay = await run(caseA, nowMs + 24 * 60 * 60 * 1000);
+  assert.notEqual(nextDay.alreadyConfirmed, true);
+  assert.equal(invokes, 2);
+
+  // Тот же слот и тема — старая запись по-прежнему сдерживает после новых записей.
+  const sameAgain = await run(caseA, nowMs);
+  assert.equal(sameAgain.alreadyConfirmed, true);
+  assert.equal(invokes, 2);
 });
