@@ -266,6 +266,202 @@ for (const [starter, tapper] of [[guest, owner], [owner, guest]] as const) {
   });
 }
 
+test("telegramChannel: HITL ignored or repeated tap does not overwrite session auth", async () => {
+  const root = mkdtempSync(join(tmpdir(), "iva-input-q-ignored-auth-"));
+  writeFixture(root);
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  const srv = await startFixture(root);
+  try {
+    await startQuestion(srv, srv.port, guest);
+
+    const stale = callbackUpdate(2, 42, "eve:99");
+    stale.callback_query.from = owner;
+    await postUpdate(srv.port, stale);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(recordFor(srv)?.auth?.current?.principalId, String(guest.id));
+    assert.equal(
+      recordFor(srv)?.events.filter((ev) => ev.type === "turn.started").length,
+      1,
+    );
+
+    const valid = callbackUpdate(3, 42, "eve:0");
+    valid.callback_query.from = owner;
+    await postUpdate(srv.port, valid);
+    await waitFor(() => {
+      const current = recordFor(srv);
+      return (
+        current?.pendingInputs === undefined &&
+        current?.events.some(
+          (ev) =>
+            ev.type === "message.completed" &&
+            ev.data?.message === "continued:yes",
+        ) === true
+      );
+    }, "continuation after owner tap");
+    assert.equal(recordFor(srv)?.auth?.current?.principalId, String(owner.id));
+
+    const repeated = callbackUpdate(4, 42, "eve:0");
+    repeated.callback_query.from = guest;
+    await postUpdate(srv.port, repeated);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const after = recordFor(srv);
+    assert.equal(after?.auth?.current?.principalId, String(owner.id));
+    assert.equal(after?.auth?.initiator?.principalId, String(owner.id));
+    assert.equal(
+      after?.events.filter((ev) => ev.type === "turn.started").length,
+      2,
+    );
+  } finally {
+    await srv.close();
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("telegramChannel: HITL continuation keeps the tapper's auth across a restart", async () => {
+  const root = mkdtempSync(join(tmpdir(), "iva-input-q-restart-auth-"));
+  writeFixture(root);
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  const first = await startFixture(root);
+  let restarted: Server | undefined;
+  try {
+    await startQuestion(first, first.port, guest);
+    const g = globalThis as Record<string, unknown>;
+    g.__blockContinuation = true;
+    const tap = callbackUpdate(2, 42, "eve:0");
+    tap.callback_query.from = owner;
+    await postUpdate(first.port, tap);
+    await waitFor(
+      () => g.__continuationStarted === true,
+      "continuation model call before simulated crash",
+    );
+    assert.equal(recordFor(first)?.auth?.current?.principalId, String(owner.id));
+    await first.close();
+
+    g.__turnAuth = [];
+    restarted = await startFixture(root);
+    await waitFor(() => {
+      const current = recordFor(restarted!);
+      return (
+        current?.events.some(
+          (ev) =>
+            ev.type === "message.completed" &&
+            ev.data?.message === "continued:yes",
+        ) === true
+      );
+    }, "continuation resumed after restart");
+    const principal = {
+      authenticator: "telegram-webhook",
+      principalType: "user",
+      principalId: String(owner.id),
+      attributes: { chat_id: "42", chat_type: "private" },
+    };
+    const turns = g.__turnAuth as unknown[];
+    assert.equal(turns.length, 1);
+    assert.deepEqual(turns[0], { initiator: principal, current: principal });
+  } finally {
+    if (restarted) await restarted.close();
+    else await first.close();
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Session.respond normalizes bare AuthPrincipal on accepted answer and leaves auth intact when ignored", async () => {
+  const root = mkdtempSync(join(tmpdir(), "iva-input-q-session-respond-"));
+  writeFixture(root);
+  write(
+    root,
+    "agent/channels/direct.ts",
+    `import { defineChannel } from "eve/channels";
+const g = globalThis as Record<string, unknown>;
+export default defineChannel({
+  adapter: { createAdapterContext: ({ state, session }) => ({ state, session }) },
+  routes: [
+    {
+      method: "POST",
+      path: "/test/respond",
+      async handler(req, args) {
+        const body = await req.json();
+        const active = await args.resolveSession(body.token);
+        if (!active) return Response.json({ status: "no_active_session" });
+        const result = await active.respond(body.responses, { auth: body.auth });
+        return Response.json(result);
+      },
+    },
+  ],
+  events: {
+    "turn.started": (_data, _channel, ctx) => {
+      (g.__directTurnAuth as unknown[] | undefined)?.push(ctx.session.auth);
+    },
+  },
+});
+`,
+  );
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  const srv = await startFixture(root);
+  try {
+    const rec = await startQuestion(srv, srv.port, guest);
+    const requestId = rec.pendingInputs?.[0]?.requestId;
+    assert.ok(requestId);
+    const token = telegramContinuationToken({ chatId: "42" });
+    const ownerPrincipal = {
+      authenticator: "telegram-webhook",
+      principalType: "user",
+      principalId: String(owner.id),
+      attributes: { chat_id: "42", chat_type: "private" },
+    };
+
+    const ignoredRes = await fetch(
+      `http://127.0.0.1:${String(srv.port)}/test/respond`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          token,
+          responses: [{ requestId: "stale-id", optionId: "yes" }],
+          auth: ownerPrincipal,
+        }),
+      },
+    );
+    assert.deepEqual(await ignoredRes.json(), {
+      status: "ignored",
+      sessionId: rec.id,
+    });
+    assert.equal(recordFor(srv)?.auth?.current?.principalId, String(guest.id));
+
+    const acceptedRes = await fetch(
+      `http://127.0.0.1:${String(srv.port)}/test/respond`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          token,
+          responses: [{ requestId, optionId: "yes" }],
+          auth: ownerPrincipal,
+        }),
+      },
+    );
+    assert.deepEqual(await acceptedRes.json(), {
+      status: "accepted",
+      sessionId: rec.id,
+    });
+    const turns = (globalThis as Record<string, unknown>).__turnAuth as unknown[];
+    await waitFor(() => turns.length === 2, "continuation after Session.respond");
+    assert.deepEqual(turns[1], {
+      initiator: ownerPrincipal,
+      current: ownerPrincipal,
+    });
+  } finally {
+    await srv.close();
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("P1/P2: button answer resolves its question once and continuation sees the tool result", async () => {
   const root = mkdtempSync(join(tmpdir(), "iva-input-q-button-"));
   writeFixture(root);

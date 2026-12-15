@@ -51,28 +51,88 @@ VARIABLES
 bridgeVars == <<otherTaps, taps, pending, memory, admitted, marked, editInFlight, restarts>>
 
 \* Отдельный путь eve: (не кнопка модели): один принятый ответ на открытый вопрос.
-\* Сопоставление и снятие вопроса — InputQuestion.tla. Здесь проверяем, кто продолжил ход.
+\* Сопоставление и снятие вопроса — InputQuestion.tla. Здесь проверяем, кто продолжил ход,
+\* что ignored/повторный/устаревший тап не меняет auth сессии, и что auth переживает рестарт
+\* между принятием ответа (sessions.save) и завершением продолжения.
 VARIABLE hitl
 Actors == {7, 8}                          \* владелец и гость, как в тесте telegramChannel
-RespondAuth(tapper) == tapper               \* telegramChannel: query.from, не автор сообщения
-MissingAuth(tapper) == None                \* мутант #395: respond без auth
+RespondAuth(tapper) == tapper             \* telegramChannel: query.from, не автор сообщения
+MissingAuth(tapper) == None               \* мутант #395: respond без auth
+PersistTapAuth == TRUE                    \* server.ts: запись record.auth до sessions.save
+NoPersistTapAuth == FALSE                 \* мутант: auth только в памяти, теряется при рестарте
+IgnoredMutatesAuth == FALSE               \* server.ts: ignored/повторный тап не меняет record.auth
+IgnoredOverwritesAuth == TRUE             \* мутант: ignored тап переписывает record.auth
+
+HitlTypeOK ==
+  /\ hitl.starter \in Actors
+  /\ hitl.sessionAuth \in Actors
+  /\ hitl.tapper \in {None} \cup Actors
+  /\ hitl.inFlightAuth \in {None} \cup Actors
+  /\ hitl.pending \in BOOLEAN
+  /\ hitl.turn \in {None} \cup Actors
+  /\ hitl.restarts \in 0..1
 
 HitlInit ==
-  hitl \in [starter : Actors, tapper : {None}, auth : {None}, turn : {None}]
+  \E s \in Actors :
+    hitl = [
+      starter |-> s,
+      sessionAuth |-> s,
+      tapper |-> None,
+      inFlightAuth |-> None,
+      pending |-> FALSE,
+      turn |-> None,
+      restarts |-> 0
+    ]
 
+\* Первый принятый ответ (acceptInputResponses = true) + completeInputBatch -> sessions.save + scheduleSessionTurn.
 HitlRespond ==
   /\ hitl.tapper = None
-  /\ \E who \in Actors : hitl' = [hitl EXCEPT !.tapper = who, !.auth = RespondAuth(who)]
+  /\ \E who \in Actors :
+       LET a == RespondAuth(who) IN
+       hitl' = [hitl EXCEPT
+         !.tapper = who,
+         !.inFlightAuth = a,
+         !.sessionAuth = IF PersistTapAuth /\ a # None THEN a ELSE @,
+         !.pending = TRUE]
 
+\* Повторный или устаревший тап (acceptInputResponses = false): не должен менять auth сессии.
+HitlIgnoredTap ==
+  \E who \in Actors :
+    LET a == RespondAuth(who) IN
+    hitl' = [hitl EXCEPT
+      !.sessionAuth = IF IgnoredMutatesAuth /\ a # None THEN a ELSE @]
+
+\* Рестарт процесса пока принятый ответ ещё в pendingInputs: in-memory opts.auth пропадает,
+\* продолжение перезапускается из сохранённой записи (resumePendingInputs).
+HitlCrashRestart ==
+  /\ hitl.pending
+  /\ hitl.restarts < 1
+  /\ hitl' = [hitl EXCEPT
+       !.inFlightAuth = None,
+       !.turn = None,
+       !.restarts = @ + 1]
+
+\* Продолжение хода (runSessionTurn): берёт inFlightAuth, а после рестарта — сохранённый sessionAuth.
 HitlContinue ==
-  /\ hitl.tapper # None /\ hitl.turn = None
-  \* server.ts: если auth не дошёл до хода, остаётся прежний пользователь сессии.
-  /\ hitl' = [hitl EXCEPT !.turn = IF hitl.auth = None THEN hitl.starter ELSE hitl.auth]
+  /\ hitl.pending
+  /\ hitl.turn = None
+  /\ LET effective == IF hitl.inFlightAuth # None THEN hitl.inFlightAuth ELSE hitl.sessionAuth IN
+     hitl' = [hitl EXCEPT !.turn = effective, !.sessionAuth = effective]
+
+\* finishInputContinuation снимает pendingInputs после завершения продолжения.
+HitlFinish ==
+  /\ hitl.pending
+  /\ hitl.turn # None
+  /\ hitl' = [hitl EXCEPT !.pending = FALSE, !.inFlightAuth = None]
 
 TurnUsesTapper == hitl.turn # None => hitl.turn = hitl.tapper
+SessionAuthIntact ==
+  IF hitl.tapper = None THEN hitl.sessionAuth = hitl.starter
+  ELSE hitl.sessionAuth = hitl.tapper
 vars == <<bridgeVars, hitl>>
 
 TypeOK ==
+  /\ HitlTypeOK
   /\ otherTaps \in 0..2
   /\ taps \in 0..MaxTaps
   /\ pending \subseteq Updates
@@ -156,9 +216,16 @@ BridgeNext ==
   \/ EditFails
   \/ Restart
 
+HitlNext ==
+  \/ HitlRespond
+  \/ HitlIgnoredTap
+  \/ HitlCrashRestart
+  \/ HitlContinue
+  \/ HitlFinish
+
 Next ==
   \/ BridgeNext /\ UNCHANGED hitl
-  \/ (HitlRespond \/ HitlContinue) /\ UNCHANGED bridgeVars
+  \/ HitlNext /\ UNCHANGED bridgeVars
 
 Spec == Init /\ [][Next]_vars
 
