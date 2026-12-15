@@ -32,9 +32,11 @@ import {
 import { tempDir } from "./fixtures/temp-dir.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const PYTHON = execFileSync("sh", ["-c", "command -v python3"], {
-  encoding: "utf8",
-}).trim();
+const PYTHON = execFileSync(
+  "python3",
+  ["-c", "import sys; print(sys.executable)"],
+  { encoding: "utf8" },
+).trim();
 const RUN_IN_TTY = `import os,pty,select,signal,sys,time
 pid, fd = pty.fork()
 if pid == 0:
