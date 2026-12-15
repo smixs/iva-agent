@@ -70,6 +70,7 @@ import {
   runTelegramInbound,
   type TelegramInboundMessage,
 } from "../lib/telegram-inbound.js";
+import { activeTelegramMediaSignal } from "../lib/telegram-media.js";
 import { mediaFromRaw } from "../lib/telegram-parts.js";
 import { traceOutbox, traceStatus } from "../lib/trace.js";
 import { chatModelSeesImages, describeImage } from "../vision.js";
@@ -556,6 +557,21 @@ type RuntimeChannelAdapter = {
   [key: string]: unknown;
 };
 
+/** Прокидывает per-attempt AbortSignal скачивания медиа в Bot API (getFile) поверх draft-fetch. */
+function telegramChannelFetch(fetchImpl?: typeof fetch): typeof fetch {
+  const draftFetch = telegramDraftFetch(fetchImpl);
+  return (input, init) => {
+    const mediaSignal = activeTelegramMediaSignal();
+    if (!mediaSignal) return draftFetch(input, init);
+    const existing =
+      init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return draftFetch(input, {
+      ...init,
+      signal: existing ? AbortSignal.any([existing, mediaSignal]) : mediaSignal,
+    });
+  };
+}
+
 export function createTelegramChannel(
   options: {
     readonly api?: Omit<TelegramApiOptions, "credentials">;
@@ -601,7 +617,7 @@ export function createTelegramChannel(
     credentials: {
       botToken: () => activeTelegramBotToken(getEnv()),
     },
-    api: { ...options.api, fetch: telegramDraftFetch(options.api?.fetch) },
+    api: { ...options.api, fetch: telegramChannelFetch(options.api?.fetch) },
     resolveCallbackAuth: (_ctx, query) => {
       if (!query.message) return null;
       const colleagueId = colleagueBotIdOf(activeTelegramBot(getEnv()));

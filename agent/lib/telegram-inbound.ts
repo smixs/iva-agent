@@ -18,7 +18,9 @@ import {
   injectionWarning,
 } from "./telegram-gate-notice.ts";
 import {
+  createTelegramMediaBudget,
   processMediaPart,
+  type TelegramMediaBudget,
   type TelegramMediaEffects,
 } from "./telegram-media.ts";
 import {
@@ -651,12 +653,13 @@ function carrierTextEntries(
 async function richMediaEntries(
   effects: TelegramInboundEffects,
   reading: RichMessageReading,
+  budget: TelegramMediaBudget,
 ): Promise<string[]> {
   const entries: string[] = [];
   // Пустой raw не размножает статью как подпись каждого вложенного файла.
   const mediaRaw: TelegramRawMessage = {};
   for (const media of reading.media.slice(0, RICH_MEDIA_LIMIT)) {
-    const result = await processMediaPart(effects, mediaRaw, media);
+    const result = await processMediaPart(effects, mediaRaw, media, { budget });
     entries.push(...result.context);
   }
   const skipped = reading.media.length - RICH_MEDIA_LIMIT;
@@ -907,7 +910,8 @@ export async function runTelegramInbound(
   }
 
   // Обёртка диспатчащих return'ов: preContext едет ПЕРЕД остальным контекстом хода.
-  const auth = () => buildAuth(message, effects.botId, peerOrigin, untrustedSource);
+  const auth = () =>
+    buildAuth(message, effects.botId, peerOrigin, untrustedSource);
   const withPre = (res: TelegramInboundTurn): TelegramInboundTurn =>
     preContext.length
       ? { ...res, context: [...preContext, ...(res.context ?? [])] }
@@ -962,6 +966,11 @@ export async function runTelegramInbound(
 
   // 2. Любой присланный файл (фото/документ/голос/аудио/видео/кружок/анимация/стикер).
   // uploadPolicy "disabled" → message.attachments пуст; берём ВСЁ из raw сами.
+  // Общий бюджет скачивания на весь апдейт/пачку держит все медиа внутри окна приёма
+  // моста (specs/TelegramMedia.tla) и отправляет не больше одного предупреждения владельцу.
+  const mediaBudget = createTelegramMediaBudget({
+    turnKey: `tg:${message.chat.id}:${message.messageId}`,
+  });
   if (singleReading?.rich) {
     await startTypingIfAddressed();
     const carrier = carrierTextEntries(
@@ -975,7 +984,7 @@ export async function runTelegramInbound(
       auth: auth(),
       context: [
         ...carrier.entries,
-        ...(await richMediaEntries(effects, singleReading.rich)),
+        ...(await richMediaEntries(effects, singleReading.rich, mediaBudget)),
       ],
     });
   }
@@ -984,6 +993,7 @@ export async function runTelegramInbound(
     await startTypingIfAddressed();
     const result = await processMediaPart(effects, raw, media, {
       dropSilent: !operationalPreContext.length,
+      budget: mediaBudget,
       source: mediaForwardLabel(raw),
     });
     if (result.kind !== "context") {
@@ -1029,15 +1039,23 @@ export async function runTelegramInbound(
     const reading = readings[partIndex];
     const label = forwardLabel(partRaw);
     if (reading.rich) {
-      const carrier = carrierTextEntries(reading.text, label, partRaw, recordDaily);
+      const carrier = carrierTextEntries(
+        reading.text,
+        label,
+        partRaw,
+        recordDaily,
+      );
       if (carrier.attackFlagged) untrustedSource = true;
       context.push(...carrier.entries);
-      context.push(...(await richMediaEntries(effects, reading.rich)));
+      context.push(
+        ...(await richMediaEntries(effects, reading.rich, mediaBudget)),
+      );
       continue;
     }
     const partMedia = mediaFromRaw(partRaw);
     if (partMedia) {
       const result = await processMediaPart(effects, partRaw, partMedia, {
+        budget: mediaBudget,
         source: mediaForwardLabel(partRaw, label),
       });
       context.push(...result.context);

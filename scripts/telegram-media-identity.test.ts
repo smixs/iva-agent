@@ -30,14 +30,54 @@ process.env.MODEL_PROVIDER = "openrouter";
 process.env.OPENROUTER_API_KEY = "test-provider-key";
 process.env.DEEPGRAM_API_KEY = "dg-test";
 
-const counts = { download: 0, vision: 0, transcript: 0, turns: 0 };
+const counts = {
+  getFile: 0,
+  getFileWithSignal: 0,
+  download: 0,
+  vision: 0,
+  transcript: 0,
+  turns: 0,
+};
 let visionText = "derived once";
 let visionStatus = 200;
 let transcriptText = "transcribed once";
 let transcriptStatus = 200;
+const sentMessages: string[] = [];
+let getFileMode: "ok" | "stall" = "ok";
+let downloadStallAttempts = 0;
 globalThis.fetch = async (input, init) => {
   const url = input instanceof Request ? input.url : String(input);
+  const signal =
+    init?.signal ?? (input instanceof Request ? input.signal : undefined);
   if (url.endsWith("/getFile")) {
+    counts.getFile++;
+    if (signal) counts.getFileWithSignal++;
+    if (getFileMode === "stall") {
+      return await new Promise<Response>((_resolve, reject) => {
+        if (!signal) {
+          setTimeout(() => reject(new Error("getFile had no AbortSignal")), 50);
+          return;
+        }
+        if (signal.aborted) {
+          reject(
+            signal.reason instanceof Error
+              ? signal.reason
+              : new Error("aborted"),
+          );
+          return;
+        }
+        signal.addEventListener(
+          "abort",
+          () =>
+            reject(
+              signal.reason instanceof Error
+                ? signal.reason
+                : new Error("aborted"),
+            ),
+          { once: true },
+        );
+      });
+    }
     return Response.json({
       ok: true,
       result: { file_path: "photos/test.jpg" },
@@ -45,7 +85,47 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.includes("/file/bot")) {
     counts.download++;
+    if (downloadStallAttempts > 0) {
+      downloadStallAttempts--;
+      return await new Promise<Response>((_resolve, reject) => {
+        if (!signal) {
+          setTimeout(
+            () => reject(new Error("download had no AbortSignal")),
+            50,
+          );
+          return;
+        }
+        if (signal.aborted) {
+          reject(
+            signal.reason instanceof Error
+              ? signal.reason
+              : new Error("aborted"),
+          );
+          return;
+        }
+        signal.addEventListener(
+          "abort",
+          () =>
+            reject(
+              signal.reason instanceof Error
+                ? signal.reason
+                : new Error("aborted"),
+            ),
+          { once: true },
+        );
+      });
+    }
     return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+  }
+  if (url.endsWith("/sendMessage")) {
+    const requestBody =
+      typeof init?.body === "string"
+        ? (JSON.parse(init.body) as { text?: string })
+        : {};
+    if (typeof requestBody.text === "string") {
+      sentMessages.push(requestBody.text);
+    }
+    return Response.json({ ok: true, result: { message_id: 1000 } });
   }
   if (url.endsWith("/chat/completions")) {
     const requestBody =
@@ -132,7 +212,9 @@ function voiceUpdate(updateId: number, fileUniqueId: string) {
 }
 
 type TestUpdate =
-  ReturnType<typeof mediaUpdate> | ReturnType<typeof voiceUpdate>;
+  | ReturnType<typeof mediaUpdate>
+  | ReturnType<typeof voiceUpdate>
+  | { readonly update_id: number; readonly message: Record<string, unknown> };
 type MediaCache = Record<string, { transcript?: string; vision?: string }>;
 
 const unusedRouteOperation = () => {
@@ -319,4 +401,174 @@ test("a failed transcript result reuses the blob and retries the provider", asyn
     cache["failed-transcript-voice"].transcript,
     "transcribed after retry",
   );
+});
+
+function readMediaFailedEvents() {
+  const traceDir = join(dataDir, "trace");
+  if (!existsSync(traceDir)) return [];
+  const events: Array<{ turn: string; data: Record<string, unknown> }> = [];
+  for (const name of readdirSync(traceDir)) {
+    for (const line of readFileSync(join(traceDir, name), "utf8")
+      .split("\n")
+      .filter(Boolean)) {
+      const parsed = JSON.parse(line) as {
+        turn: string;
+        kind: string;
+        name: string;
+        data: Record<string, unknown>;
+      };
+      if (parsed.kind === "inbound" && parsed.name === "media.failed") {
+        events.push({ turn: parsed.turn, data: parsed.data });
+      }
+    }
+  }
+  return events;
+}
+
+test("stalled Telegram download recovers on retry inside one acceptance POST", async (t) => {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const deadlines: number[] = [];
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    deadlines.push(ms);
+    return realTimeout(20);
+  });
+  const before = { ...counts, sent: sentMessages.length };
+  downloadStallAttempts = 1;
+  t.after(() => {
+    downloadStallAttempts = 0;
+  });
+
+  const acceptance = await deliver(mediaUpdate(711, "transient-stall-photo"));
+
+  assert.equal(acceptance, "turn");
+  assert.equal(counts.turns - before.turns, 1);
+  assert.equal(counts.download - before.download, 2);
+  assert.equal(counts.getFileWithSignal - before.getFileWithSignal, 2);
+  assert.equal(sentMessages.length - before.sent, 0);
+  assert.ok(
+    deadlines.filter((ms) => ms === 20_000).length >= 2,
+    `expected 20s download deadlines, got ${JSON.stringify(deadlines)}`,
+  );
+  assert.ok(
+    !deadlines.includes(300_000),
+    `legacy 300s download timeout must not be used: ${JSON.stringify(deadlines)}`,
+  );
+});
+
+test("stalled Telegram getFile and batch download fit acceptance window, warn once, and write inbound/media.failed trace", async (t) => {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const deadlines: number[] = [];
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    deadlines.push(ms);
+    return realTimeout(20);
+  });
+  const before = {
+    ...counts,
+    sent: sentMessages.length,
+    trace: readMediaFailedEvents().length,
+  };
+  getFileMode = "stall";
+  t.after(() => {
+    getFileMode = "ok";
+  });
+
+  // 1) Single stalled getFile: 3×20s inside 90s acceptance window, 1 owner notice, trace recorded.
+  const singleResult = await deliver(mediaUpdate(712, "stalled-getfile-photo"));
+  assert.equal(singleResult, "handled");
+  assert.equal(counts.getFile - before.getFile, 3);
+  assert.equal(counts.getFileWithSignal - before.getFileWithSignal, 3);
+  assert.equal(sentMessages.length - before.sent, 1);
+  assert.match(sentMessages.at(-1) ?? "", /after 3 attempts \(20s each\)/u);
+  const singleTrace = readMediaFailedEvents().slice(before.trace);
+  assert.equal(singleTrace.length, 1);
+  assert.equal(singleTrace[0].turn, "tg:7:712");
+  assert.equal(singleTrace[0].data.stage, "getFile");
+  assert.equal(singleTrace[0].data.attempts, 3);
+  assert.equal(singleTrace[0].data.timedOut, true);
+  assert.equal(
+    deadlines.reduce((sum, ms) => sum + (ms === 20_000 ? ms : 0), 0),
+    60_000,
+  );
+
+  // 2) Multi-photo batch (iva_parts): shares the same 60s budget across parts and warns once.
+  const batchDeadlinesStart = deadlines.length;
+  const batchBefore = {
+    ...counts,
+    sent: sentMessages.length,
+    trace: readMediaFailedEvents().length,
+  };
+  const batchUpdate = {
+    update_id: 713,
+    message: {
+      message_id: 713,
+      date: 1,
+      chat: { id: 7, type: "private" },
+      from: { id: 9, is_bot: false, first_name: "Owner" },
+      text: "album",
+      iva_parts: [
+        {
+          message_id: 713,
+          chat: { id: 7, type: "private" },
+          from: { id: 9, is_bot: false },
+          photo: [{ file_id: "batch-1", file_unique_id: "batch-u1" }],
+        },
+        {
+          message_id: 714,
+          chat: { id: 7, type: "private" },
+          from: { id: 9, is_bot: false },
+          photo: [{ file_id: "batch-2", file_unique_id: "batch-u2" }],
+        },
+      ],
+    },
+  };
+  const batchResult = await deliver(batchUpdate);
+  assert.equal(batchResult, "turn");
+  assert.equal(counts.getFile - batchBefore.getFile, 3);
+  assert.equal(sentMessages.length - batchBefore.sent, 1);
+  const batchMediaDeadlines = deadlines
+    .slice(batchDeadlinesStart)
+    .filter((ms) => ms === 20_000);
+  assert.deepEqual(batchMediaDeadlines, [20_000, 20_000, 20_000]);
+  const batchTrace = readMediaFailedEvents().slice(batchBefore.trace);
+  assert.equal(batchTrace.length, 2);
+  assert.equal(batchTrace[0].data.stage, "getFile");
+  assert.equal(batchTrace[1].data.stage, "budget");
+
+  // 3) rich_message with two stalled photos also shares the 60s budget and warns once.
+  const richBefore = {
+    ...counts,
+    sent: sentMessages.length,
+    trace: readMediaFailedEvents().length,
+  };
+  const richUpdate = {
+    update_id: 715,
+    message: {
+      message_id: 715,
+      date: 1,
+      chat: { id: 7, type: "private" },
+      from: { id: 9, is_bot: false, first_name: "Owner" },
+      rich_message: {
+        blocks: [
+          { type: "paragraph", text: "article" },
+          {
+            type: "photo",
+            photo: [{ file_id: "rich-1", file_unique_id: "rich-u1" }],
+          },
+          {
+            type: "photo",
+            photo: [{ file_id: "rich-2", file_unique_id: "rich-u2" }],
+          },
+        ],
+      },
+    },
+  };
+  const richResult = await deliver(richUpdate);
+  assert.equal(richResult, "turn");
+  assert.equal(counts.getFile - richBefore.getFile, 3);
+  assert.equal(sentMessages.length - richBefore.sent, 1);
+  const richTrace = readMediaFailedEvents().slice(richBefore.trace);
+  assert.equal(richTrace.length, 2);
+  assert.equal(richTrace[0].turn, "tg:7:715");
+  assert.equal(richTrace[1].turn, "tg:7:715");
+  assert.equal(richTrace[1].data.stage, "budget");
 });

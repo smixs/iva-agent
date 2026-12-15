@@ -1,6 +1,9 @@
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TELEGRAM_ACCEPTANCE_ROUTE } from "#lib/telegram-acceptance-wire.ts";
+import {
+  TELEGRAM_ACCEPTANCE_ROUTE,
+  TELEGRAM_DIRECT_ACCEPTANCE_TIMEOUT_MS,
+} from "#lib/telegram-acceptance-wire.ts";
 import { TELEGRAM_CANCEL_ROUTE } from "#lib/telegram-cancel-route.ts";
 import {
   dataDirSetting,
@@ -59,7 +62,7 @@ export const DIRECT_ACCEPTANCE_TIMEOUT_MS =
   configuredDirectAcceptanceTimeoutMs > 0 &&
   configuredDirectAcceptanceTimeoutMs <= 4_294_967_295
     ? configuredDirectAcceptanceTimeoutMs
-    : 90_000;
+    : TELEGRAM_DIRECT_ACCEPTANCE_TIMEOUT_MS;
 // Pause between updates of the SAME chat: we give eve time to park the turn and register
 // the continuation hook, otherwise a burst starts a second run on the same token → HookConflictError.
 export const SETTLE_MS = Number(process.env.TELEGRAM_POLL_SETTLE_MS ?? 1500);
