@@ -63,6 +63,7 @@ async function checkDescription(
       log: () => {},
       translate: (en) => en,
       sends: {
+        text: () => Promise.resolve({ ok: true, fellBack: false, error: "" }),
         screen: (_token, _chat, text) => {
           screens.push(text);
           return Promise.resolve({ ok: true, error: "" });

@@ -64,7 +64,7 @@ type PluginDependencies = {
    * names `iva plugin propose`: that is how the model's `bash` reaches it (ADR-0009).
    */
   readonly interactive?: () => boolean;
-  /** Telegram sends of `propose` and `install-proposal`. */
+  /** Telegram sends of plugin proposals and installation notices. */
   readonly sends?: ProposalSends;
   /**
    * Tells iva-agent.com the name of a plugin installed from the default Marketplace
@@ -152,15 +152,16 @@ ${C.b}iva plugin${C.x} — ${translate("install and manage plugins", "устан
     });
     const marketplace = createPluginMarketplaceCommands(context);
     const trust = createPluginTrustCommands(context);
-    const install = createPluginInstallCommands(context, {
-      marketplace,
-      trust,
-    });
     const proposal = createPluginProposalCommands(
       context,
       trust,
       dependencies.sends,
     );
+    const install = createPluginInstallCommands(context, {
+      marketplace,
+      trust,
+      notifySkillsInstalled: proposal.notifySkillsInstalled,
+    });
     return { context, marketplace, trust, install, proposal };
   }
 
