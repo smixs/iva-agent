@@ -27,6 +27,8 @@ import {
 } from "../../agent/lib/outbox.ts";
 import { traceOutbox, type TraceScope } from "../../agent/lib/trace.ts";
 import { parseTelegramDelivery } from "../../agent/lib/telegram-delivery.ts";
+import { rememberBackgroundMessage } from "../../agent/lib/telegram-background.ts";
+import { botIdFromToken } from "../../packages/telegram-bots/index.ts";
 import { TELEGRAM_WIDGETS } from "../../agent/lib/telegram-widget.ts";
 import { classifyDeliverStatus } from "./deliver-policy.ts";
 import { screenPayload } from "./telegram-buttons.ts";
@@ -361,7 +363,33 @@ export async function sendTelegramHtml(
     chat,
     async (method, body) => {
       const ack = await sendPost(method, body);
-      if (ack.ok && ack.messageId !== undefined) messageIds.push(ack.messageId);
+      if (ack.ok && ack.messageId !== undefined) {
+        messageIds.push(ack.messageId);
+        const origin = trace?.source;
+        const botId = botIdFromToken(bot);
+        if (
+          botId &&
+          trace?.turn &&
+          trace.session &&
+          (origin === "watch" || origin === "brief" || origin === "reminder")
+        ) {
+          // Use the actual post-Gate chunk, never the unscreened model output.
+          const richBody = body.rich_message as
+            { markdown?: string } | undefined;
+          const preview = body.text ?? richBody?.markdown ?? body.caption;
+          await rememberBackgroundMessage(
+            {
+              botId,
+              chatId: chat,
+              messageId: ack.messageId,
+              origin,
+              turnId: trace.turn,
+              sessionId: trace.session,
+            },
+            typeof preview === "string" ? preview : "",
+          );
+        }
+      }
       return ack;
     },
     {

@@ -72,6 +72,7 @@ import {
   reminderPrompt,
   replyParts,
   runReminderTurn,
+  type ReminderTurn,
   type TurnOutcome,
   type TurnWatch,
 } from "../lib/reminder-turn.ts";
@@ -128,6 +129,7 @@ const CANCELLED_BY_OWNER = "cancelled by owner";
 /** Что отправлять и чем кончился ход: причина есть, только если текст хода не дошёл до кода. */
 type Outcome = {
   readonly parts: readonly string[];
+  readonly trace?: ReminderTurn["trace"];
   readonly error: string | null;
   /** Ход погашен снаружи (/stop): отправлять нечего и не нужно. */
   readonly cancelled?: boolean;
@@ -489,6 +491,7 @@ async function agentOutcome(
     });
     return {
       ...replyOf(turn, fallbackFor, allowQuiet, tr),
+      trace: turn.trace,
       ownerStopped,
     };
   } catch (error) {
@@ -511,6 +514,7 @@ async function deliver(
   target: Target,
   parts: readonly string[],
   deps: Wiring,
+  trace?: ReminderTurn["trace"],
   beforeAttempt?: () => Promise<boolean>,
 ): Promise<Sent> {
   // Отказ одной части не держит остальные, но успех отмечаем только за весь ответ.
@@ -520,7 +524,7 @@ async function deliver(
       retryTransient: true,
       rich: true,
       threadId: target.threadId ?? undefined,
-      trace: { source: "reminder" },
+      trace: { ...trace, source: "reminder" },
       ...(beforeAttempt === undefined ? {} : { beforeAttempt }),
     });
     if (!result.ok) errors.push(result.error);
@@ -632,7 +636,7 @@ async function fireRow(row: Reminder, deps: Wiring): Promise<void> {
     );
     return;
   }
-  const sent = await deliver(row, routed.target, outcome.parts, deps);
+  const sent = await deliver(row, routed.target, outcome.parts, deps, outcome.trace);
   await recordFact(row, sent, reason(outcome, sent), deps);
 }
 
@@ -782,6 +786,7 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
     routed.target,
     outcome.parts,
     deps,
+    outcome.trace,
     stillPending,
   );
   if (withdrawn) {
