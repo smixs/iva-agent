@@ -95,9 +95,15 @@ export async function processMediaPart(
   effects: TelegramMediaEffects,
   raw: TelegramRawMessage,
   media: TelegramRawMedia,
-  { dropSilent = false } = {},
+  {
+    dropSilent = false,
+    source,
+  }: { dropSilent?: boolean; source?: string | null } = {},
 ): Promise<TelegramMediaPart> {
   const tag = `[${media.tag}]`;
+  // Источник принадлежит пересылке, а не файлу: не кэшируем его с описанием.
+  const dailyPrefix = source ? `${source}\n` : "";
+  const contextPrefix = source ? `${sanitizeInbound(source).text}\n` : "";
   const failures: string[] = [];
   const caption = readTelegramMessageText(raw, "").text.trim();
   const capSuffix = caption ? `\n\n${caption}` : "";
@@ -161,7 +167,7 @@ export async function processMediaPart(
           if (effects.botId === undefined) {
             appendDaily(
               tag,
-              `${tr("(file >20MB — Telegram won't hand it to bots)", "(файл >20MB — Telegram не отдаёт его ботам)")}${capSuffix}`,
+              `${dailyPrefix}${tr("(file >20MB — Telegram won't hand it to bots)", "(файл >20MB — Telegram не отдаёт его ботам)")}${capSuffix}`,
             );
           }
           try {
@@ -179,10 +185,11 @@ export async function processMediaPart(
             );
           }
           const context = [
-            tr(
-              `${tag} the file was over 20 MB and Telegram did not provide it to the bot.`,
-              `${tag} файл был больше 20 МБ, и Telegram не отдал его боту.`,
-            ),
+            contextPrefix +
+              tr(
+                `${tag} the file was over 20 MB and Telegram did not provide it to the bot.`,
+                `${tag} файл был больше 20 МБ, и Telegram не отдал его боту.`,
+              ),
           ];
           if (caption) {
             const sanitized = sanitizeInbound(caption);
@@ -268,9 +275,7 @@ export async function processMediaPart(
       effects.botId === undefined
         ? appendDaily(
             tag,
-            body
-              ? `![[${rel}]]\n\n${body}${capSuffix}`
-              : `![[${rel}]]${capSuffix}`,
+            `${dailyPrefix}![[${rel}]]${body ? `\n\n${body}` : ""}${capSuffix}`,
           )
         : undefined;
     if (
@@ -330,7 +335,7 @@ export async function processMediaPart(
           : "";
     const saved = tr(`${tag} saved: ${path}`, `${tag} сохранено: ${path}`);
     const lead = fact ? `${saved}. ${fact}` : saved;
-    const context = [lead, ...failures];
+    const context = [contextPrefix + lead, ...failures];
     if (gatedVision) {
       if (visionFlagged) {
         console.error(
@@ -398,10 +403,11 @@ export async function processMediaPart(
     return {
       kind: "error",
       context: [
-        tr(
-          `${tag} could not be processed: ${contextDetail}`,
-          `${tag} не удалось обработать: ${contextDetail}`,
-        ),
+        contextPrefix +
+          tr(
+            `${tag} could not be processed: ${contextDetail}`,
+            `${tag} не удалось обработать: ${contextDetail}`,
+          ),
       ],
     };
   }
