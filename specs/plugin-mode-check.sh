@@ -22,8 +22,9 @@ check() { # config expected [dropped invariants]
       echo "FAIL $cfg: could not drop $inv"; failed=1; return
     fi
   done
-  cp PluginMode.tla "$META/"
-  (cd "$META" && "$TLC" -workers 1 -deadlock -metadir "$run.states" -config "$run.cfg" PluginMode.tla) >"$log" 2>&1
+  model=${cfg%%-*}.tla
+  cp "$model" "$META/"
+  (cd "$META" && "$TLC" -workers 1 -deadlock -metadir "$run.states" -config "$run.cfg" "$model") >"$log" 2>&1
   code=$?
   if tlc_expect "$log" "$code" "$run.cfg" "$expect" ""; then
     if [ "$got" = none ]; then
@@ -53,4 +54,6 @@ check PluginMode-update-undo-whole EnableIsOwners "ProcessesNeedTrust TrustIsOwn
 # The updater before the repair: settlePlugins switches the plugin off, its units keep running
 # (scripts/lib/version-update.ts; update-finish.ts:restartPluginUnits).
 check PluginMode-update-off DisabledIsStopped
+check PluginSkillNotice none
+check PluginSkillNotice-silent NoSilentAdd
 exit "$failed"
