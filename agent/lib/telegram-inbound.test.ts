@@ -933,6 +933,85 @@ await test("фото: vision в контексте, повтор того же �
   assert.equal(calls.methods.filter((m) => m === "getFile").length, 1);
 });
 
+const channelPost = {
+  type: "channel",
+  chat: { id: -1009, type: "channel", title: "Bulletin", username: "news_room" },
+  message_id: 731,
+  date: 1704067200,
+  author_signature: "Ann [Lee]\nEditor",
+};
+
+await test("пересланное фото: источник поста и подпись остаются в контексте и дневнике", async (t) => {
+  const { calls, effects } = harness();
+  stubDownload(t, calls);
+  const result = await inbound.runTelegramInbound(
+    message({
+      message_id: 12,
+      photo: [{ file_id: "post-photo" }],
+      caption: "First edition",
+      forward_origin: channelPost,
+    }),
+    effects,
+  );
+
+  assert.ok(result?.context);
+  for (const text of [result.context.join("\n"), dailyText()]) {
+    assert.match(text, /forwarded from channel Bulletin \(@news_room\)/u);
+    assert.match(text, /https:\/\/t\.me\/news_room\/731/u);
+    assert.match(text, /2024-01-01T00:00:00/u);
+    assert.match(text, /Ann Lee Editor/u);
+    assert.match(text, /First edition/u);
+  }
+});
+
+await test("пересланный альбом: у каждой части свой пост, даже без подписи", async (t) => {
+  const { calls, effects } = harness();
+  stubDownload(t, calls);
+  const parts = [811, 812].map((id) => ({
+    message_id: id + 10,
+    media_group_id: "album",
+    document: { file_id: `doc-${id}`, file_name: `${id}.pdf` },
+    forward_origin: { ...channelPost, message_id: id },
+  }));
+  const result = await inbound.runTelegramInbound(
+    message({ ...parts[0], iva_parts: parts }),
+    effects,
+  );
+
+  assert.ok(result?.context);
+  for (const text of [result.context.join("\n"), dailyText()]) {
+    for (const id of [811, 812]) {
+      const source = text
+        .split("\n")
+        .filter((line) => line.includes(`https://t.me/news_room/${id}`));
+      assert.equal(source.length, 1);
+      assert.match(source[0], /Bulletin.*2024-01-01.*Ann Lee Editor/u);
+    }
+  }
+});
+
+await test("метка скрытого отправителя не переходит на тот же файл из кэша", async (t) => {
+  const { calls, effects } = harness();
+  stubDownload(t, calls);
+  const photo = [{ file_id: "shared", file_unique_id: "same-photo" }];
+  const result = await inbound.runTelegramInbound(
+    message({
+      photo,
+      forward_origin: { type: "hidden_user", sender_user_name: "Reader" },
+    }),
+    effects,
+  );
+  assert.match(
+    result?.context?.[0] ?? "",
+    /^\[forwarded \(hidden sender: Reader\)\]\n\[photo\]/u,
+  );
+  const before = dailyText();
+  const own = await inbound.runTelegramInbound(message({ photo }), effects);
+  assert.equal(calls.downloads, 1);
+  assert.match(own?.context?.[0] ?? "", /^\[photo\] saved:/u);
+  assert.doesNotMatch(dailyText().slice(before.length), /forwarded/u);
+});
+
 await test("огромная подпись к медиа усекается гейтом и получает пометку", async (t) => {
   const { calls, effects } = harness();
   stubDownload(t, calls);
