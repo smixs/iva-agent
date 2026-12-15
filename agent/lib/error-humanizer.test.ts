@@ -47,6 +47,39 @@ test("recognizes limits from prose, structured statusCode details and reset text
   );
 });
 
+test("#441: an error array explains the missing tool call signature without echoing the response", () => {
+  const body = [
+    {
+      error: {
+        message:
+          "Function call is missing a thought_signature in functionCall parts: private_tool",
+      },
+    },
+  ];
+  for (const details of [body, JSON.stringify(body)]) {
+    const text = humanizeProviderError({ message: "Bad Request", details });
+    assert.match(text.ru, /нет подписи вызова инструмента/u);
+    assert.match(text.en, /tool call signature is missing/u);
+    assert.doesNotMatch(text.ru + text.en, /private_tool/u);
+  }
+});
+
+test("array errors use the same hints as a single API error, ignoring unrelated fields", () => {
+  for (const message of ["Invalid API key", "Too many tokens", "Rate limit"]) {
+    const input = { message: "Bad Request", provider: "custom" };
+    assert.deepEqual(
+      humanizeProviderError({
+        ...input,
+        details: [null, { stack: "Error:429" }, { error: { message } }],
+      }),
+      humanizeProviderError({
+        ...input,
+        details: { apiErrorMessage: message },
+      }),
+    );
+  }
+});
+
 test("recognizes exhausted balance or plan", () => {
   for (const input of [
     { message: "insufficient credits" },

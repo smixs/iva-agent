@@ -135,6 +135,8 @@ export type CreateClient = (
 ) => Promise<ReminderClient>;
 
 export type ReminderTurn = {
+  /** A turn number is local to its session (iva trace show <session>/<turn>). */
+  readonly trace?: { readonly session: string; readonly turn: string };
   readonly status: "completed" | "failed" | "waiting";
   /** Ход погашен снаружи (/stop): текста от него не ждут. */
   readonly cancelled?: boolean;
@@ -236,6 +238,23 @@ export function isQuietReply(text: string): boolean {
   );
 }
 
+// Разделитель где угодно, не только своей строкой: слабая модель ставит его в конец текста.
+export const NEXT_PART = /<!--\s*iva:next\s*-->/gu;
+
+/** Части планового ответа. Отдельная строка QUIET выпадает даже внутри части. */
+export function replyParts(text: string): string[] {
+  return text
+    .split(NEXT_PART)
+    .map((p) =>
+      p
+        .split("\n")
+        .filter((line) => !isQuietReply(line))
+        .join("\n")
+        .trim(),
+    )
+    .filter(Boolean);
+}
+
 /**
  * Промпт срабатывания: текст напоминания — инструкция самой себе, и в срок агент выполняет
  * её свежей сессией с инструментами. Финальный текст хода отправляет код через Outbox,
@@ -279,6 +298,7 @@ export function reminderPrompt(
 }
 
 type TurnState = {
+  readonly turnId?: string;
   readonly status: "completed" | "failed" | "waiting" | undefined;
   /** Первый терминальный исход ядра липкий: повторное терминальное событие его не меняет. */
   readonly outcome: TurnOutcome | undefined;
@@ -328,7 +348,13 @@ function applyTurnEvent(state: TurnState, event: TurnStreamEvent): TurnState {
         failedTurnOutcome("the turn ended without its core outcome", {
           cancelled: event.type === "turn.cancelled",
         });
-      return { ...state, outcome, cancelled };
+      const turnId = (event.data as { turnId?: unknown } | undefined)?.turnId;
+      return {
+        ...state,
+        ...(state.outcome === undefined && typeof turnId === "string" ? { turnId } : {}),
+        outcome,
+        cancelled,
+      };
     }
     default:
       return state;
@@ -720,7 +746,10 @@ export async function runReminderTurn(
       reconcile,
       log,
     });
-    return await settleTurn(state, created.session, log);
+    const result = await settleTurn(state, created.session, log);
+    return state !== ABORTED && state.turnId
+      ? { ...result, trace: { session: created.response.sessionId, turn: state.turnId } }
+      : result;
   } finally {
     if (session) await resetSession(session, aborted);
   }

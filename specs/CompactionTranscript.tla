@@ -15,6 +15,9 @@
 \*   Render       formatTranscriptForSummary: каждое сообщение с обрезом clipText(raw, 4 000)
 \*   DegradeOldest formatTranscriptForSummary: сверх бюджета сжимает с самых старых, пока
 \*                перерасход > 0; бюджет мягкий — ни одно сообщение не выбрасывается
+\*   Checkpoint   compactMessages: модель может опустить все пометки. Код переносит их
+\*                из прошлого блока и исходных сообщений, даже если стенограмма обрезана.
+\*   KeepAnnotations = FALSE — старый путь без блока (#378 п.3).
 \* Мутанты — откат правки к коду f97dc6c2:
 \*   MutCutAtBudget       compaction.ts:255-258 — стенограмма обрывается на бюджете, поздние
 \*                        сообщения старой части выпадают (D2)
@@ -32,7 +35,13 @@ Msgs == 1..N
 Entries == 0..N \* 0 — прошлый пересказ, если он идёт сообщением стенограммы
 
 VARIABLES size, prior, shown, block, total, excess, i, phase
-vars == <<size, prior, shown, block, total, excess, i, phase>>
+VARIABLES carried, fresh, pinned
+annotations == <<carried, fresh, pinned>>
+vars == <<size, prior, shown, block, total, excess, i, phase, annotations>>
+
+KeepAnnotations == TRUE
+Notes == {"warning", "may"}
+Events == Notes \cup {"finished"}
 
 Len(s, cap) == IF s < cap THEN s ELSE cap
 Size(e) == IF e = 0 THEN prior ELSE size[e]
@@ -49,7 +58,8 @@ TypeOK ==
   /\ shown \in [Entries -> 0..Clip]
   /\ block \in PriorSizes
   /\ total \in Nat /\ excess \in Int /\ i \in 0..(N + 1)
-  /\ phase \in {"split", "render", "degrade", "done"}
+  /\ phase \in {"split", "render", "degrade", "checkpoint", "done"}
+  /\ carried \subseteq Notes /\ fresh \subseteq Events /\ pinned \subseteq Notes
 
 Init ==
   /\ size \in [Msgs -> Sizes]
@@ -60,6 +70,7 @@ Init ==
   /\ excess = 0
   /\ i = 0
   /\ phase = "split"
+  /\ carried = {} /\ fresh = {} /\ pinned = {}
 
 SplitPrior ==
   /\ phase = "split"
@@ -105,12 +116,26 @@ DegradeOldest ==
 DegradeDone ==
   /\ phase = "degrade"
   /\ (i > N \/ excess <= 0)
+  /\ phase' = "checkpoint"
+  /\ UNCHANGED <<size, prior, shown, block, total, excess, i>>
+
+\* Один помощник: finished — исход после запуска. Пустое множество не добавляет текста.
+Checkpoint ==
+  /\ phase = "checkpoint"
+  /\ carried' \in (IF prior = 0 THEN {{}} ELSE SUBSET Notes)
+  /\ fresh' \in SUBSET Events
+  /\ pinned' = IF KeepAnnotations
+                THEN (carried' \cup fresh') \ (IF "finished" \in fresh' THEN {"finished", "may"} ELSE {})
+                ELSE {}
   /\ phase' = "done"
   /\ UNCHANGED <<size, prior, shown, block, total, excess, i>>
 
 Finished == phase = "done" /\ UNCHANGED vars
 
-Next == SplitPrior \/ Render \/ RenderDone \/ DegradeOldest \/ DegradeDone \/ Finished
+Next == \/ /\ SplitPrior \/ Render \/ RenderDone \/ DegradeOldest \/ DegradeDone
+           /\ UNCHANGED annotations
+        \/ Checkpoint
+        \/ Finished
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
@@ -129,6 +154,10 @@ OldestFirst ==
 
 \* Бюджет держится, когда стенограмма в него влезает хотя бы сжатой.
 FitsWhenDegradable == Done /\ MinTotal <= Budget => total <= Budget
+
+CheckpointAnnotations ==
+  Done => /\ ("warning" \in pinned) = ("warning" \in carried \/ "warning" \in fresh)
+          /\ ("may" \in pinned) = (("may" \in carried \/ "may" \in fresh) /\ "finished" \notin fresh)
 
 Terminates == <>Done
 ====

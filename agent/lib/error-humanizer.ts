@@ -80,14 +80,23 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** details объектом; строку с JSON-объектом читаем так же (старые события eve). */
+/** Старые события eve передают details строкой JSON. */
 function detailsRecord(details: unknown): Record<string, unknown> {
-  if (typeof details !== "string") return asRecord(details);
-  try {
-    return asRecord(JSON.parse(details));
-  } catch {
-    return {};
+  if (typeof details === "string") {
+    try {
+      details = JSON.parse(details);
+    } catch {
+      return {};
+    }
   }
+  if (!Array.isArray(details)) return asRecord(details);
+  // Из массива ошибок берём только первое непустое сообщение API, не весь ответ.
+  for (const item of details) {
+    const { message } = asRecord(asRecord(item).error);
+    if (typeof message === "string" && message.trim() !== "")
+      return { apiErrorMessage: message };
+  }
+  return {};
 }
 
 /** Поля details, по которым выбирается текст. Коды — словом `status`, чтобы \b429\b ловил их. */
@@ -349,6 +358,13 @@ const RULES: readonly Rule[] = [
   { when: ({ evidence }) => LIMIT.test(evidence), say: limitText },
   { when: ({ evidence }) => TOOL_SCHEMA.test(evidence), say: toolSchemaText },
   {
+    when: ({ evidence }) => /missing (?:a )?thought_signature/iu.test(evidence),
+    say: () => ({
+      en: "The provider rejected the request because the tool call signature is missing. Switch models: /model",
+      ru: "Провайдер отклонил запрос: нет подписи вызова инструмента. Смени модель: /model",
+    }),
+  },
+  {
     when: ({ evidence }) => BILLING.test(evidence),
     say: () => ({
       en: "Provider balance/plan exhausted - top up or switch models: /model",
@@ -388,7 +404,7 @@ export function humanizeProviderError(
 ): ProviderErrorText {
   const details = detailsRecord(input.details);
   const situation: Situation = {
-    authProvider: modelAuthFailure(input, input.provider),
+    authProvider: modelAuthFailure({ ...input, details }, input.provider),
     evidence: evidenceOf(input.message, details),
     details,
     name: providerName(input.provider),

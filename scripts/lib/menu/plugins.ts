@@ -227,6 +227,7 @@ async function renderPluginList(
   const T = ctx.tr;
   reapPluginAuth(st);
   const data = ensureData(st);
+  st.page = 0;
   data.pluginName = undefined;
   data.pluginOpts = undefined;
 
@@ -271,6 +272,7 @@ async function renderPluginCard(
   const lang = ctx.getLang();
   if (st.awaitText?.kind !== "plgauth") reapPluginAuth(st);
   const data = ensureData(st);
+  st.page = 1;
   data.pluginName = name;
   data.pluginOpts = undefined;
 
@@ -662,7 +664,8 @@ export default {
 
   async render(st: PluginsMenuState, ctx: PluginsMenuContext) {
     const data = ensureData(st);
-    if (data.pluginName) {
+    // «‹ Плагины» (o) сбрасывает страницу на 0, «Проверить» (rf) сохраняет её.
+    if (st.page === 1 && data.pluginName) {
       return renderPluginCard(st, ctx, data.pluginName);
     }
     return renderPluginList(st, ctx);

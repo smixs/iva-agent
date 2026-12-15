@@ -297,7 +297,7 @@ test("Watch wakes for day three and today without unread mail or Telegram; repea
   assert.match(noon.items[0].note ?? "", /"daysUntil":3/u);
 });
 
-test("scheduled Brief receives the ready birthday list and distinguishes absent from failed reads", async () => {
+test("scheduled Brief omits birthdays only when Google is not connected", async () => {
   for (const status of [
     "ready",
     "missing",
@@ -318,6 +318,10 @@ test("scheduled Brief receives the ready birthday list and distinguishes absent 
       async (deps, prompts) => {
         assert.equal(await runProactiveTick(NOW, deps), 0);
         assert.match(prompts[0], /^Brief:/u);
+        if (status === "not-connected") {
+          assert.doesNotMatch(prompts[0], /birthday|not-connected/iu);
+          return;
+        }
         assert.match(
           prompts[0],
           new RegExp(`Google Contacts birthdays .*"status":"${status}"`, "u"),

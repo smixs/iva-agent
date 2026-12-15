@@ -175,6 +175,34 @@ function forwardLabel(raw: TelegramRawMessage): string | null {
   return FORWARD_PLAIN;
 }
 
+// Реквизиты относятся к исходному посту, а не к сообщению с пересылкой.
+function mediaForwardLabel(
+  raw: TelegramRawMessage,
+  label = forwardLabel(raw),
+): string | null {
+  const origin = asRecord(raw.forward_origin);
+  if (!label || origin?.type !== "channel") return label;
+  const username = asRecord(origin.chat)?.username;
+  const { message_id: id, date } = origin;
+  const fields = [label];
+  if (
+    typeof username === "string" &&
+    /^[A-Za-z0-9_]+$/u.test(username) &&
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    id > 0
+  ) {
+    fields.push(`https://t.me/${username}/${id}`);
+  }
+  if (typeof date === "number" && date > 0) {
+    const published = new Date(date * 1000).toJSON();
+    if (published) fields.push(published);
+  }
+  const author = forwardIdentifier(origin.author_signature);
+  if (author) fields.push(`author: ${author}`);
+  return fields.join(" ");
+}
+
 type TelegramLocation = {
   readonly latitude: number;
   readonly longitude: number;
@@ -961,6 +989,7 @@ export async function runTelegramInbound(
     const result = await processMediaPart(effects, raw, media, {
       dropSilent: !operationalPreContext.length,
       budget: mediaBudget,
+      source: mediaForwardLabel(raw),
     });
     if (result.kind !== "context") {
       await effects.onAbandoned();
@@ -1022,6 +1051,7 @@ export async function runTelegramInbound(
     if (partMedia) {
       const result = await processMediaPart(effects, partRaw, partMedia, {
         budget: mediaBudget,
+        source: mediaForwardLabel(partRaw, label),
       });
       context.push(...result.context);
       continue;

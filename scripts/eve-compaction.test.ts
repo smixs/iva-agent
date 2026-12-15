@@ -8,7 +8,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
+import fc from "fast-check";
+import { injectionWarning } from "#lib/telegram-gate-notice.ts";
 import {
+  buildCheckpointMessages,
   COMPACTION_CHECKPOINT_MARKER,
   compactMessages,
   estimateTokens,
@@ -34,6 +37,135 @@ const summarizer = (summary: string) =>
       warnings: [],
     }),
   });
+
+const helperReceipt = (may: string): ModelMessage => ({
+  role: "tool",
+  content: [{
+    type: "tool-result", toolCallId: "start", toolName: "helper",
+    output: {
+      type: "text",
+      value: `h-abc123. Allowed: ${may}. The helper works in the background. Answer the owner now that you handed the work off; do not answer for the helper. When it finishes you will get a system event.`,
+    },
+  }],
+});
+
+void test("свёртка: injectionWarning и may переживают два пересказа и фоновое восстановление", async () => {
+  const warning = injectionWarning();
+  const may = "Только черновик. Не отправлять";
+  const model = summarizer("Checkpoint.");
+  const last = { role: "user", content: "Продолжай" } as const;
+  let messages: ModelMessage[] = [
+    { role: "user", content: [{ type: "text", text: `${warning}\nDATA_ONLY` }] },
+    { role: "assistant", content: [{ type: "tool-call", toolName: "helper", toolCallId: "start", input: { action: "start", task: "draft", may } }] },
+    helperReceipt(may),
+  ];
+  for (let pass = 0; pass < 2; pass++) {
+    const result = await compactMessages({
+      messages: [...messages, { role: "assistant", content: "old ".repeat(2000) }, last],
+      model, tailBudgetTokens: 20,
+    });
+    assert.ok(result.compactedMessageCount > 0);
+    assert.equal(result.summary.split(warning).length, 2, result.summary);
+    assert.equal(result.summary.split(may).length, 2, result.summary);
+    assert.match(result.summary, /h-abc123/u);
+    assert.doesNotMatch(result.summary, /DATA_ONLY/u);
+    messages = [...buildCheckpointMessages(result.summary), last];
+    assert.deepEqual(result.messages, messages);
+  }
+});
+
+void test("свёртка: обрезка read_file оставляет предупреждение, но не описание", async () => {
+  const warning = injectionWarning();
+  const model = summarizer("Checkpoint.");
+  const receipt = helperReceipt("Только посмотреть список писем, ответ оставить в черновиках.");
+  const result = await compactMessages({
+    messages: [receipt, { role: "tool", content: [{
+      type: "tool-result", toolName: "read_file", toolCallId: "read",
+      output: { type: "json", value: { content: `${warning}\n${"description ".repeat(1000)}` } },
+    }] }],
+    model, threshold: 500,
+  });
+  assert.equal(model.doGenerateCalls.length, 0);
+  assert.deepEqual(result.messages[0], receipt);
+  assert.ok(JSON.stringify(result.messages).includes(warning));
+  assert.doesNotMatch(JSON.stringify(result.messages), /description/u);
+  const next = await compactMessages({
+    messages: [...result.messages, { role: "assistant", content: "old ".repeat(1000) }],
+    model, threshold: 500, tailBudgetTokens: 0,
+  });
+  assert.equal(model.doGenerateCalls.length, 1);
+  assert.ok(next.summary.includes(warning));
+  assert.match(next.summary, /ответ оставить в черновиках/u);
+});
+
+void test("свёртка: в ходе помощника остаётся may, но не текст задания", async () => {
+  const may = "nothing, look and draft only";
+  const result = await compactMessages({
+    messages: [
+      { role: "user", content: `Helper h-123abc. Now: 2026-12-15 10:30. Allowed: ${may}. Task: PRIVATE_TASK` },
+      { role: "assistant", content: "work ".repeat(1000) },
+    ],
+    model: summarizer("Checkpoint."), tailBudgetTokens: 0, appendResumptionGuard: false,
+  });
+  assert.ok(result.summary.includes(may));
+  assert.doesNotMatch(result.summary, /PRIVATE_TASK/u);
+});
+
+void test("свёртка: после исхода границы не возвращаются даже с прежним пересказом", async () => {
+  const old = { role: "assistant", content: "work ".repeat(1000) } as const;
+  const first = await compactMessages({
+    messages: [helperReceipt("draft only"), old],
+    model: summarizer("Checkpoint."), tailBudgetTokens: 0, appendResumptionGuard: false,
+  });
+  assert.match(first.summary, /draft only/u);
+  const done = { role: "user", content: "h-abc123: помощник закончил. Прочитай helper outcome и расскажи владельцу." } as const;
+  const next = await compactMessages({
+    messages: [...first.messages, old, done],
+    model: summarizer(first.summary), tailBudgetTokens: 100,
+  });
+  assert.equal(next.summary, "Checkpoint.");
+  assert.deepEqual(next.messages, [...buildCheckpointMessages("Checkpoint."), done]);
+});
+
+void test("свёртка: обрезанный исход помощника снимает границы, но сохраняет предупреждение", async () => {
+  const warning = injectionWarning();
+  const outcome = JSON.stringify({ type: "helper_outcome", untrusted: true, id: "h-abc123", summary: "old ".repeat(1000) });
+  const pruned = await compactMessages({
+    messages: [helperReceipt("draft only"), { role: "tool", content: [{
+      type: "tool-result", toolCallId: "outcome", toolName: "helper",
+      output: { type: "text", value: `${warning}\n${outcome}` },
+    }] }], threshold: 500,
+  });
+  const next = await compactMessages({
+    messages: [...pruned.messages, { role: "assistant", content: "work ".repeat(1000) }],
+    model: summarizer("Checkpoint."), threshold: 500, tailBudgetTokens: 0,
+  });
+  assert.ok(next.summary.includes(warning));
+  assert.doesNotMatch(next.summary, /draft only|h-abc123/u);
+});
+
+void test("свёртка: без пометок пересказ не меняется; неудачный запуск не задаёт may", async () => {
+  const result = await compactMessages({
+    messages: [
+      { role: "user", content: "old ".repeat(1000) },
+      { role: "assistant", content: [{ type: "tool-call", toolName: "helper", toolCallId: "start", input: { action: "start", may: "draft" } }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "start", toolName: "helper", output: { type: "text", value: "No slots" } }] },
+    ],
+    model: summarizer("No changes."), tailBudgetTokens: 0, appendResumptionGuard: false,
+  });
+  assert.deepEqual(result.messages, buildCheckpointMessages("No changes."));
+});
+
+void test("свёртка: произвольные границы остаются одной пометкой без потери текста", async () => {
+  await fc.assert(fc.asyncProperty(fc.string({ maxLength: 450 }), async (text) => {
+    const may = `draft: "${text}"\nтолько чтение`;
+    const result = await compactMessages({
+      messages: [helperReceipt(may), { role: "assistant", content: "work ".repeat(1000) }],
+      model: summarizer("Checkpoint."), tailBudgetTokens: 0, appendResumptionGuard: false,
+    });
+    assert.ok(result.summary.includes(JSON.stringify(may)));
+  }), { numRuns: 20 });
+});
 
 void test("свёртка кириллицы: обрезка должна укладываться в порог по счётчику модели", async () => {
   const text =

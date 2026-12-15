@@ -74,6 +74,7 @@ check TurnLimitCompaction-iva-core-session-cap NeverParkedOnSessionLimit -deadlo
 check CompactionTranscript none
 check CompactionTranscript-cut-at-budget EveryOlderMessageSummarized
 check CompactionTranscript-prior-in-transcript PriorCheckpointWhole
+check CompactionTranscript-drop-annotations CheckpointAnnotations
 
 # Сбой или «Стоп» пересказчика (вернули в T2386, D6): правка держит, мутанты — откат правки.
 check CompactionFailure none

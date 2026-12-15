@@ -94,6 +94,10 @@ export function createPluginInstallCommands(
   groups: {
     readonly marketplace: ReturnType<typeof createPluginMarketplaceCommands>;
     readonly trust: ReturnType<typeof createPluginTrustCommands>;
+    readonly notifySkillsInstalled: (
+      name: string,
+      skills: string,
+    ) => Promise<void>;
   },
 ) {
   const {
@@ -495,6 +499,7 @@ export function createPluginInstallCommands(
     const typed = request ? null : parsePluginSource(raw);
     const data = dataDirAbs();
     let fromDefault = false;
+    const unattended = proposalOnly(options);
 
     // Состояние читается и пишется ВНУТРИ лока: прочитать до лока значило бы
     // записать поверх чужого `disable`, который случился, пока шла установка.
@@ -524,7 +529,7 @@ export function createPluginInstallCommands(
         source,
         null,
         provenance,
-        proposalOnly(options),
+        unattended,
         await expectedTree(data, typed, options),
       );
     });
@@ -577,13 +582,19 @@ export function createPluginInstallCommands(
       );
 
     ok(`${entry.name} installed`);
-    if (report.skills.length)
+    if (report.skills.length) {
       ok(
         translate(
           "skills work from the next turn: no build, no restart",
           "скиллы работают со следующего хода: без сборки и рестарта",
         ),
       );
+      if (unattended)
+        await groups.notifySkillsInstalled(
+          entry.name,
+          report.skills.map((skill) => skill.name).join(", "),
+        );
+    }
     // Последняя строка говорит о том, что случилось, а не о том, что задумано: на
     // development checkout версии собирать нечем, и «код собран» там было бы неправдой
     // ровно после предупреждения, что собрать его придётся руками.
