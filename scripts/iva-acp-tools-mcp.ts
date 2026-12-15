@@ -694,9 +694,26 @@ function resolveDefaultScriptPath(ivaRoot: string | undefined): string {
   return THIS_SCRIPT_PATH;
 }
 
+const PLUGIN_PROXY_HEALTH_TIMEOUT_MS = 1_500;
+
+async function isPluginProxyHealthy(port: number): Promise<boolean> {
+  try {
+    const answer = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(PLUGIN_PROXY_HEALTH_TIMEOUT_MS),
+    });
+    if (!answer.ok) return false;
+    const body: unknown = await answer.json();
+    return (
+      typeof body === "object" && body !== null && "ok" in body && !!body.ok
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Build ACP `session/new` `mcpServers` entries for `iva-tools` and all enabled & trusted
- * Iva plugins declaring `stdio` MCP servers.
+ * Iva plugins declaring `stdio` MCP servers whose HTTP proxy is not already running.
  *
  * Security: `iva-tools` receives only non-secret locator variables (`IVA_ROOT`,
  * `ASSISTANT_DATA_DIR`, `ASSISTANT_VAULT_DIR`, optional `IVA_CHAT_ID` / `IVA_THREAD_ID` /
@@ -770,6 +787,13 @@ export async function buildAcpMcpServerSpecs(
       const server = report.mcp[serverName];
       if (!server || server.type !== "stdio") continue;
       if (!SAFE_PLUGIN_PART.test(serverName)) continue;
+
+      // Skip direct stdio launch when the plugin's permanent HTTP MCP proxy is alive
+      // (issue #437); direct stdio stays the fallback when no proxy is running.
+      const proxyPort = entry.mcp?.[serverName]?.port;
+      if (proxyPort !== undefined && (await isPluginProxyHealthy(proxyPort))) {
+        continue;
+      }
 
       const acpName =
         serverName === entry.name ? entry.name : `${entry.name}-${serverName}`;

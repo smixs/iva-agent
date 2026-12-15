@@ -33,4 +33,5 @@ check BrokerGrant-live-ttl LiveCallServed
 check BrokerGrant-todo TodoKept
 check BrokerGrant-no-revoke TokenDiesWithTurn
 check BrokerGrant-no-abort-check NoToolAfterEnd
+check BrokerGrant-eager-overflow SchemasWithinBudget
 [ "$failed" -eq 0 ]

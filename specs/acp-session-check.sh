@@ -35,4 +35,5 @@ check AcpSessionLifecycle none
 check AcpSessionLifecycle-no-lock SingleActiveTurn
 check AcpSessionLifecycle-no-fallback NoStuckOnStaleResume
 check AcpSessionLifecycle-no-cancel-cleanup NoOrphanAfterCancel
+check AcpSessionLifecycle-dual-stdio SinglePluginOwner
 exit "$failed"
