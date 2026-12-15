@@ -17,10 +17,21 @@ import {
 } from "./lib/usage-tap.ts";
 
 const VISION_TIMEOUT_MS = 120_000;
+// В этот предел входят и рассуждения модели до первого слова описания.
+const DESCRIPTION_MAX_TOKENS = 4096;
 
 const PROMPT =
   "Опиши изображение детально и по делу: что на нём, дословный текст (OCR), важные детали и цифры. " +
   "Без преамбул и воды — только содержимое.";
+
+function descriptionText(text: string, finishReason?: string): string {
+  const description = text.trim();
+  if (!description && finishReason === "length")
+    console.warn(
+      "[vision] Нет описания изображения: модели не хватило токенов. Попробуйте прислать нужный фрагмент.",
+    );
+  return description;
+}
 
 // Распознаёт картинку vision-моделью ТОГО ЖЕ провайдера (на существующем доступе, без доп-подписок).
 // Возвращает текстовое описание, либо "" если распознать нечем (нет ключа/vision-модели).
@@ -64,11 +75,11 @@ export async function describeImage(
           ],
         },
       ],
-      maxOutputTokens: 700,
+      maxOutputTokens: DESCRIPTION_MAX_TOKENS,
       maxRetries: 0,
     });
     recordVisionUsage(visionModel, sdkUsageTokens(result.usage));
-    return result.text.trim();
+    return descriptionText(result.text, result.finishReason);
   }
   return await describeWithCompatible(bytes, mimeType, prompt, {
     baseURL,
@@ -97,7 +108,7 @@ async function describeWithCompatible(
       },
       body: JSON.stringify({
         model: target.visionModel,
-        max_tokens: 700,
+        max_tokens: DESCRIPTION_MAX_TOKENS,
         messages: [
           {
             role: "user",
@@ -119,11 +130,18 @@ async function describeWithCompatible(
         `vision HTTP ${res.status}: ${(await res.text()).slice(0, 200)}${providerName === "opencode" ? "; set OPENCODE_VISION_PROTOCOL to the model’s documented wire; Go /messages is unsupported" : ""}`,
       );
     const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        finish_reason?: string;
+        message?: { content?: string };
+      }>;
     };
     // Зрение тратит токены того же провайдера мимо шага хода — пишем их в usage.jsonl.
     recordVisionUsage(target.visionModel, chatCompletionsUsageTokens(json));
-    return (json.choices?.[0]?.message?.content ?? "").trim();
+    const choice = json.choices?.[0];
+    return descriptionText(
+      choice?.message?.content ?? "",
+      choice?.finish_reason,
+    );
   } catch (error) {
     if (signal.aborted)
       throw new Error(

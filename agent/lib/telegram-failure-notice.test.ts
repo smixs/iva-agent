@@ -273,6 +273,7 @@ await test("ключ провайдера настоящего формата н
 await test("expired login reply queues its originating-chat transport", async () => {
   const { sent, send } = collector();
   const observations: unknown[] = [];
+  let replied: Promise<unknown> | undefined;
   const before = process.env.MODEL_PROVIDER;
   process.env.MODEL_PROVIDER = "claude";
   await notifyTelegramFailure(
@@ -285,13 +286,15 @@ await test("expired login reply queues its originating-chat transport", async ()
       authDispatch: (observation) => {
         const { reply, ...fact } = observation;
         observations.push(fact);
-        void reply?.();
+        replied = reply?.();
         return Promise.resolve();
       },
     },
   );
   if (before === undefined) delete process.env.MODEL_PROVIDER;
   else process.env.MODEL_PROVIDER = before;
+  assert.ok(replied);
+  await replied;
   assert.equal(sent.length, 1);
   assert.deepEqual(observations, [
     {
