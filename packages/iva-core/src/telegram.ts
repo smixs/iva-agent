@@ -236,6 +236,14 @@ export interface TelegramChannelConfig {
     ctx: TelegramContext,
     query: TelegramCallbackQuery,
   ) => void | Promise<void>;
+  readonly resolveCallbackAuth?: (
+    ctx: TelegramContext,
+    query: TelegramCallbackQuery,
+  ) =>
+    | AuthPrincipal
+    | SessionAuthContext
+    | null
+    | Promise<AuthPrincipal | SessionAuthContext | null>;
   readonly onMessage?: (
     ctx: TelegramContext,
     message: TelegramMessage,
@@ -1004,8 +1012,11 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
                 messageThreadId: state.messageThreadId ?? undefined,
               });
               await tg.answerCallbackQuery({ callbackQueryId: query.id }).catch(() => undefined);
+              const auth = config.resolveCallbackAuth
+                ? await config.resolveCallbackAuth({ telegram: tg }, query)
+                : defaultTelegramAuth({ ...query.message, from: query.from });
               await from(token).respond([telegramCallbackInputResponse(query.data)], {
-                auth: defaultTelegramAuth({ ...query.message, from: query.from }),
+                auth,
                 state,
               });
               return;

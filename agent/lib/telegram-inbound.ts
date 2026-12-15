@@ -67,6 +67,11 @@ export type TelegramInboundMessage = {
   readonly text: string;
 };
 
+export type TelegramAuthMessage = Pick<
+  TelegramInboundMessage,
+  "chat" | "from" | "messageId" | "messageThreadId"
+>;
+
 export type TelegramInboundAuth = {
   attributes: Record<string, string>;
   authenticator: string;
@@ -389,8 +394,8 @@ function hasForwardedOrigin(raw: TelegramRawMessage): boolean {
 }
 
 // Воспроизводит дефолтный auth-контекст eve для Telegram-актора.
-function buildAuth(
-  msg: TelegramInboundMessage,
+export function buildAuth(
+  msg: TelegramAuthMessage,
   botId?: string,
   peerOrigin?: PeerBotOrigin | null,
   untrustedSource = false,
