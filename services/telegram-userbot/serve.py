@@ -32,9 +32,12 @@ import re
 import stat
 import sys
 import tempfile
+from copy import copy
+from functools import wraps
 from pathlib import Path
 
 SESSION_NAME = "telegram-userbot.session"
+_UNREADABLE_BLOCK = "[rich_message: неподдерживаемый блок]"
 
 
 def _fail(msg: str) -> None:
@@ -167,6 +170,36 @@ def _configure_media_roots(runtime) -> None:
             client.download_media = download
 
 
+def _rich_text(node) -> str:
+    """Telethon nests styled text, concatenates inline runs and stacks blocks."""
+    if isinstance(node, str):
+        return node
+    runs = getattr(node, "texts", None)
+    if isinstance(runs, (list, tuple)):
+        return "".join(map(_rich_text, runs))
+    if hasattr(node, "text"):
+        text = _rich_text(node.text)
+        url = getattr(node, "url", None)
+        return f"{text} ({url})" if url and url != text else text
+    children = getattr(node, "blocks", None) or getattr(node, "items", None)
+    if isinstance(children, (list, tuple)) and children:
+        return "\n".join(map(_rich_text, children))
+    return _UNREADABLE_BLOCK
+
+
+def _with_rich_message(format_message):
+    """Keep upstream sanitization and metadata without editing the original message."""
+    @wraps(format_message)
+    def format_rich(msg):
+        rich = getattr(msg, "rich_message", None)
+        if rich is not None and not getattr(msg, "message", None):
+            msg = copy(msg)
+            msg.message = _rich_text(rich).strip() or _UNREADABLE_BLOCK
+        return format_message(msg)
+
+    return format_rich
+
+
 def main() -> None:
     import asyncio
 
@@ -191,6 +224,11 @@ def main() -> None:
     from telegram_mcp.runtime import mcp, clients, get_client, _apply_exposed_tools_mode
     _configure_media_roots(runtime)
     import telegram_mcp.tools  # noqa: F401 — registers all tools with `mcp`
+    from telegram_mcp.tools import messages
+
+    # Remove when upstream reads rich_message in get_messages and get_history (#398).
+    messages.format_message_line = _with_rich_message(messages.format_message_line)
+    messages.message_to_dict = _with_rich_message(messages.message_to_dict)
 
     # Honor TELEGRAM_EXPOSED_TOOLS (e.g. "read-only"); upstream normally does this in
     # its runner, which we bypass. Default "all".
