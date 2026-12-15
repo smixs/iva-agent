@@ -12,6 +12,7 @@
 // ответа, errorId — не читается: номер строки `:429:` в стеке не значит лимит (рецензия
 // 07.10.2026).
 import { modelAuthFailure, modelAuthText } from "./model-auth.ts";
+import { REPLAY_REASONING_VARS } from "./model-provider.ts";
 import { richQuoteLine } from "./telegram-format.ts";
 
 export interface ProviderErrorText {
@@ -180,6 +181,7 @@ function retryButton(label: string, data = label): string {
 const LIMIT = /usage\s+limit\s+reached|rate[ _-]?limit|\b429\b/iu;
 const TOOL_SCHEMA = /invalid[ _-]?json[ _-]?schema/iu;
 const BILLING = /insufficient[ _-]?credits|billing|\b402\b/iu;
+const REASONING_BACK = /reasoning_content.{0,80}passed\s+back/iu;
 const CONTEXT = /context\s+length|too\s+many\s+tokens|maximum\s+context/iu;
 const SILENT = /produced no output for|produced nothing for/iu;
 const UNREACHABLE = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED/u;
@@ -189,6 +191,7 @@ const CONNECTION =
   /did not finish the response|broke off|StreamTruncated|connection .{0,40}lost|terminated|socket hang up|other side closed|ECONNRESET|EPIPE|UND_ERR|network request failed|fetch\s+failed|timeout|ETIMEDOUT|stream(?:\s+was)?\s+aborted|no answer reached/iu;
 
 type Situation = {
+  readonly provider: string | undefined;
   readonly authProvider: string | null;
   readonly evidence: string;
   readonly details: Record<string, unknown>;
@@ -224,6 +227,25 @@ function toolSchemaText({ evidence }: Situation): ProviderErrorText {
   return {
     en: `The provider rejected a tool description${where} - remove that tool from data/custom/agent/tools or switch its plugin off (iva plugin list, iva plugin disable <name>), then /update`,
     ru: `Провайдер не принял описание инструмента${where} - убери этот инструмент из data/custom/agent/tools или выключи его плагин (iva plugin list, iva plugin disable <имя>), затем /update`,
+  };
+}
+
+// #411: рассуждающая модель (DeepSeek в thinking mode) требует вернуть рассуждение шага с
+// инструментом. У custom/OpenRouter возврат включает флаг — его и называем; у прочих
+// рассуждения в этом разговоре уже нет, помогает новый разговор.
+function reasoningBackText({ provider }: Situation): ProviderErrorText {
+  const flag =
+    provider !== undefined && Object.hasOwn(REPLAY_REASONING_VARS, provider)
+      ? REPLAY_REASONING_VARS[provider as keyof typeof REPLAY_REASONING_VARS]
+      : undefined;
+  if (flag === undefined)
+    return {
+      en: "The model asks for its earlier reasoning back, and this conversation no longer has it. /new starts over, or switch models: /model",
+      ru: "Модель просит вернуть ей прежнее рассуждение, а в этом разговоре его уже нет. /new начнёт заново, или смени модель: /model",
+    };
+  return {
+    en: `The model asks for its reasoning to be sent back, and I do not send it by default. Add ${flag}=1 to .env and run iva restart; if it repeats, /new starts over.`,
+    ru: `Модель просит возвращать ей рассуждение, а я по умолчанию этого не делаю. Добавь ${flag}=1 в .env и выполни iva restart; если повторится, /new начнёт заново.`,
   };
 }
 
@@ -365,6 +387,10 @@ const RULES: readonly Rule[] = [
     }),
   },
   {
+    when: ({ evidence }) => REASONING_BACK.test(evidence),
+    say: reasoningBackText,
+  },
+  {
     when: ({ evidence }) => BILLING.test(evidence),
     say: () => ({
       en: "Provider balance/plan exhausted - top up or switch models: /model",
@@ -404,6 +430,7 @@ export function humanizeProviderError(
 ): ProviderErrorText {
   const details = detailsRecord(input.details);
   const situation: Situation = {
+    provider: input.provider,
     authProvider: modelAuthFailure({ ...input, details }, input.provider),
     evidence: evidenceOf(input.message, details),
     details,
