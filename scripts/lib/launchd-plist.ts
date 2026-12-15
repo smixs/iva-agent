@@ -10,6 +10,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { darwinLockCommand, LOCKF } from "../../packages/lock-command/index.ts";
 import { systemdEnvironmentWords, systemdExecWords } from "./systemd-values.ts";
 import { markPluginUnit, readPluginUnitMarker } from "./plugin-unit-scope.ts";
 
@@ -242,7 +243,8 @@ function command(value: string, home: string): string[] {
   if (flock >= 0) {
     if (args[flock + 1] !== "-w")
       throw new Error(`unsupported flock: ${value}`);
-    args.splice(flock, 2, "/usr/bin/lockf", "-t");
+    const lock = darwinLockCommand() ?? "flock";
+    args.splice(flock, 2, lock, lock === LOCKF ? "-t" : "-w");
   }
   if (args.some((arg) => /(?:^|\/)systemctl$/u.test(arg)))
     throw new Error(`unsupported systemctl command: ${value}`);

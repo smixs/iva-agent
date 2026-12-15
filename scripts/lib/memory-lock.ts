@@ -43,7 +43,7 @@ export function underMemoryLock(
     );
     return 1;
   }
-  if (platform === "darwin" && run.status === 73)
+  if (lock.command === "/usr/bin/lockf" && run.status === 73)
     console.error(`cannot take ${lockPath}: lockf could not open the lock`);
   return run.status ?? 1;
 }

@@ -773,7 +773,13 @@ if [ "$IVA_OS" != Darwin ]; then ensure_swap; fi
 command -v curl >/dev/null || die "$(t "curl is required (install: apt/brew install curl)" "нужен curl (установи: apt/brew install curl)")"
 
 PM="none"
+LOCK_WARNING=""
 if [ "$IVA_OS" = Darwin ]; then
+  if ! command -v /usr/bin/lockf >/dev/null 2>&1 && ! command -v /opt/homebrew/bin/flock >/dev/null 2>&1 &&
+     ! command -v /usr/local/bin/flock >/dev/null 2>&1 && ! command -v flock >/dev/null 2>&1; then
+    LOCK_WARNING="$(t 'This Mac has neither lockf nor flock. The bot cannot receive messages. Run: brew install flock && iva restart' 'На этом Mac нет ни lockf, ни flock. Бот не сможет получать сообщения. Выполните: brew install flock && iva restart')"
+    warn "$LOCK_WARNING"
+  fi
   command -v brew >/dev/null 2>&1 || die "$(t 'Install Homebrew: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" then run this installer again.' 'Установите Homebrew: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" и запустите установщик снова.')"
   launchctl print "gui/$(id -u)" >/dev/null 2>&1 || die "macOS: войдите в систему на экране этого Mac — службы Ивы живут в вашей сессии"
   PM="brew"
@@ -1279,7 +1285,7 @@ if [ "$IVA_OS" = Darwin ]; then
     CURRENT_STEP="launchd"
     node "$PROJECT_DIR/bin/iva.mjs" _install-units || die "$(t 'Could not write Iva units' 'Не удалось записать задания Ивы')"
     node "$PROJECT_DIR/bin/iva.mjs" _activate-units || die "$(t 'Could not activate Iva units; run iva logs' 'Не удалось включить задания Ивы; выполните iva logs')"
-    ok "$(t 'Bot enabled and online' 'Бот включён и на связи')"
+    if [ -z "$LOCK_WARNING" ]; then ok "$(t 'Bot enabled and online' 'Бот включён и на связи')"; fi
     ok "iva status"
     ok "iva logs -f"
     AUTOSTART_READY=true
@@ -1307,7 +1313,7 @@ elif prompt_yes_no "$(t "Set up autostart via systemd (service + watchdog timers
   AUTOSTART_READY=true
 fi
 
-if [ "$AUTOSTART_READY" = true ]; then
+if [ "$AUTOSTART_READY" = true ] && [ -z "$LOCK_WARNING" ]; then
   # Instant confirmation in Telegram (direct Bot API — doesn't depend on the server).
   _bot="$(grep -E '^TELEGRAM_BOT_TOKEN=' .env | head -n1 | cut -d= -f2- | tr -d '"' || true)"
   _chat="$(grep -E '^TELEGRAM_DIGEST_CHAT_ID=' .env | head -n1 | cut -d= -f2- | tr -d '"' || true)"
@@ -1360,7 +1366,9 @@ echo "  ${c_yellow}${c_bold}$(t "Vault backup in git" "Vault-бэкап в git")
 echo "    gh auth login"
 echo "    gh repo create <user>/iva-vault --private --source=\"$VAULT_PATH\" --remote=origin --push"
 echo
-if [ "$AUTOSTART_READY" = true ]; then
+if [ -n "$LOCK_WARNING" ]; then
+  warn "$LOCK_WARNING"
+elif [ "$AUTOSTART_READY" = true ]; then
   echo "  ${c_green}${c_bold}$(t "✅ The bot is ready" "✅ Бот готов")${c_reset} — $(t "just message it in Telegram." "просто напишите ему в Telegram.")"
   if [ "$IVA_OS" = Darwin ]; then
     echo "    iva status"

@@ -1,3 +1,5 @@
+import { darwinLockCommand, LOCKF } from "../../packages/lock-command/index.ts";
+
 type LockOptions = { file: string; command?: string } & (
   { waitSeconds: number } | { nonBlocking: true }
 );
@@ -5,10 +7,13 @@ type LockOptions = { file: string; command?: string } & (
 export function lockCommand(
   options: LockOptions,
   platform: NodeJS.Platform = process.platform,
+  available?: (file: string) => boolean,
 ): { command: string; args: string[] } {
-  if (platform === "darwin")
+  const command =
+    platform === "darwin" ? darwinLockCommand(available) : undefined;
+  if (command === LOCKF)
     return {
-      command: "/usr/bin/lockf",
+      command,
       args: [
         "-t",
         "waitSeconds" in options ? String(options.waitSeconds) : "0",
@@ -16,7 +21,7 @@ export function lockCommand(
       ],
     };
   return {
-    command: options.command ?? "flock",
+    command: options.command ?? command ?? "flock",
     args: [
       ...("waitSeconds" in options
         ? ["-w", String(options.waitSeconds)]

@@ -51,6 +51,7 @@ import type { OpenFailure } from "#lib/open-failures.ts";
 import type { createCliRuntime } from "./runtime.ts";
 import type { createCliSystemd } from "./systemd.ts";
 import { resolveVaultDir } from "../../packages/vault-dir/index.ts";
+import { darwinLockCommand } from "../../packages/lock-command/index.ts";
 
 type CliRuntime = ReturnType<typeof createCliRuntime>;
 type SystemdLifecycle = ReturnType<typeof createCliSystemd>;
@@ -61,6 +62,8 @@ type DoctorDependencies = {
   readonly exit?: (code: number) => unknown;
   readonly log?: (...args: unknown[]) => void;
   readonly nodeVersion?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly lockExecutable?: (file: string) => boolean;
   readonly telegramInboxFile?: string;
   readonly telegramQueueFile?: string;
   readonly listChatStatusesImpl?: typeof listChatStatuses;
@@ -348,6 +351,13 @@ export function createDoctorCommand(
     if (bearerChanged) ctx.fix();
 
     checkNode(ctx);
+    if (
+      (dependencies.platform ?? process.platform) === "darwin" &&
+      !darwinLockCommand(dependencies.lockExecutable)
+    )
+      ctx.warn(
+        "This Mac has neither lockf nor flock. The bot cannot receive messages. Run: brew install flock && iva restart",
+      );
     const localGws = join(homedir(), ".local/bin/gws");
     const gws = ctx.cap(
       existsSync(localGws) ? localGws : "gws",

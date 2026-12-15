@@ -17,6 +17,8 @@ import type { LaunchConfig } from "./launchd-run.ts";
 import { underMemoryLock } from "./memory-lock.ts";
 
 const launcher = join(import.meta.dirname, "launchd-run.ts");
+const nativeLock =
+  process.platform === "darwin" && existsSync("/usr/bin/lockf");
 function killIfAlive(pid: number): void {
   try {
     process.kill(pid, "SIGKILL");
@@ -27,7 +29,7 @@ function killIfAlive(pid: number): void {
 
 void test(
   "native memory lock reports open failures separately from contention",
-  { skip: process.platform !== "darwin" },
+  { skip: !nativeLock },
   async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "iva-lockf-error-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -89,6 +91,20 @@ void test(
   },
 );
 
+void test("Darwin without lockf uses Homebrew flock for both lock modes", () => {
+  for (const command of ["/opt/homebrew/bin/flock", "/usr/local/bin/flock"]) {
+    const available = (file: string) => file === command;
+    assert.deepEqual(
+      lockCommand({ file: "/x", nonBlocking: true }, "darwin", available),
+      { command, args: ["-n", "-E", "75", "/x"] },
+    );
+    assert.deepEqual(
+      lockCommand({ file: "/x", waitSeconds: 2 }, "darwin", available),
+      { command, args: ["-w", "2", "/x"] },
+    );
+  }
+});
+
 void test("lock command preserves Linux argv and uses native lockf on Darwin", () => {
   assert.deepEqual(lockCommand({ file: "/x", waitSeconds: 3900 }, "linux"), {
     command: "flock",
@@ -102,14 +118,15 @@ void test("lock command preserves Linux argv and uses native lockf on Darwin", (
     lockCommand({ file: "/x", waitSeconds: 2, command: "/bin/flock" }, "linux"),
     { command: "/bin/flock", args: ["-w", "2", "/x"] },
   );
-  assert.deepEqual(lockCommand({ file: "/x", waitSeconds: 3900 }, "darwin"), {
-    command: "/usr/bin/lockf",
-    args: ["-t", "3900", "/x"],
-  });
-  assert.deepEqual(lockCommand({ file: "/x", nonBlocking: true }, "darwin"), {
-    command: "/usr/bin/lockf",
-    args: ["-t", "0", "/x"],
-  });
+  const bothAvailable = () => true;
+  assert.deepEqual(
+    lockCommand({ file: "/x", waitSeconds: 3900 }, "darwin", bothAvailable),
+    { command: "/usr/bin/lockf", args: ["-t", "3900", "/x"] },
+  );
+  assert.deepEqual(
+    lockCommand({ file: "/x", nonBlocking: true }, "darwin", bothAvailable),
+    { command: "/usr/bin/lockf", args: ["-t", "0", "/x"] },
+  );
 });
 
 void test("launcher runs pre/main/post, ignores only marked failures and refuses a missing env file", (t) => {
@@ -191,7 +208,7 @@ void test("launcher forwards SIGTERM and returns the signal exit code", async (t
 
 void test(
   "oneshot deadline kills an uncooperative grandchild and releases the native memory lock",
-  { skip: process.platform !== "darwin", timeout: 32_000 },
+  { skip: !nativeLock, timeout: 32_000 },
   (t) => {
     const dir = mkdtempSync(join(tmpdir(), "iva-launcher-deadline-"));
     const lock = join(dir, "memory.lock");
