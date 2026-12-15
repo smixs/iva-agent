@@ -1318,6 +1318,45 @@ const eveSessions = (turn: StitchedTurn): Set<string> =>
       .map((event) => event.session),
   );
 
+test("a session on a Bridge orphan does not collect keyless eve lines", () => {
+  const bridge = (ts: string, session: string): string =>
+    line({
+      ts,
+      turn: "tg:1:cb:9",
+      session,
+      source: "bridge",
+      kind: "bridge",
+      name: "admitted",
+      data: { decision: "owned" },
+    });
+  const keylessEve = (ts: string, session: string): string =>
+    line({
+      ts,
+      session,
+      source: "unknown",
+      kind: "eve",
+      name: "step.started",
+      data: { sequence: 1, stepIndex: 0 },
+    });
+  const turns = stitchTurns(
+    parseAll([
+      bridge("2026-08-17T10:00:00.000Z", "sess-night"),
+      bridge("2026-08-17T10:00:01.000Z", "sess-a"),
+      keylessEve("2026-08-17T10:00:02.000Z", "sess-night"),
+      keylessEve("2026-08-17T10:00:03.000Z", "sess-a"),
+    ]),
+  );
+
+  assert.deepEqual(
+    turns.map((turn) => [turn.key, turn.events.length, eveSessions(turn).size]),
+    [
+      ["tg:1:cb:9", 2, 0],
+      ["sess-night", 1, 1],
+      ["sess-a", 1, 1],
+    ],
+  );
+});
+
 test("no turn holds the eve lines of two sessions, and any selector is safe", () => {
   fc.assert(
     fc.property(journal, fc.string(), (raws, selector) => {
@@ -1325,7 +1364,15 @@ test("no turn holds the eve lines of two sessions, and any selector is safe", ()
       for (const turn of turns) assert.ok(eveSessions(turn).size <= 1);
       assert.doesNotThrow(() => selectTurn(turns, selector));
     }),
-    { numRuns: 300 },
+    {
+      numRuns: 300,
+      ...(process.env.FC_SEED === undefined
+        ? {}
+        : { seed: Number(process.env.FC_SEED) }),
+      ...(process.env.FC_PATH === undefined
+        ? {}
+        : { path: process.env.FC_PATH }),
+    },
   );
 });
 
