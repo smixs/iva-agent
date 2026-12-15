@@ -1,4 +1,5 @@
 import { resolveOpenCodeProtocol } from "@iva/opencode-protocol";
+import { ANTIGRAVITY_DEFAULT_HELPER_MODEL } from "../../packages/antigravity-command/index.ts";
 // Единственный резолвер MODEL_PROVIDER: имя провайдера, текстовая модель, vision-модель
 // (её зовёт agent/vision.ts на картинке) и поддержка OpenAI-совместимого reasoning_effort
 // решаются РАЗ и одинаково для рантайма (agent/provider.ts) и учёта расхода
@@ -129,7 +130,7 @@ export const MODEL_PROVIDERS = {
     // Официальный немодифицированный `agy acp` (ACP v1, ADR-0034): ключа нет, вход живёт
     // в `agy acp --login` на той же машине. Подписка Google AI Pro/Ultra мультимодальна.
     modelVar: "ANTIGRAVITY_MODEL",
-    defaultHelperModel: "gemini-4-carbon",
+    defaultHelperModel: ANTIGRAVITY_DEFAULT_HELPER_MODEL,
     defaultModel: "gemini-4-neon",
     compatibleReasoning: false,
     // Antigravity крутит инструменты внутри `agy acp` и отдаёт мысли + прогресс инструментов

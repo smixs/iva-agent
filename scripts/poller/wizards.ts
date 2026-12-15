@@ -459,6 +459,10 @@ type ModelIntroView = {
   helperModel: string;
 };
 
+function backgroundModelLine(model: string, pick: WizardTextPick = tr) {
+  return `${pick("Helpers and background tasks", "Помощники и фоновые задачи")}: ${escapeRichText(model)}`;
+}
+
 /** Стартовый экран /model — единый источник для боевого хендоффа и превью меню. */
 export function modelIntroMarkdown(
   view: ModelIntroView,
@@ -471,10 +475,7 @@ export function modelIntroMarkdown(
       "| --- | --- | --- |",
       `| ${escapeRichText(view.providerLabel)} | ${escapeRichText(view.model)} | ${escapeRichText(effortLabel(view.effort, pick))} |`,
     ].join("\n"),
-    button(
-      `${pick("Helpers", "Помощники")}: ${escapeRichText(view.helperModel)}`,
-      "iva_model:helper",
-    ),
+    button(backgroundModelLine(view.helperModel, pick), "iva_model:helper"),
     button(pick("Change", "Сменить"), "iva_model:chg"),
     button(pick("Keep", "Оставить"), "iva_model:keep"),
   ].join("\n\n");
@@ -1454,13 +1455,7 @@ export async function validateAndSaveWizard(
 const saveWizard = (st: WizardState) => validateAndSaveWizard(st);
 
 export async function showSaved(st: WizardState) {
-  const {
-    provider,
-    model: chatModel,
-    helperModel,
-    effort,
-  } = await currentConfig();
-  const model = st.helperModel ? helperModel : chatModel;
+  const { provider, model, helperModel, effort } = await currentConfig();
   if (!wizardIsCurrent(st)) return;
   delete st.helperModel;
   st.step = "saved";
@@ -1472,6 +1467,7 @@ export async function showSaved(st: WizardState) {
         `Saved: ${escapeRichText(provider)} · ${escapeRichText(model)} · thinking: ${escapeRichText(effortLabel(effort))}.`,
         `Сохранил: ${escapeRichText(provider)} · ${escapeRichText(model)} · размышления: ${escapeRichText(effortLabel(effort))}.`,
       ),
+      ...(st.flow === "model" ? [backgroundModelLine(helperModel)] : []),
       tr(
         "Restart the agent to apply?",
         "Перезапустить агента, чтобы применить?",

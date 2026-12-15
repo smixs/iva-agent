@@ -23,6 +23,8 @@ const { flows, handleWizardCallback, handleModelCmd, getWizard, showSaved } =
   )) as typeof import("./wizards.ts");
 
 // Every wizard settings read uses this fixture, including the full callback path.
+const ollamaEnv = "MODEL_PROVIDER=ollama\nOLLAMA_MODEL=deepseek-v4-pro\n";
+let wizardEnv = ollamaEnv;
 const originalReadFile = fsPromises.readFile;
 const settingsRead = mock.method(
   fsPromises,
@@ -32,13 +34,7 @@ const settingsRead = mock.method(
     options?: Parameters<typeof originalReadFile>[1],
   ) =>
     typeof path === "string" && path.endsWith("/.env")
-      ? Promise.resolve(
-          options === "utf8"
-            ? "MODEL_PROVIDER=ollama\nOLLAMA_MODEL=deepseek-v4-pro\n"
-            : Buffer.from(
-                "MODEL_PROVIDER=ollama\nOLLAMA_MODEL=deepseek-v4-pro\n",
-              ),
-        )
+      ? Promise.resolve(options === "utf8" ? wizardEnv : Buffer.from(wizardEnv))
       : originalReadFile(path, options),
 );
 syncBuiltinESMExports();
@@ -243,6 +239,32 @@ test("WizardStep: a slot with a step outside the list answers every tap, and /mo
   }
 });
 
+test("/model shows the Antigravity background model before restart and on reopening", async () => {
+  spy();
+  try {
+    for (const [line, expected] of [
+      ["", "gemini-4-carbon"],
+      ["HELPER_MODEL=gemini-4-hydrogen", "gemini-4-hydrogen"],
+      ["HELPER_MODEL=", "same as Iva"],
+    ]) {
+      const { chat, user } = seed("effort");
+      wizardEnv = `MODEL_PROVIDER=antigravity\nANTIGRAVITY_MODEL=gemini-4-neon\n${line}\n`;
+      const st = getWizard(chat, user);
+      assert.ok(st);
+      await showSaved(st);
+      const saved = edits().at(-1)!.text;
+      assert.match(saved, /gemini-4-neon/);
+      assert.ok(saved.includes(`background tasks: ${expected}`), saved);
+      await handleModelCmd(chat, user, { msgId: 11 });
+      const intro = edits().at(-1)!.keyboard;
+      assert.ok(intro.includes(`background tasks: ${expected}`), intro);
+    }
+  } finally {
+    wizardEnv = ollamaEnv;
+    if (previousFetch) globalThis.fetch = previousFetch;
+  }
+});
+
 test("R8 helper model: full /model path, back button, saved clears helper flag", async () => {
   spy();
   try {
@@ -255,7 +277,7 @@ test("R8 helper model: full /model path, back button, saved clears helper flag",
     await handleModelCmd(chat, user, { msgId: 11 });
     assert.match(
       edits().at(-1)!.text,
-      /<tg-button[^>]*data="iva_model:helper"[^>]*>Helpers: same as Iva<\/tg-button>/,
+      /<tg-button[^>]*data="iva_model:helper"[^>]*>Helpers and background tasks: same as Iva<\/tg-button>/,
     );
     assert.match(edits().at(-1)!.keyboard, /iva_model:helper/);
     rmSync(join(home, "settings.json"), { force: true });
