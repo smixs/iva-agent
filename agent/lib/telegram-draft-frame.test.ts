@@ -259,6 +259,13 @@ void test("secret fragmented across deltas and secret tool arguments are scanned
   assert.equal(f.text(), "hello [REDACTED] done\n\n⚙ <code>bash</code>");
 });
 
+void test("prefixed markers and private notes stay out of both draft frames", () => {
+  for (const complete of [false, true]) {
+    assert.equal(draftText("Текст\n<!-- iva:none -->\nДля журнала ", complete), "");
+    assert.equal(draftText("Текст\n<!-- iva:silent -->\nГотово ", complete), "Готово");
+  }
+});
+
 void test("partial silent marker and buttons stay hidden; tail reopens a code fence", () => {
   for (const text of [
     "<",
@@ -304,6 +311,7 @@ void test("ordinary less-than signs and entities survive partial and completed f
     assert.equal(draftText(text, true), text.trim());
   }
   for (const marker of [
+    "<!-- iva:none -->",
     "<!-- iva:silent -->",
     "<tg-button",
     "<tg-button-row",

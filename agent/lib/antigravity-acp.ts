@@ -2137,9 +2137,9 @@ async function runAcpTurn(params: {
       const update = notificationParams.update;
       const kind = asString(update.sessionUpdate);
       if (kind === "agent_message_chunk") {
-        const chunkText = extractChunkText(update);
-        assistantText += chunkText;
-        emitter.pushText(chunkText);
+        // eve joins every text delta in a step. Hold the current segment until
+        // session/prompt settles: a later ACP tool can still supersede it.
+        assistantText += extractChunkText(update);
       } else if (kind === "agent_thought_chunk") {
         emitter.pushReasoning(extractChunkText(update));
       } else if (
@@ -2149,6 +2149,7 @@ async function runAcpTurn(params: {
       ) {
         if (kind === "tool_call" || kind === "tool_call_update") {
           toolCalled = true;
+          assistantText = "";
         }
         const progress = formatAcpActivityProgress(kind, update);
         if (progress.length > 0) emitter.pushReasoning(progress);
@@ -2492,6 +2493,11 @@ async function runAcpTurn(params: {
     } catch (error) {
       if (signal.aborted) throw abortReasonOf(signal);
       proc.notify("session/cancel", { sessionId: acpSessionId });
+      const timedOut =
+        error instanceof AntigravityAcpError &&
+        /Antigravity ACP session\/prompt timed out/iu.test(error.message);
+      // Preserve the last draft for the failure notice, never an earlier segment.
+      if (timedOut) emitter.pushText(assistantText);
       if (toolCalled) {
         if (error instanceof AntigravityAcpError) {
           throw new AntigravityAcpError(error.message, {
@@ -2507,11 +2513,7 @@ async function runAcpTurn(params: {
           { retryable: false, toolExecuted: true, cause: error },
         );
       }
-      if (
-        assistantText.trim().length > 0 &&
-        error instanceof AntigravityAcpError &&
-        /Antigravity ACP session\/prompt timed out/iu.test(error.message)
-      ) {
+      if (timedOut && assistantText.trim().length > 0) {
         throw new AntigravityAcpError(error.message, { retryable: false });
       }
       throw error;
@@ -2628,6 +2630,7 @@ async function runAcpTurn(params: {
 
     if (signal.aborted) throw abortReasonOf(signal);
 
+    emitter.pushText(assistantText);
     emitter.closeActive();
     controller.enqueue({
       type: "response-metadata",

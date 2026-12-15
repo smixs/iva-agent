@@ -544,6 +544,19 @@ void test("ход вернул пустой текст: уходит пряма�
   assert.match(String(row?.error), /the model returned an empty reply/u);
 });
 
+void test("iva:none после промежуточного текста: в чат ничего, в журнал только итог", async () => {
+  await firedRow();
+  const { calls, send } = makeSend();
+  const { runTurn } = turn(
+    "completed",
+    `Проверяю данные.\nСверяю результаты.${"\n".repeat(9)}<!-- iva:none -->\nИзменений нет.`,
+  );
+  assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
+  assert.deepEqual(calls, []);
+  const [row] = await list();
+  assert.equal(row?.quietNote, "Изменений нет.");
+});
+
 void test("ход явно промолчал: в чат ничего, итог в журнале и в факте строки", async () => {
   await firedRow();
   const { calls, send } = makeSend();

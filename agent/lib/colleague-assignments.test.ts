@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { outcomeFromFinalText } from "eve/client";
 import fc from "fast-check";
 import {
   groupCoordKeyOf,
@@ -25,7 +26,7 @@ import {
   withColleaguesEnabled,
 } from "./colleagues.ts";
 import { updateSettings } from "./settings.ts";
-import { parseTelegramQuiet } from "./telegram-delivery.ts";
+import { parseTelegramDelivery, parseTelegramQuiet } from "./telegram-delivery.ts";
 
 const IVA_BOT_ID = "111111111";
 const IVA_TOKEN = `${IVA_BOT_ID}:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`;
@@ -105,21 +106,21 @@ test("property: groupCoordKeyOf aligns all bots in the same group and ignores pr
   );
 });
 
-test("property: parseTelegramQuiet matches only leading <!-- iva:none --> markers (seed 20261126)", () => {
+test("property: parseTelegramQuiet keeps only the note after iva:none (seed 20261126)", () => {
   fc.assert(
     fc.property(
-      fc.constantFrom("", " ", "\n", "  \n"),
+      fc.string(),
       fc.constantFrom("", "\n", "\r\n"),
-      fc.string({ maxLength: 60 }),
+      fc.string(),
       (lead, sep, note) => {
         const payload = `${lead}<!-- iva:none -->${sep}${note}`;
         const parsed = parseTelegramQuiet(payload);
-        if (sep === "" && note.length > 0) {
-          assert.equal(parsed.quiet, false);
-        } else {
-          assert.equal(parsed.quiet, true);
-          assert.equal(parsed.note, note.trim());
-        }
+        assert.deepEqual(parsed, { quiet: true, note: note.trim() });
+        assert.deepEqual(outcomeFromFinalText(payload), {
+          kind: "none",
+          note: note.trim(),
+        });
+        assert.equal(parseTelegramDelivery(payload).text, "");
       },
     ),
     { seed: 20261126, numRuns: 100 },
@@ -129,7 +130,7 @@ test("property: parseTelegramQuiet matches only leading <!-- iva:none --> marker
     note: "",
   });
   assert.deepEqual(parseTelegramQuiet("Текст\n<!-- iva:none -->"), {
-    quiet: false,
+    quiet: true,
     note: "",
   });
 });

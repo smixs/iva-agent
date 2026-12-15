@@ -1,28 +1,34 @@
-const SILENT_MARKER = /^<!-- iva:silent -->(?:\r?\n|$)/u;
-const NONE_MARKER = /^<!-- iva:none -->(?:\r?\n|$)/u;
+import {
+  NONE_MARKER,
+  SILENT_MARKER,
+  turnMarker,
+} from "../../packages/iva-core/src/turn-outcome.ts";
 
 /** Extract the delivery choice from a model reply before it reaches the Outbox. */
-export function parseTelegramDelivery(message: string): {
-  text: string;
-  silent: boolean;
-} {
-  const marker = SILENT_MARKER.exec(message)?.[0];
-  return marker
-    ? { text: message.slice(marker.length), silent: true }
-    : { text: message, silent: false };
+export function parseTelegramDelivery(
+  message: string,
+  { requireChatReply = false } = {},
+): { text: string; silent: boolean } {
+  const choice = turnMarker(message);
+  if (!choice) return { text: message, silent: false };
+  if (choice.marker === SILENT_MARKER)
+    return { text: choice.body, silent: true };
+  // In an ordinary chat a leading none cannot cancel the reply (ADR-0030).
+  // Never forward a prefixed journal entry, even in that chat.
+  const text =
+    requireChatReply && choice.index === 0 && !choice.body.includes(SILENT_MARKER)
+      ? choice.body
+      : "";
+  return { text, silent: false };
 }
 
-/**
- * Распознаёт явный исход «промолчать без сообщения» (`<!-- iva:none -->` первой строкой).
- * Применяется в общей группе коллег (и в межоботовой личке), где молчание — нормальный
- * исход хода без отправки сообщения в Telegram (ADR-0030, T911).
- */
+/** Explicit silence in a colleague chat or a Reminder turn. */
 export function parseTelegramQuiet(message: string): {
   readonly quiet: boolean;
   readonly note: string;
 } {
-  const trimmed = message.trimStart();
-  const match = NONE_MARKER.exec(trimmed)?.[0];
-  if (!match) return { quiet: false, note: "" };
-  return { quiet: true, note: trimmed.slice(match.length).trim() };
+  const choice = turnMarker(message);
+  return choice?.marker === NONE_MARKER
+    ? { quiet: true, note: choice.body.trim() }
+    : { quiet: false, note: "" };
 }

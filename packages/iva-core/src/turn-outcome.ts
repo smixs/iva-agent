@@ -4,13 +4,28 @@ export type TurnOutcome =
   | { readonly kind: "none"; readonly note: string }
   | { readonly kind: "failed"; readonly reason: string; readonly cancelled?: boolean };
 
-const NONE_MARKER = /^<!-- iva:none -->(?:\r?\n|$)/u;
+export const NONE_MARKER = "<!-- iva:none -->";
+export const SILENT_MARKER = "<!-- iva:silent -->";
+
+/** A draft may be glued to a marker. Silence wins even if both choices occur. */
+export function turnMarker(text: string) {
+  for (const marker of [NONE_MARKER, SILENT_MARKER]) {
+    const index = text.lastIndexOf(marker);
+    if (index < 0) continue;
+    const body = text.slice(index + marker.length).replace(/^\r?\n/u, "");
+    return { marker, index, body };
+  }
+  return null;
+}
+
 /** Семантический итог финального текста хода; пустой ответ — провал. */
 export function outcomeFromFinalText(text: string): TurnOutcome {
   const trimmed = text.trim();
-  const marker = NONE_MARKER.exec(trimmed)?.[0];
-  if (marker !== undefined)
-    return { kind: "none", note: trimmed.slice(marker.length).trim() };
+  const choice = turnMarker(trimmed);
+  if (choice?.marker === NONE_MARKER)
+    return { kind: "none", note: choice.body.trim() };
+  // Scheduled replies still need the silent marker at the delivery boundary.
+  if (choice) return { kind: "text", text: trimmed.slice(choice.index) };
   if (trimmed === "")
     return { kind: "failed", reason: "the model returned an empty reply" };
   return { kind: "text", text: trimmed };

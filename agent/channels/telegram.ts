@@ -869,7 +869,9 @@ export function createTelegramChannel(
             }
             const { text: message, silent } = parseTelegramDelivery(
               data.message,
+              { requireChatReply: !quietEligible },
             );
+            if (!message) return;
             const recordDelivery = (delivered: boolean) =>
               emitTelegramTurnLatency({
                 chatKey: chatKeyOf(tg.chatId, tg.messageThreadId, colleagueId),

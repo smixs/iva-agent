@@ -19,6 +19,7 @@ import type {
 import type { ModelMessage } from "ai";
 import fc from "fast-check";
 import { compactMessages, renderResumptionReplay } from "eve/core/compaction";
+import { outcomeFromFinalText } from "eve/client";
 import { ToolBroker } from "eve/core/tool-broker";
 import { runToolLoop } from "eve/core/tool-loop";
 import { MAX_ATTACHED_IMAGES } from "./attachment-ref.ts";
@@ -273,6 +274,9 @@ function handleRequest(msg) {
           },
         });
       }
+      for (const update of config.updates ?? []) {
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update } });
+      }
       const textChunks = config.textChunks ?? ["Hello ", "from ACP!"];
       for (const chunk of textChunks) {
         send({
@@ -413,6 +417,7 @@ type FakeServerConfig = {
   readonly failCompactionPrompt?: boolean;
   readonly emitReplayChunkOnResume?: boolean;
   readonly thoughtChunks?: readonly string[];
+  readonly updates?: readonly Record<string, unknown>[];
   readonly textChunks?: readonly string[];
   readonly usage?: Record<string, number>;
   readonly promptDelayMs?: number;
@@ -2324,14 +2329,8 @@ test("abortSignal sends session/cancel and terminates child process cleanly with
     });
 
     const reader = stream.getReader();
-    const received: LanguageModelV4StreamPart[] = [];
-    // Wait until we receive the first text delta so we know session/prompt is active
-    for (;;) {
-      const next = await reader.read();
-      assert.equal(next.done, false);
-      received.push(next.value);
-      if (next.value.type === "text-delta") break;
-    }
+    // A hanging prompt has no final segment to emit.
+    await waitForLogEvents(harness, "prompt_start", 1);
 
     const abortErr = new Error("user pressed /stop");
     ac.abort(abortErr);
@@ -2391,11 +2390,7 @@ test("abortSignal kills entire detached process group after grace timer when ser
     });
 
     const reader = stream.getReader();
-    for (;;) {
-      const next = await reader.read();
-      assert.equal(next.done, false);
-      if (next.value.type === "text-delta") break;
-    }
+    await waitForLogEvents(harness, "prompt_start", 1);
 
     const abortErr = new Error("hard cancel");
     ac.abort(abortErr);
@@ -3004,6 +2999,92 @@ test("property: buildAcpChildEnv strictly enforces allowlist and always augments
   );
 });
 
+const messageChunk = (text: string) => ({
+  sessionUpdate: "agent_message_chunk",
+  content: { type: "text", text },
+});
+
+async function acpReply(
+  updates: FakeServerConfig["updates"],
+  textChunks: string[],
+) {
+  const harness = createHarness({ updates, textChunks });
+  try {
+    const model = makeAntigravityAcpModel("gemini-4-neon", {
+      command: process.execPath,
+      baseArgs: [harness.serverPath, harness.configPath],
+      cwd: harness.dir,
+      dataDir: harness.dataDir,
+    });
+    const { stream } = await model.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Check" }] }],
+    });
+    return (await collectStream(stream))
+      .filter((part) => part.type === "text-delta")
+      .map((part) => part.delta)
+      .join("");
+  } finally {
+    harness.cleanup();
+  }
+}
+
+test("ACP final segment: reminder trace 2026-12-14 22:31, turn_0", async () => {
+  // Trace records the actions and joined reply, not wire chunks. Reconstruct
+  // the two lines, nine line breaks and marker without the private content.
+  const loads = Array<string>(12).fill("load_skill");
+  const tools = [
+    ...loads,
+    "reminder_progress",
+    "tasks",
+    ...Array<string>(15).fill("reminder_progress"),
+  ];
+  const updates = tools.flatMap((title, index) => {
+    const toolCallId = String(index);
+    return [
+      { sessionUpdate: "tool_call", toolCallId, title, status: "in_progress" },
+      { sessionUpdate: "tool_call_update", toolCallId, status: "completed" },
+    ];
+  });
+  const afterLoads = loads.length * 2;
+  const reply = await acpReply(
+    [
+      ...updates.slice(0, afterLoads),
+      messageChunk("Проверяю данные.\n"),
+      messageChunk("Сверяю результаты."),
+      ...updates.slice(afterLoads),
+    ],
+    ["\n".repeat(9), "<!-- iva:", "none -->\n", "Изменений нет."],
+  );
+  assert.equal(reply.trim(), "<!-- iva:none -->\nИзменений нет.");
+  assert.deepEqual(outcomeFromFinalText(reply), {
+    kind: "none",
+    note: "Изменений нет.",
+  });
+});
+
+test("ACP final segment: a tool update discards intervening text, not later chunks", async () => {
+  const reply = await acpReply(
+    [
+      { sessionUpdate: "tool_call", toolCallId: "1" },
+      messageChunk("Подождите."),
+      { sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed" },
+      messageChunk("Итог: "),
+      { sessionUpdate: "plan", entries: [] },
+    ],
+    ["всё ", "готово."],
+  );
+  assert.equal(reply, "Итог: всё готово.");
+});
+
+test("ACP final segment: no text after tool_call leaves an empty reply, not the draft", async () => {
+  const reply = await acpReply(
+    [messageChunk("Проверяю."), { sessionUpdate: "tool_call", toolCallId: "1" }],
+    [],
+  );
+  assert.equal(reply, "");
+  assert.equal(outcomeFromFinalText(reply).kind, "failed");
+});
+
 test("P2: a turn with an early draft and a background tool continues after the tool finishes", async () => {
   resetAcpRuntimeForTests();
   const dir = mkdtempSync(join(tmpdir(), "iva-acp-activity-"));
@@ -3066,7 +3147,7 @@ rl.on("line", (line) => {
     assert.match(reasoning, /\[tool\] memory_search \(in_progress\)/u);
     assert.match(reasoning, /\[tool\] memory_search \(completed\)/u);
     // Tool progress must never pollute the reply text, and the early draft is not treated as final.
-    assert.equal(text, "Черновик. Итог после продолжения");
+    assert.equal(text, "Итог после продолжения");
   } finally {
     await shutdownAllAcpProcesses();
     rmSync(dir, { recursive: true, force: true });
