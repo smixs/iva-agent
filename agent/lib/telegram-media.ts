@@ -8,11 +8,13 @@
 //
 // Всё, что ходит наружу (Bot API, зрение, транскрипция), приходит эффектами:
 // шаг тестируется без eve и без сети.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tr } from "./i18n.ts";
 import { redactNotice, type NoticeSend } from "./outbox.ts";
 import { hasInboundAttackSignal, sanitizeInbound } from "./security-gate.ts";
+import { TELEGRAM_DIRECT_ACCEPTANCE_TIMEOUT_MS } from "./telegram-acceptance-wire.ts";
 import {
   getTelegramMediaCacheEntry,
   saveTelegramMediaCacheEntry,
@@ -24,6 +26,7 @@ import {
 } from "./telegram-gate-notice.ts";
 import { readTelegramMessageText } from "./telegram-rich-message.ts";
 import { imageMediaType, MAX_IMAGE_BYTES } from "./attachment-ref.ts";
+import { traceInboundMediaFailed } from "./trace.ts";
 import { appendDaily, localStamp, saveBlob } from "./vault-daily.ts";
 import type { TelegramRawMedia, TelegramRawMessage } from "./telegram-parts.ts";
 import { resolveVaultDir } from "@iva/vault-dir";
@@ -34,7 +37,8 @@ export type TelegramMediaEffects = {
   readonly request: (
     method: string,
     body?: { file_id: string },
-  ) => Promise<{ body: unknown }>;
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<{ body: unknown; ok?: boolean; status?: number }>;
   // Служебная реплика самого канала (файл >20MB, сбой обработки) — мимо Outbox, но
   // не мимо гейта: отправку канал обязан отдать через noticeSender (см. outbox.ts).
   readonly sendMessage: NoticeSend;
@@ -53,50 +57,392 @@ export type TelegramMediaPart = {
   readonly context: string[];
 };
 
-const DOWNLOAD_TIMEOUT_MS = 300_000;
+export const DOWNLOAD_ATTEMPT_TIMEOUT_MS = 20_000;
+export const DOWNLOAD_MAX_ATTEMPTS = 3;
+// Общий бюджет скачивания вложений одного входящего апдейта/пачки (specs/TelegramMedia.tla):
+// строго короче окна прямого приёма моста (90 с), чтобы повторы и уведомление о сбое
+// завершались внутри одного POST без ложного таймаута и склейки повторных POST.
+export const DOWNLOAD_BUDGET_MS = Math.min(
+  DOWNLOAD_ATTEMPT_TIMEOUT_MS * DOWNLOAD_MAX_ATTEMPTS,
+  TELEGRAM_DIRECT_ACCEPTANCE_TIMEOUT_MS - 10_000,
+);
 
-// getFile → скачивание байтов. Возвращает байты, либо признак >20MB, либо null.
+export type TelegramMediaBudget = {
+  readonly budgetMs: number;
+  readonly attemptTimeoutMs: number;
+  readonly maxAttempts: number;
+  readonly startedAt: number;
+  readonly now: () => number;
+  readonly turnKey?: string;
+  notifiedFailure: boolean;
+  spentTimeoutMs: number;
+};
+
+export function createTelegramMediaBudget(
+  options: {
+    readonly budgetMs?: number;
+    readonly attemptTimeoutMs?: number;
+    readonly maxAttempts?: number;
+    readonly now?: () => number;
+    readonly turnKey?: string;
+  } = {},
+): TelegramMediaBudget {
+  const now = options.now ?? Date.now;
+  return {
+    budgetMs: options.budgetMs ?? DOWNLOAD_BUDGET_MS,
+    attemptTimeoutMs: options.attemptTimeoutMs ?? DOWNLOAD_ATTEMPT_TIMEOUT_MS,
+    maxAttempts: options.maxAttempts ?? DOWNLOAD_MAX_ATTEMPTS,
+    startedAt: now(),
+    now,
+    turnKey: options.turnKey,
+    notifiedFailure: false,
+    spentTimeoutMs: 0,
+  };
+}
+
+const mediaSignalStore = new AsyncLocalStorage<AbortSignal>();
+
+/** Текущий AbortSignal активной попытки скачивания медиа (для fetch в канале Telegram). */
+export function activeTelegramMediaSignal(): AbortSignal | undefined {
+  return mediaSignalStore.getStore();
+}
+
+function withTelegramMediaSignal<T>(
+  signal: AbortSignal,
+  run: () => Promise<T>,
+): Promise<T> {
+  return mediaSignalStore.run(signal, run);
+}
+
+/** Временные HTTP/Bot API статусы, которые имеет смысл повторить в пределах окна. */
+export function isTransientTelegramStatus(status: number | undefined): boolean {
+  return (
+    status === 408 || status === 429 || (status !== undefined && status >= 500)
+  );
+}
+
+const TRANSIENT_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "EPIPE",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ERR_SOCKET_CLOSED",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_ABORTED",
+]);
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const record = error as { code?: unknown; cause?: unknown };
+  if (typeof record.code === "string") return record.code;
+  if (typeof record.cause === "object" && record.cause !== null) {
+    const causeCode = (record.cause as { code?: unknown }).code;
+    if (typeof causeCode === "string") return causeCode;
+  }
+  return undefined;
+}
+
+/** Сетевые и таймаут-исключения, которые имеет смысл повторить; прочие отказы не повторяем. */
+export function isTransientDownloadError(
+  error: unknown,
+  signal?: AbortSignal,
+): boolean {
+  if (signal?.aborted) return true;
+  if (error instanceof TelegramMediaDownloadError) return error.transient;
+  if (error instanceof TypeError) return true;
+  if (error instanceof Error) {
+    if (error.name === "TimeoutError" || error.name === "AbortError") {
+      return true;
+    }
+  }
+  const code = errorCodeOf(error);
+  return (
+    code !== undefined &&
+    (TRANSIENT_ERROR_CODES.has(code) || code.startsWith("UND_ERR_"))
+  );
+}
+
+type MediaDownloadStage = "getFile" | "download" | "budget";
+
+class TelegramMediaDownloadError extends Error {
+  readonly stage: MediaDownloadStage;
+  readonly attempts: number;
+  readonly transient: boolean;
+  readonly timedOut: boolean;
+  readonly status?: number;
+
+  constructor(
+    message: string,
+    meta: {
+      readonly stage: MediaDownloadStage;
+      readonly attempts: number;
+      readonly transient: boolean;
+      readonly timedOut: boolean;
+      readonly status?: number;
+      readonly cause?: unknown;
+    },
+  ) {
+    super(
+      message,
+      meta.cause === undefined ? undefined : { cause: meta.cause },
+    );
+    this.name = "TelegramMediaDownloadError";
+    this.stage = meta.stage;
+    this.attempts = meta.attempts;
+    this.transient = meta.transient;
+    this.timedOut = meta.timedOut;
+    this.status = meta.status;
+  }
+}
+
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  const abortError = () =>
+    signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException(
+          "The operation was aborted due to timeout",
+          "TimeoutError",
+        );
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+function ruAttemptWord(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 14) return "попыток";
+  const mod10 = n % 10;
+  if (mod10 === 1) return "попытку";
+  if (mod10 >= 2 && mod10 <= 4) return "попытки";
+  return "попыток";
+}
+
+function formatTimeoutMessage(
+  attempts: number,
+  attemptTimeoutMs: number,
+  budgetMs: number,
+): string {
+  const attemptSec = Math.max(1, Math.round(attemptTimeoutMs / 1000));
+  const budgetSec = Math.max(1, Math.round(budgetMs / 1000));
+  if (attempts <= 0) {
+    return tr(
+      `Telegram did not return the file within the ${budgetSec}s download window`,
+      `Telegram не отдал файл за ${budgetSec} с`,
+    );
+  }
+  if (attempts === 1) {
+    return tr(
+      `Telegram did not return the file within ${attemptSec}s`,
+      `Telegram не отдал файл за ${attemptSec} с`,
+    );
+  }
+  return tr(
+    `Telegram did not return the file after ${attempts} attempts (${attemptSec}s each)`,
+    `Telegram не отдал файл за ${attempts} ${ruAttemptWord(attempts)} (по ${attemptSec} с)`,
+  );
+}
+
+// getFile → скачивание байтов. Возвращает байты либо признак >20MB.
+// Повторяет только временные сбои (таймаут, сетевая ошибка, 408/429/5xx) до maxAttempts
+// в пределах общего бюджета пачки (specs/TelegramMedia.tla).
 async function fetchTelegramFile(
   request: TelegramMediaEffects["request"],
   fileId: string,
-  botToken?: string,
-): Promise<{ bytes: ArrayBuffer } | { tooBig: true } | null> {
-  const r = await request("getFile", { file_id: fileId });
-  const body = r.body as {
-    result?: { file_path?: string };
-    description?: string;
-  } | null;
-  const filePath = body?.result?.file_path;
-  if (!filePath) {
-    if (/too big/i.test(String(body?.description ?? "")))
-      return { tooBig: true };
-    return null;
-  }
-  const token = botToken ?? process.env.TELEGRAM_BOT_TOKEN ?? "";
-  const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
-  try {
-    const dl = await fetch(
-      `https://api.telegram.org/file/bot${token}/${filePath}`,
-      { signal },
+  botToken: string | undefined,
+  budget: TelegramMediaBudget,
+): Promise<{ bytes: ArrayBuffer } | { tooBig: true }> {
+  let lastError: TelegramMediaDownloadError | null = null;
+  for (let attempt = 1; attempt <= budget.maxAttempts; attempt++) {
+    const elapsed = Math.max(
+      budget.now() - budget.startedAt,
+      budget.spentTimeoutMs,
     );
-    if (!dl.ok) return null;
-    return { bytes: await dl.arrayBuffer() };
-  } catch (error) {
-    if (signal.aborted)
-      throw new Error(
-        `Telegram не отдал файл за ${DOWNLOAD_TIMEOUT_MS / 60_000} минут`,
-        { cause: error },
+    const remaining = budget.budgetMs - elapsed;
+    if (remaining <= 0) {
+      if (lastError) break;
+      throw new TelegramMediaDownloadError(
+        formatTimeoutMessage(0, budget.attemptTimeoutMs, budget.budgetMs),
+        {
+          stage: "budget",
+          attempts: 0,
+          transient: true,
+          timedOut: true,
+        },
       );
-    throw error;
+    }
+
+    const attemptTimeoutMs = Math.min(budget.attemptTimeoutMs, remaining);
+    const signal = AbortSignal.timeout(attemptTimeoutMs);
+    let stage: MediaDownloadStage = "getFile";
+    try {
+      const r = await withTelegramMediaSignal(signal, () =>
+        raceWithSignal(
+          request("getFile", { file_id: fileId }, { signal }),
+          signal,
+        ),
+      );
+      const body = r.body as {
+        ok?: boolean;
+        error_code?: number;
+        result?: { file_path?: string };
+        description?: string;
+      } | null;
+      if (/too big/i.test(String(body?.description ?? ""))) {
+        return { tooBig: true };
+      }
+      const code =
+        typeof r.status === "number" && r.status > 0
+          ? r.status
+          : typeof body?.error_code === "number"
+            ? body.error_code
+            : undefined;
+      const failedGetFile =
+        r.ok === false ||
+        body?.ok === false ||
+        (code !== undefined && code >= 400);
+      if (failedGetFile) {
+        const transient = isTransientTelegramStatus(code);
+        const detail =
+          typeof body?.description === "string" && body.description.trim()
+            ? body.description.trim()
+            : code !== undefined
+              ? `HTTP ${code}`
+              : tr("getFile/download failed", "getFile/скачивание не удалось");
+        const err = new TelegramMediaDownloadError(detail, {
+          stage: "getFile",
+          attempts: attempt,
+          transient,
+          timedOut: false,
+          status: code,
+        });
+        if (!transient) throw err;
+        lastError = err;
+        continue;
+      }
+      const filePath = body?.result?.file_path;
+      if (!filePath) {
+        throw new TelegramMediaDownloadError(
+          tr("getFile/download failed", "getFile/скачивание не удалось"),
+          {
+            stage: "getFile",
+            attempts: attempt,
+            transient: false,
+            timedOut: false,
+          },
+        );
+      }
+
+      stage = "download";
+      const token = botToken ?? process.env.TELEGRAM_BOT_TOKEN ?? "";
+      const dl = await fetch(
+        `https://api.telegram.org/file/bot${token}/${filePath}`,
+        { signal },
+      );
+      if (!dl.ok) {
+        const transient = isTransientTelegramStatus(dl.status);
+        const err = new TelegramMediaDownloadError(
+          tr(
+            `getFile/download failed (HTTP ${dl.status})`,
+            `getFile/скачивание не удалось (HTTP ${dl.status})`,
+          ),
+          {
+            stage: "download",
+            attempts: attempt,
+            transient,
+            timedOut: false,
+            status: dl.status,
+          },
+        );
+        if (!transient) throw err;
+        lastError = err;
+        continue;
+      }
+      return { bytes: await dl.arrayBuffer() };
+    } catch (error) {
+      if (error instanceof TelegramMediaDownloadError && !error.transient) {
+        throw error;
+      }
+      if (signal.aborted) {
+        budget.spentTimeoutMs += attemptTimeoutMs;
+        lastError = new TelegramMediaDownloadError(
+          formatTimeoutMessage(
+            attempt,
+            budget.attemptTimeoutMs,
+            budget.budgetMs,
+          ),
+          {
+            stage,
+            attempts: attempt,
+            transient: true,
+            timedOut: true,
+            cause: error,
+          },
+        );
+        continue;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      const transient = isTransientDownloadError(error, signal);
+      const wrapped = new TelegramMediaDownloadError(detail, {
+        stage,
+        attempts: attempt,
+        transient,
+        timedOut: false,
+        cause: error,
+      });
+      if (!transient) throw wrapped;
+      lastError = wrapped;
+    }
   }
+  throw (
+    lastError ??
+    new TelegramMediaDownloadError(
+      tr("getFile/download failed", "getFile/скачивание не удалось"),
+      {
+        stage: "download",
+        attempts: 0,
+        transient: false,
+        timedOut: false,
+      },
+    )
+  );
 }
 
 export async function processMediaPart(
   effects: TelegramMediaEffects,
   raw: TelegramRawMessage,
   media: TelegramRawMedia,
-  { dropSilent = false } = {},
+  {
+    dropSilent = false,
+    budget,
+  }: {
+    readonly dropSilent?: boolean;
+    readonly budget?: TelegramMediaBudget;
+  } = {},
 ): Promise<TelegramMediaPart> {
+  const mediaBudget = budget ?? createTelegramMediaBudget();
+  const startedAt = mediaBudget.now();
   const tag = `[${media.tag}]`;
   const failures: string[] = [];
   const caption = readTelegramMessageText(raw, "").text.trim();
@@ -156,8 +502,9 @@ export async function processMediaPart(
           effects.request,
           media.fileId,
           effects.botToken,
+          mediaBudget,
         );
-        if (file && "tooBig" in file) {
+        if ("tooBig" in file) {
           if (effects.botId === undefined) {
             appendDaily(
               tag,
@@ -190,10 +537,6 @@ export async function processMediaPart(
           }
           return { kind: "too-big", context };
         }
-        if (!file)
-          throw new Error(
-            tr("getFile/download failed", "getFile/скачивание не удалось"),
-          );
         bytes = file.bytes;
         rel = saveBlob(
           bytes,
@@ -383,17 +726,43 @@ export async function processMediaPart(
     const contextDetail = redactNotice(
       token ? detail.replaceAll(token, "***") : detail,
     ).slice(0, 200);
-    try {
-      await effects.sendMessage(
-        tr(
-          `Couldn't process the entry: ${contextDetail}`,
-          `Не смог обработать запись: ${contextDetail}`,
-        ),
-      );
-    } catch (error) {
-      console.error(
-        `[telegram] не смог отправить сообщение о сбое обработки записи: ${String(error)}`,
-      );
+    const downloadError =
+      error instanceof TelegramMediaDownloadError ? error : null;
+    traceInboundMediaFailed(
+      { raw, turn: mediaBudget.turnKey },
+      {
+        tag: media.tag,
+        fileId: media.fileId,
+        stage: downloadError?.stage ?? "process",
+        attempts: downloadError?.attempts ?? 1,
+        transient: downloadError?.transient ?? false,
+        timedOut: downloadError?.timedOut ?? false,
+        ...(downloadError?.status === undefined
+          ? {}
+          : { status: downloadError.status }),
+        reason: contextDetail,
+        ms: Math.max(0, mediaBudget.now() - startedAt),
+        budgetMs: mediaBudget.budgetMs,
+      },
+    );
+    if (!mediaBudget.notifiedFailure) {
+      const notice = downloadError?.timedOut
+        ? tr(
+            `Couldn't process the entry: ${contextDetail}. Please send it again.`,
+            `Не смог обработать запись: ${contextDetail}. Пришли файл ещё раз.`,
+          )
+        : tr(
+            `Couldn't process the entry: ${contextDetail}`,
+            `Не смог обработать запись: ${contextDetail}`,
+          );
+      try {
+        await effects.sendMessage(notice);
+        mediaBudget.notifiedFailure = true;
+      } catch (sendError) {
+        console.error(
+          `[telegram] не смог отправить сообщение о сбое обработки записи: ${String(sendError)}`,
+        );
+      }
     }
     return {
       kind: "error",

@@ -128,8 +128,8 @@ const cases = [
   {
     name: "Telegram download",
     target: "/file/bot",
-    ms: 300_000,
-    message: /Telegram.*5 минут/,
+    ms: 20_000,
+    message: /Telegram.*3 попытки.*20 с/,
     invoke: async () => {
       const notices: string[] = [];
       const result = await processMediaPart(
@@ -148,7 +148,8 @@ const cases = [
         { tag: "voice", fileId: "timeout-file", transcribe: false },
       );
       assert.equal(result.kind, "error");
-      assert.match(notices.join("\n"), /Telegram.*5 минут/);
+      assert.equal(notices.length, 1);
+      assert.match(notices[0], /Telegram.*3 попытки.*20 с/);
       throw new Error(result.context.join("\n"));
     },
   },

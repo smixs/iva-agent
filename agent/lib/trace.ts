@@ -663,6 +663,56 @@ export function traceInboundOutcome(
 }
 
 /**
+ * Шов Inbound media: вложение не удалось скачать после повторов или постоянного отказа.
+ * Пишется напрямую (не через emitInScope): если повторы шли ровно по потолку окна,
+ * временный scope мог уже истечь, а ключ апдейта известен из raw или переданного turn.
+ */
+export type InboundMediaFailureData = {
+  readonly tag: string;
+  readonly fileId: string;
+  readonly stage: "getFile" | "download" | "budget" | "process";
+  readonly attempts: number;
+  readonly transient: boolean;
+  readonly timedOut: boolean;
+  readonly status?: number;
+  readonly reason: string;
+  readonly ms: number;
+  readonly budgetMs: number;
+};
+
+export function traceInboundMediaFailed(
+  target: {
+    readonly turn?: string;
+    readonly raw?: { readonly chat?: unknown; readonly message_id?: unknown };
+  },
+  data: InboundMediaFailureData,
+): void {
+  emit(() => {
+    const scope = activeScope();
+    const chat = isRecord(target.raw?.chat) ? target.raw.chat : null;
+    const chatId = chat?.id;
+    const messageId = target.raw?.message_id;
+    const turn =
+      target.turn ||
+      scope?.turn ||
+      (chatId !== undefined && messageId !== undefined
+        ? traceUpdateKey(chatId, messageId)
+        : "");
+    return {
+      kind: "inbound",
+      name: "media.failed",
+      turn,
+      session: scope?.session ?? "",
+      source: scope?.source ?? "telegram",
+      data: {
+        ...data,
+        reason: capTraceString(data.reason, 300),
+      },
+    };
+  });
+}
+
+/**
  * Шов inbound-Gate: вердикт санитайзера входа. Пишется ТОЛЬКО внутри хода (emitInScope),
  * потому что сам гейт про ходы ничего не знает.
  *

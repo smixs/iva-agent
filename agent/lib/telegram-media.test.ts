@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import fc from "fast-check";
 import { tempDir } from "../../scripts/fixtures/temp-dir.ts";
 
 // Медиа-шаг живёт БЕЗ eve и без сети: Bot API, зрение и транскрипция приходят
@@ -22,6 +24,8 @@ const media = (await import(
 )) as typeof import("./telegram-media.ts");
 const { noticeSender } = await import("./outbox.ts");
 const { imageRefsIn, MAX_IMAGE_BYTES } = await import("./attachment-ref.ts");
+const { TELEGRAM_DIRECT_ACCEPTANCE_TIMEOUT_MS } =
+  await import("./telegram-acceptance-wire.ts");
 
 type Effects = Parameters<typeof media.processMediaPart>[0];
 type RawMedia = Parameters<typeof media.processMediaPart>[2];
@@ -642,4 +646,247 @@ await test("повтор той же картинки при зрячей мод
   assert.equal(second.calls.vision, 0);
   assert.deepEqual(imageRefsIn(two.context[0]), imageRefsIn(one.context[0]));
   assert.equal(two.context[0], one.context[0]);
+});
+
+function readMediaFailedTrace(): Array<{
+  turn: string;
+  kind: string;
+  name: string;
+  data: Record<string, unknown>;
+}> {
+  const dir = join(root, "data", "trace");
+  if (!existsSync(dir)) return [];
+  const out: Array<{
+    turn: string;
+    kind: string;
+    name: string;
+    data: Record<string, unknown>;
+  }> = [];
+  for (const name of readdirSync(dir)) {
+    for (const line of readFileSync(join(dir, name), "utf8")
+      .split("\n")
+      .filter(Boolean)) {
+      const parsed = JSON.parse(line) as {
+        turn: string;
+        kind: string;
+        name: string;
+        data: Record<string, unknown>;
+      };
+      if (parsed.kind === "inbound" && parsed.name === "media.failed") {
+        out.push(parsed);
+      }
+    }
+  }
+  return out;
+}
+
+await test("бюджет скачивания строго короче окна прямого приёма моста (issue #421)", () => {
+  assert.equal(media.DOWNLOAD_ATTEMPT_TIMEOUT_MS, 20_000);
+  assert.equal(media.DOWNLOAD_MAX_ATTEMPTS, 3);
+  assert.equal(media.DOWNLOAD_BUDGET_MS, 60_000);
+  assert.ok(
+    media.DOWNLOAD_BUDGET_MS < TELEGRAM_DIRECT_ACCEPTANCE_TIMEOUT_MS,
+    "общий бюджет скачивания обязан укладываться в срок прямого приёма",
+  );
+});
+
+function mockAttemptTimeouts(
+  t: {
+    after: (fn: () => void) => void;
+    mock: {
+      method: (
+        obj: typeof AbortSignal,
+        name: "timeout",
+        impl: (ms: number) => AbortSignal,
+      ) => unknown;
+    };
+  },
+  delayMs = 15,
+): number[] {
+  const deadlines: number[] = [];
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    deadlines.push(ms);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(
+        new DOMException(
+          "The operation was aborted due to timeout",
+          "TimeoutError",
+        ),
+      );
+    }, delayMs);
+    timers.push(timer);
+    return controller.signal;
+  });
+  t.after(() => {
+    for (const timer of timers) clearTimeout(timer);
+  });
+  return deadlines;
+}
+
+function abortErrorOf(signal: AbortSignal | null | undefined): Error {
+  return signal?.reason instanceof Error ? signal.reason : new Error("aborted");
+}
+
+await test("временное зависание скачивания повторяется и доводит файл без ошибки владельцу", async (t) => {
+  const deadlines = mockAttemptTimeouts(t, 15);
+  let downloadAttempts = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (_input, init) => {
+    downloadAttempts += 1;
+    if (downloadAttempts === 1) {
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(abortErrorOf(init.signal)),
+          { once: true },
+        );
+      });
+    }
+    return Promise.resolve(new Response(new Uint8Array([1, 2, 3])));
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const { calls, effects } = harness();
+  const part = await media.processMediaPart(
+    effects,
+    { message_id: 30, chat: { id: 7 } },
+    photo(),
+  );
+
+  assert.equal(part.kind, "context");
+  assert.equal(downloadAttempts, 2);
+  assert.deepEqual(deadlines, [20_000, 20_000]);
+  assert.equal(calls.sent.length, 0);
+});
+
+await test("постоянное зависание укладывается в 3×20 с, шлёт одно предупреждение и пишет inbound/media.failed в trace", async (t) => {
+  mkdirSync(join(root, "data"), { recursive: true });
+  const beforeTrace = readMediaFailedTrace().length;
+  const deadlines = mockAttemptTimeouts(t, 15);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (_input, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        "abort",
+        () => reject(abortErrorOf(init.signal)),
+        { once: true },
+      );
+    });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const item = photo();
+  const { calls, effects } = harness();
+  const part = await media.processMediaPart(
+    effects,
+    { message_id: 31, chat: { id: 7 } },
+    item,
+  );
+
+  assert.equal(part.kind, "error");
+  assert.deepEqual(deadlines, [20_000, 20_000, 20_000]);
+  assert.equal(calls.sent.length, 1);
+  assert.match(
+    calls.sent[0],
+    /Couldn't process the entry: Telegram did not return the file after 3 attempts \(20s each\)\. Please send it again\./u,
+  );
+  const afterTrace = readMediaFailedTrace().slice(beforeTrace);
+  assert.equal(afterTrace.length, 1);
+  assert.equal(afterTrace[0].turn, "tg:7:31");
+  assert.equal(afterTrace[0].data.tag, "photo");
+  assert.equal(afterTrace[0].data.fileId, item.fileId);
+  assert.equal(afterTrace[0].data.stage, "download");
+  assert.equal(afterTrace[0].data.attempts, 3);
+  assert.equal(afterTrace[0].data.transient, true);
+  assert.equal(afterTrace[0].data.timedOut, true);
+  assert.equal(afterTrace[0].data.budgetMs, 60_000);
+});
+
+await test("общий бюджет пачки ограничивает суммарное ожидание 60 с и шлёт не больше одного предупреждения", async (t) => {
+  mkdirSync(join(root, "data"), { recursive: true });
+  const beforeTrace = readMediaFailedTrace().length;
+  const deadlines = mockAttemptTimeouts(t, 15);
+  let getFileCalls = 0;
+  const { calls, effects } = harness({
+    request: (_method, _body, options) => {
+      getFileCalls += 1;
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener(
+          "abort",
+          () => reject(abortErrorOf(options.signal)),
+          { once: true },
+        );
+      });
+    },
+  });
+
+  const budget = media.createTelegramMediaBudget({ turnKey: "tg:7:32" });
+  const first = await media.processMediaPart(
+    effects,
+    { message_id: 32, chat: { id: 7 } },
+    photo(),
+    { budget },
+  );
+  const second = await media.processMediaPart(
+    effects,
+    { message_id: 33, chat: { id: 7 } },
+    photo(),
+    { budget },
+  );
+
+  assert.equal(first.kind, "error");
+  assert.equal(second.kind, "error");
+  assert.equal(
+    getFileCalls,
+    3,
+    "второй файл не должен тратить сеть сверх 60 с",
+  );
+  assert.deepEqual(deadlines, [20_000, 20_000, 20_000]);
+  assert.equal(calls.sent.length, 1, "одно предупреждение на всю пачку");
+  const afterTrace = readMediaFailedTrace().slice(beforeTrace);
+  assert.equal(afterTrace.length, 2);
+  assert.equal(afterTrace[0].data.stage, "getFile");
+  assert.equal(afterTrace[0].data.attempts, 3);
+  assert.equal(afterTrace[1].data.stage, "budget");
+  assert.equal(afterTrace[1].data.attempts, 0);
+  assert.equal(afterTrace[1].turn, "tg:7:32");
+});
+
+await test("постоянный HTTP 4xx не повторяется, временный 408/429/5xx повторяется до 3 раз (fast-check seed 20261215)", async (t) => {
+  await fc.assert(
+    fc.asyncProperty(fc.integer({ min: 400, max: 599 }), async (status) => {
+      const expectedTransient =
+        status === 408 || status === 429 || status >= 500;
+      assert.equal(media.isTransientTelegramStatus(status), expectedTransient);
+      let attempts = 0;
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = () => {
+        attempts += 1;
+        return Promise.resolve(new Response("err", { status }));
+      };
+      try {
+        const { effects } = harness();
+        const part = await media.processMediaPart(
+          effects,
+          { message_id: 40, chat: { id: 7 } },
+          photo(),
+        );
+        assert.equal(part.kind, "error");
+        assert.equal(
+          attempts,
+          expectedTransient ? media.DOWNLOAD_MAX_ATTEMPTS : 1,
+          `status=${status}`,
+        );
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    }),
+    { seed: 20261215, numRuns: 30 },
+  );
+  void t;
 });

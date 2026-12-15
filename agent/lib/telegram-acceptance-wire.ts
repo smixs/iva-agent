@@ -11,6 +11,9 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 
 export const TELEGRAM_ACCEPTANCE_ROUTE = "/eve/v1/telegram/accepted";
 export const TELEGRAM_ACCEPTANCE_KIND_HEADER = "x-iva-telegram-acceptance";
+// Срок прямого приёма хода в Bridge по умолчанию: единая точка для poller/config.ts и
+// общего бюджета скачивания медиа в agent/lib/telegram-media.ts (issue #421).
+export const TELEGRAM_DIRECT_ACCEPTANCE_TIMEOUT_MS = 90_000;
 // Ответ на сообщение закрытой сессии нельзя доставить как input response.
 // Bridge узнаёт этот класс по заголовку и хоронит апдейт вместо ретрая.
 export const TELEGRAM_CLOSED_SESSION_KIND = "closed-session";
