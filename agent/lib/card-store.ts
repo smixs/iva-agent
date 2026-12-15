@@ -1390,6 +1390,25 @@ function cardAction(
 
 const LOCK_STALE_MS = 15_000;
 
+const lockTurns = new Map<string, Promise<void>>();
+
+function serializedLock<T>(
+  lock: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const before = lockTurns.get(lock) ?? Promise.resolve();
+  const queued = before.then(task, task);
+  const tail = queued.then(
+    () => undefined,
+    () => undefined,
+  );
+  lockTurns.set(lock, tail);
+  void tail.then(() => {
+    if (lockTurns.get(lock) === tail) lockTurns.delete(lock);
+  });
+  return queued;
+}
+
 /** Лок карточки — каталог `<карточка>.lock` рядом с ней. Занятая карточка это внятная
  * ошибка для модели, а не тихая перезапись чужой правки. Ждём, отпуская event loop: под
  * этим локом идёт ещё и коммит правки, а синхронное ожидание заморозило бы его. */
@@ -1400,12 +1419,15 @@ export async function withCardLock<T>(
   work: () => Promise<T>,
 ): Promise<T> {
   mkdirSync(join(vault, "cards"), { recursive: true });
-  const release = await acquireLock(join(vault, "cards", ".write_card"));
-  try {
-    return await work();
-  } finally {
-    release();
-  }
+  const file = join(vault, "cards", ".write_card");
+  return await serializedLock(`${file}.lock`, async () => {
+    const release = await acquireLock(file);
+    try {
+      return await work();
+    } finally {
+      release();
+    }
+  });
 }
 
 export async function acquireLock(

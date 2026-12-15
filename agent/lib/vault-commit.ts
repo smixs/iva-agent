@@ -21,7 +21,6 @@
 // называет вызывающий, который свой vault уже разрешил.
 import { execFile } from "node:child_process";
 import {
-  copyFileSync,
   lstatSync,
   mkdtempSync,
   readFileSync,
@@ -376,6 +375,31 @@ async function commitTree(
   return await git([...IVA_IDENTITY, ...args], vault, message);
 }
 
+type HeadSnapshot = {
+  readonly error: GitRun | null;
+  readonly snapshot: string;
+  readonly tree: string;
+};
+
+/** Снимок HEAD и дерево этого же снимка одним процессом. Пустой репозиторий — не ошибка;
+ * а вот HEAD, который нашёлся, но не дал дерево, — повреждение, и начальным коммитом его
+ * не маскируем. */
+async function headSnapshot(vault: string): Promise<HeadSnapshot> {
+  const run = await git(["rev-parse", "HEAD", "HEAD^{tree}"], vault);
+  const lines = run.out.trim().split("\n").filter(Boolean);
+  const object = /^[0-9a-f]{40}$/u;
+  if (
+    run.code === 0 &&
+    lines.length === 2 &&
+    object.test(lines[0]) &&
+    object.test(lines[1])
+  )
+    return { error: null, snapshot: lines[0], tree: lines[1] };
+  if (run.code === 0 || object.test(lines[0] ?? ""))
+    return { error: run, snapshot: "", tree: "" };
+  return { error: null, snapshot: "", tree: "" };
+}
+
 /** Коммит ровно тех блобов, что лежат в индексе по нашим путям; от Ивы, если в vault нет
  * identity владельца. `commit -- <пути>` перечитал бы рабочее дерево, и файл, выросший после
  * проверки размера, ушёл бы в коммит; коммит без путей забрал бы весь индекс, а он общий с
@@ -398,32 +422,27 @@ async function commitWith(
   const dir = mkdtempSync(join(tmpdir(), "iva-vault-index-"));
   const index = join(dir, "index");
   try {
-    const places = await git(
+    const placesRun = git(
       ["rev-parse", "--git-path", "hooks", "--git-path", "COMMIT_EDITMSG"],
       vault,
     );
+    const firstHead = headSnapshot(vault);
+    const places = await placesRun;
     if (places.code !== 0) return places;
     const [hooks, messageFile] = places.out
       .split("\n")
       .map((path) => resolve(vault, path.trim()));
-    const shared = await git(["rev-parse", "--git-path", "index"], vault);
-    if (shared.code !== 0) return shared;
-    try {
-      copyFileSync(resolve(vault, shared.out.trim()), index);
-    } catch (error) {
-      return { code: 1, err: String(error), out: "", timeout: false };
-    }
     let text = message;
     for (let attempt = 1; ; attempt += 1) {
-      const head = await git(["rev-parse", "-q", "--verify", "HEAD"], vault);
-      const snapshot = head.code === 0 ? head.out.trim() : "";
-      const parent = snapshot
-        ? await git(
-            ["rev-parse", "-q", "--verify", `${snapshot}^{tree}`],
+      const head = attempt === 1 ? await firstHead : await headSnapshot(vault);
+      if (head.error !== null) return head.error;
+      const { snapshot, tree: parentTree } = head;
+      const heldRun = snapshot
+        ? git(
+            ["ls-tree", "-r", "-z", "--name-only", snapshot, "--", ...paths],
             vault,
           )
-        : undefined;
-      if (parent !== undefined && parent.code !== 0) return parent;
+        : Promise.resolve({ code: 0, err: "", out: "", timeout: false });
       const read = await git(
         ["read-tree", ...(snapshot ? ["--reset", snapshot] : ["--empty"])],
         vault,
@@ -433,13 +452,9 @@ async function commitWith(
       if (read.code !== 0) return read;
       // Как `commit -- <пути>`: всё, что HEAD держит под нашими путями, сменяется записями
       // общего индекса (путь-каталог - его файлами); нет записи - это удаление. Блоб больше
-      // порога не идёт, его прежняя версия остаётся.
-      const held = await git(
-        ["ls-files", "-z", "--", ...paths],
-        vault,
-        undefined,
-        index,
-      );
+      // порога не идёт, его прежняя версия остаётся. Список читается из снимка HEAD параллельно
+      // с read-tree: обе команды смотрят один и тот же snapshot, а не подвижный HEAD.
+      const held = await heldRun;
       if (held.code !== 0) return held;
       const payload = [
         ...held.out
@@ -463,7 +478,7 @@ async function commitWith(
       }
       const tree = await git(["write-tree"], vault, undefined, index);
       if (tree.code !== 0) return tree;
-      if (parent !== undefined && parent.out.trim() === tree.out.trim())
+      if (parentTree !== "" && parentTree === tree.out.trim())
         return NOTHING_TO_COMMIT_RUN;
       if (attempt === 1) {
         const checked = await messageWithHooks(
@@ -730,13 +745,8 @@ async function commitFitting(
   const repo = await checkRepository(vault);
   if (repo.kind === "skip")
     return { ok: true, committed: false, reason: repo.reason };
-  const before = await indexEntries(vault, paths);
-  if (before === null)
-    return { ok: false, reason: "не удалось прочитать индекс vault" };
-  // Ignore исключает только новые файлы. Уже взятый под git файл остаётся в истории,
-  // даже если владелец позже исключил его родительский каталог (git 2.52 отказывает
-  // обычному add такого пути). -f получает только точные пути, уже лежащие в индексе.
-  const deleted = await git(
+  const beforeRun = indexEntries(vault, paths);
+  const deletedRun = git(
     [
       "diff",
       "--cached",
@@ -748,6 +758,23 @@ async function commitFitting(
     ],
     vault,
   );
+  // check-ignore читает имена, не pathspec: эта команда не поддерживает
+  // GIT_LITERAL_PATHSPECS. NUL-stdin сохраняет переводы строк и имена с глобами.
+  const ignoredRun = git(
+    ["--no-literal-pathspecs", "check-ignore", "-z", "--stdin"],
+    vault,
+    `${paths.join("\0")}\0`,
+  );
+  const [before, deleted, ignored] = await Promise.all([
+    beforeRun,
+    deletedRun,
+    ignoredRun,
+  ]);
+  if (before === null)
+    return { ok: false, reason: "не удалось прочитать индекс vault" };
+  // Ignore исключает только новые файлы. Уже взятый под git файл остаётся в истории,
+  // даже если владелец позже исключил его родительский каталог (git 2.52 отказывает
+  // обычному add такого пути). -f получает только точные пути, уже лежащие в индексе.
   if (deleted.code !== 0) return { ok: false, reason: reasonOf(deleted) };
   const removed = new Set(deleted.out.split("\0").filter(Boolean));
   const tracked = paths.filter((path) => before.has(path));
@@ -758,18 +785,10 @@ async function commitFitting(
   const untracked = paths.filter(
     (path) => !before.has(path) && !deleting.has(path),
   );
-  // check-ignore читает имена, не pathspec: эта команда не поддерживает
-  // GIT_LITERAL_PATHSPECS. NUL-stdin сохраняет переводы строк и имена с глобами.
-  const ignored = untracked.length
-    ? await git(
-        ["--no-literal-pathspecs", "check-ignore", "-z", "--stdin"],
-        vault,
-        `${untracked.join("\0")}\0`,
-      )
-    : { code: 1, out: "", err: "", timeout: false };
   if (ignored.code !== 0 && ignored.code !== 1)
     return { ok: false, reason: reasonOf(ignored) };
-  const skipped = ignored.out.split("\0").filter(Boolean);
+  const ignoredNames = new Set(ignored.out.split("\0").filter(Boolean));
+  const skipped = untracked.filter((path) => ignoredNames.has(path));
   const excluded = new Set(skipped);
   const included = untracked.filter((path) => !excluded.has(path));
   const accepted = [...tracked, ...deletions, ...included];

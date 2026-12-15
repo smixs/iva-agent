@@ -284,6 +284,45 @@ test("двадцать параллельных правок разных кар
   assert.equal(trySh(["fsck", "--no-progress"], vault).length >= 0, true);
 });
 
+test("медленный git под замком не теряет параллельные правки разных карточек", async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "iva-slow-git-"));
+  t.after(() => rmSync(bin, { force: true, recursive: true }));
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh
+if [ "$1" = "update-ref" ]; then
+  count="$(dirname "$0")/count"
+  n=0
+  [ -f "$count" ] && n=$(cat "$count")
+  n=$((n + 1))
+  echo "$n" >"$count"
+  [ "$n" -le 12 ] && sleep 0.3
+fi
+exec /usr/bin/git "$@"
+`,
+  );
+  chmodSync(join(bin, "git"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => {
+    process.env.PATH = path;
+  });
+
+  const vault = makeVault(t);
+  const titles = Array.from({ length: 20 }, (_, index) => `Медленная-${index}`);
+  const results = await Promise.all(
+    titles.map((title, index) =>
+      tool.card(card({ body: `Факт ${index}.`, title })),
+    ),
+  );
+  assert.deepEqual(
+    results.filter((result) => !result.ok).map((result) => result.error),
+    [],
+  );
+  assert.equal(subjects(vault).length, 20);
+  assert.equal(porcelain(vault), "");
+});
+
 test("пять параллельных правок одной карточки не теряют ни одну", async (t) => {
   const vault = makeVault(t);
   await tool.card(card({ title: "Одна" }));
