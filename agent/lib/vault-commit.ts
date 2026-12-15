@@ -21,7 +21,6 @@
 // называет вызывающий, который свой vault уже разрешил.
 import { execFile } from "node:child_process";
 import {
-  copyFileSync,
   lstatSync,
   mkdtempSync,
   readFileSync,
@@ -70,9 +69,12 @@ const LOG_PREFIX = "[vault-commit]";
 export const VAULT_BLOB_LIMIT_BYTES = 90 * 1024 * 1024;
 /** Бит записи индекса: файл добавлен без содержимого (`git add -N`). */
 const INTENT_TO_ADD = 0x2000_0000;
-/** Пустой блоб: с ним в индексе лежит и `add -N`, и честно застейдженный пустой файл. */
-const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-const ZERO_OBJECT = "0".repeat(40);
+type ObjectIds = {
+  readonly emptyBlob: string;
+  readonly zero: string;
+};
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const objectIdsByVault = new Map<string, ObjectIds>();
 /** Сколько раз снимок HEAD пересобирается, если другой писатель сдвинул HEAD между снимком и
  * записью: за это время успевает пройти соседский коммит. */
 const HEAD_MOVES = 3;
@@ -376,6 +378,30 @@ async function commitTree(
   return await git([...IVA_IDENTITY, ...args], vault, message);
 }
 
+type HeadSnapshot = {
+  readonly error: GitRun | null;
+  readonly snapshot: string;
+  readonly tree: string;
+};
+
+/** Снимок HEAD и дерево этого же снимка одним процессом. Пустой репозиторий — не ошибка;
+ * а вот HEAD, который нашёлся, но не дал дерево, — повреждение, и начальным коммитом его
+ * не маскируем. */
+async function headSnapshot(vault: string): Promise<HeadSnapshot> {
+  const run = await git(["rev-parse", "HEAD", "HEAD^{tree}"], vault);
+  const lines = run.out.trim().split("\n").filter(Boolean);
+  if (
+    run.code === 0 &&
+    lines.length === 2 &&
+    OBJECT_ID.test(lines[0]) &&
+    OBJECT_ID.test(lines[1])
+  )
+    return { error: null, snapshot: lines[0], tree: lines[1] };
+  if (run.code === 0 || OBJECT_ID.test(lines[0] ?? ""))
+    return { error: run, snapshot: "", tree: "" };
+  return { error: null, snapshot: "", tree: "" };
+}
+
 /** Коммит ровно тех блобов, что лежат в индексе по нашим путям; от Ивы, если в vault нет
  * identity владельца. `commit -- <пути>` перечитал бы рабочее дерево, и файл, выросший после
  * проверки размера, ушёл бы в коммит; коммит без путей забрал бы весь индекс, а он общий с
@@ -394,36 +420,32 @@ async function commitWith(
   paths: readonly string[],
   staged: ReadonlyMap<string, StagedBlob>,
   oversize: ReadonlySet<string>,
+  ids: ObjectIds,
 ): Promise<GitRun> {
   const dir = mkdtempSync(join(tmpdir(), "iva-vault-index-"));
   const index = join(dir, "index");
   try {
-    const places = await git(
+    const placesRun = git(
       ["rev-parse", "--git-path", "hooks", "--git-path", "COMMIT_EDITMSG"],
       vault,
     );
+    const firstHead = headSnapshot(vault);
+    const places = await placesRun;
     if (places.code !== 0) return places;
     const [hooks, messageFile] = places.out
       .split("\n")
       .map((path) => resolve(vault, path.trim()));
-    const shared = await git(["rev-parse", "--git-path", "index"], vault);
-    if (shared.code !== 0) return shared;
-    try {
-      copyFileSync(resolve(vault, shared.out.trim()), index);
-    } catch (error) {
-      return { code: 1, err: String(error), out: "", timeout: false };
-    }
     let text = message;
     for (let attempt = 1; ; attempt += 1) {
-      const head = await git(["rev-parse", "-q", "--verify", "HEAD"], vault);
-      const snapshot = head.code === 0 ? head.out.trim() : "";
-      const parent = snapshot
-        ? await git(
-            ["rev-parse", "-q", "--verify", `${snapshot}^{tree}`],
+      const head = attempt === 1 ? await firstHead : await headSnapshot(vault);
+      if (head.error !== null) return head.error;
+      const { snapshot, tree: parentTree } = head;
+      const heldRun = snapshot
+        ? git(
+            ["ls-tree", "-r", "-z", "--name-only", snapshot, "--", ...paths],
             vault,
           )
-        : undefined;
-      if (parent !== undefined && parent.code !== 0) return parent;
+        : Promise.resolve({ code: 0, err: "", out: "", timeout: false });
       const read = await git(
         ["read-tree", ...(snapshot ? ["--reset", snapshot] : ["--empty"])],
         vault,
@@ -433,19 +455,15 @@ async function commitWith(
       if (read.code !== 0) return read;
       // Как `commit -- <пути>`: всё, что HEAD держит под нашими путями, сменяется записями
       // общего индекса (путь-каталог - его файлами); нет записи - это удаление. Блоб больше
-      // порога не идёт, его прежняя версия остаётся.
-      const held = await git(
-        ["ls-files", "-z", "--", ...paths],
-        vault,
-        undefined,
-        index,
-      );
+      // порога не идёт, его прежняя версия остаётся. Список читается из снимка HEAD параллельно
+      // с read-tree: обе команды смотрят один и тот же snapshot, а не подвижный HEAD.
+      const held = await heldRun;
       if (held.code !== 0) return held;
       const payload = [
         ...held.out
           .split("\0")
           .filter((path) => path && !oversize.has(path))
-          .map((path) => `0 ${ZERO_OBJECT}\t${path}\0`),
+          .map((path) => `0 ${ids.zero}\t${path}\0`),
         ...[...staged]
           .filter(([path]) => !oversize.has(path))
           .map(([, blob]) => `${blob.record}\0`),
@@ -463,7 +481,7 @@ async function commitWith(
       }
       const tree = await git(["write-tree"], vault, undefined, index);
       if (tree.code !== 0) return tree;
-      if (parent !== undefined && parent.out.trim() === tree.out.trim())
+      if (parentTree !== "" && parentTree === tree.out.trim())
         return NOTHING_TO_COMMIT_RUN;
       if (attempt === 1) {
         const checked = await messageWithHooks(
@@ -487,7 +505,7 @@ async function commitWith(
           `commit${snapshot ? "" : " (initial)"}: ${text.split("\n")[0]}`,
           "HEAD",
           made.out.trim(),
-          snapshot || ZERO_OBJECT,
+          snapshot || ids.zero,
         ],
         vault,
       );
@@ -562,6 +580,17 @@ async function checkRepository(vault: string): Promise<RepoCheck> {
   return { kind: "skip", reason: `репозиторий выше vault: ${owner}` };
 }
 
+async function objectIds(vault: string): Promise<ObjectIds | null> {
+  const cached = objectIdsByVault.get(vault);
+  if (cached !== undefined) return cached;
+  const run = await git(["hash-object", "--stdin"], vault, "");
+  const emptyBlob = run.out.trim();
+  if (run.code !== 0 || !OBJECT_ID.test(emptyBlob)) return null;
+  const ids = { emptyBlob, zero: "0".repeat(emptyBlob.length) };
+  objectIdsByVault.set(vault, ids);
+  return ids;
+}
+
 /** Запись индекса по нашему пути в снимке: что вернуть, если коммит не состоялся. */
 type IndexEntry = {
   readonly intentToAdd: boolean;
@@ -588,6 +617,7 @@ async function markedIntentToAdd(
 async function indexEntries(
   vault: string,
   paths: readonly string[],
+  ids: ObjectIds,
 ): Promise<Map<string, IndexEntry> | null> {
   const run = await git(["ls-files", "-s", "-z", "--", ...paths], vault);
   if (run.code !== 0) return null;
@@ -598,7 +628,7 @@ async function indexEntries(
     const path = record.slice(tab + 1);
     const object = record.slice(0, tab).split(" ")[1];
     const empty =
-      object === EMPTY_BLOB && (await markedIntentToAdd(vault, path));
+      object === ids.emptyBlob && (await markedIntentToAdd(vault, path));
     entries.set(path, { intentToAdd: empty, record });
   }
   return entries;
@@ -653,6 +683,7 @@ async function restoreIndex(
   vault: string,
   paths: readonly string[],
   before: ReadonlyMap<string, IndexEntry>,
+  ids: ObjectIds,
 ): Promise<void> {
   const payload: string[] = [];
   const intent: string[] = [];
@@ -664,7 +695,7 @@ async function restoreIndex(
     if (entry !== undefined && !entry.intentToAdd)
       payload.push(`${entry.record}\0`);
     else {
-      payload.push(`0 ${ZERO_OBJECT}\t${path}\0`);
+      payload.push(`0 ${ids.zero}\t${path}\0`);
       if (entry !== undefined) intent.push(path);
     }
   }
@@ -730,13 +761,11 @@ async function commitFitting(
   const repo = await checkRepository(vault);
   if (repo.kind === "skip")
     return { ok: true, committed: false, reason: repo.reason };
-  const before = await indexEntries(vault, paths);
-  if (before === null)
-    return { ok: false, reason: "не удалось прочитать индекс vault" };
-  // Ignore исключает только новые файлы. Уже взятый под git файл остаётся в истории,
-  // даже если владелец позже исключил его родительский каталог (git 2.52 отказывает
-  // обычному add такого пути). -f получает только точные пути, уже лежащие в индексе.
-  const deleted = await git(
+  const ids = await objectIds(vault);
+  if (ids === null)
+    return { ok: false, reason: "не удалось определить формат объектов vault" };
+  const beforeRun = indexEntries(vault, paths, ids);
+  const deletedRun = git(
     [
       "diff",
       "--cached",
@@ -748,6 +777,23 @@ async function commitFitting(
     ],
     vault,
   );
+  // check-ignore читает имена, не pathspec: эта команда не поддерживает
+  // GIT_LITERAL_PATHSPECS. NUL-stdin сохраняет переводы строк и имена с глобами.
+  const ignoredRun = git(
+    ["--no-literal-pathspecs", "check-ignore", "-z", "--stdin"],
+    vault,
+    `${paths.join("\0")}\0`,
+  );
+  const [before, deleted, ignored] = await Promise.all([
+    beforeRun,
+    deletedRun,
+    ignoredRun,
+  ]);
+  if (before === null)
+    return { ok: false, reason: "не удалось прочитать индекс vault" };
+  // Ignore исключает только новые файлы. Уже взятый под git файл остаётся в истории,
+  // даже если владелец позже исключил его родительский каталог (git 2.52 отказывает
+  // обычному add такого пути). -f получает только точные пути, уже лежащие в индексе.
   if (deleted.code !== 0) return { ok: false, reason: reasonOf(deleted) };
   const removed = new Set(deleted.out.split("\0").filter(Boolean));
   const tracked = paths.filter((path) => before.has(path));
@@ -758,18 +804,10 @@ async function commitFitting(
   const untracked = paths.filter(
     (path) => !before.has(path) && !deleting.has(path),
   );
-  // check-ignore читает имена, не pathspec: эта команда не поддерживает
-  // GIT_LITERAL_PATHSPECS. NUL-stdin сохраняет переводы строк и имена с глобами.
-  const ignored = untracked.length
-    ? await git(
-        ["--no-literal-pathspecs", "check-ignore", "-z", "--stdin"],
-        vault,
-        `${untracked.join("\0")}\0`,
-      )
-    : { code: 1, out: "", err: "", timeout: false };
   if (ignored.code !== 0 && ignored.code !== 1)
     return { ok: false, reason: reasonOf(ignored) };
-  const skipped = ignored.out.split("\0").filter(Boolean);
+  const ignoredNames = new Set(ignored.out.split("\0").filter(Boolean));
+  const skipped = untracked.filter((path) => ignoredNames.has(path));
   const excluded = new Set(skipped);
   const included = untracked.filter((path) => !excluded.has(path));
   const accepted = [...tracked, ...deletions, ...included];
@@ -790,20 +828,20 @@ async function commitFitting(
   if (staged.code !== 0) {
     // `git add` стейджит часть путей до отказа (игнорируемый путь, пропавший путь), поэтому
     // индекс возвращается и здесь, а не только на отказе коммита.
-    await restoreIndex(vault, accepted, before);
+    await restoreIndex(vault, accepted, before, ids);
     return { ok: false, reason: reasonOf(staged) };
   }
   // Размер решается по блобу, который git прочитал: блоб больше порога снимается с индекса
   // к прежней записи, а коммит берёт ровно остальные блобы (`specs/BrainOversize.tla`: Store).
   const blobs = await stagedBlobs(vault, accepted);
   if (blobs === null) {
-    await restoreIndex(vault, accepted, before);
+    await restoreIndex(vault, accepted, before, ids);
     return { ok: false, reason: "не удалось прочитать индекс vault" };
   }
   const oversize = [...blobs]
     .filter(([, blob]) => blob.bytes > VAULT_BLOB_LIMIT_BYTES)
     .map(([path]) => path);
-  if (oversize.length) await restoreIndex(vault, oversize, before);
+  if (oversize.length) await restoreIndex(vault, oversize, before, ids);
   const going = accepted.filter((path) => !oversize.includes(path));
   const extra = {
     ...(skipped.length ? { skipped } : {}),
@@ -811,12 +849,12 @@ async function commitFitting(
   };
   if (!going.length) return { ok: true, committed: false, ...extra };
   const committed = await withIndexRetry(vault, () =>
-    commitWith(vault, message, going, blobs, new Set(oversize)),
+    commitWith(vault, message, going, blobs, new Set(oversize), ids),
   );
   if (committed.code === 0) return { ok: true, committed: true, ...extra };
   // Коммит не состоялся (hook, отказ git): бросок не должен остаться в индексе, иначе его
   // подметёт чужой коммит или следующий наш.
-  await restoreIndex(vault, going, before);
+  await restoreIndex(vault, going, before, ids);
   // Правка не изменила ни одного байта - коммитить нечего, и это не отказ.
   if (NOTHING_TO_COMMIT.test(detail(committed)))
     return { ok: true, committed: false, ...extra };
