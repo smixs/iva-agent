@@ -2224,8 +2224,10 @@ test("a plugin with code is copied into the version, built and mounted", async (
   );
   assert.match(
     mount,
-    /export default extension\(readPluginConfig\("trace"\)\);/u,
+    /^const loaded = extension\(readPluginConfig\("trace"\)\);$/mu,
   );
+  assert.match(mount, /^export default loaded;$/mu);
+  assert.doesNotMatch(mount, /"level"/u);
   // Its own dependencies and its own extension build, in that order, in its folder;
   // the agent build comes after both.
   const version = `versions/${outcome.version}`;

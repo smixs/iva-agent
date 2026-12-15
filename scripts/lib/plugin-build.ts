@@ -442,10 +442,13 @@ export async function codePlugins(dataDir: string): Promise<CodePlugins> {
 }
 
 /**
- * The generated mount: what makes eve load the plugin's extension. eve reads it
- * statically for the package specifier and evaluates it at start, so the shape is its
- * (`export default <name>(...)` with a matching import), and the config is a call
- * rather than a value - the owner's settings are not the version's to bake in.
+ * The generated mount: what makes eve load the plugin's extension. During build, eve
+ * reads the first import specifier statically to locate the plugin manifest; at start,
+ * `loadAgentApp` imports the module's default export. The mount calls
+ * `const loaded = extension(readPluginConfig(...))`, registers optional `outboundText`
+ * and `responseStyleHint` handlers on `loaded`, and ends with `export default loaded;`.
+ * The config is a call rather than a value - the owner's settings are not the version's
+ * to bake in.
  *
  * The specifiers are held in variables so that this file contains no `import ... from
  * "..."` of its own to be mistaken for one: the walks that read the tree for its
