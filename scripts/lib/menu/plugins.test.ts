@@ -230,6 +230,36 @@ async function writeCodeOnlyPlugin(dataDir: string, trusted: boolean) {
   });
 }
 
+test("Plugins returns from a plugin card to the list, while Refresh keeps the card", async () => {
+  const { dataDir, menu, lastText } = setupMenuEnv();
+  await writeDemoPlugin(dataDir, true);
+  const st = await menu.open(10, "42");
+  const tap = (data: string) =>
+    menu.onCallback({
+      id: `cb-${data}`,
+      from: { id: "42" },
+      message: { chat: { id: 10, type: "private" }, message_id: st.msgId! },
+      data,
+    });
+
+  await tap("iva_menu:plg:o");
+  const list = lastText();
+  assert.match(list, /iva_menu:plg:p:demo/);
+  await tap("iva_menu:plg:p:demo");
+  assert.match(lastText(), /iva_menu:plg:o/);
+  await tap("iva_menu:plg:o");
+  assert.equal(lastText(), list);
+
+  await tap("iva_menu:plg:p:demo");
+  assert.match(lastText(), /iva_menu:plg:rf/);
+  await tap("iva_menu:plg:rf");
+  assert.match(lastText(), /iva_menu:plg:en:0/);
+  st.awaitText = { kind: "plgfield", secret: false };
+  await tap("iva_menu:plg:o");
+  assert.equal(st.awaitText, null);
+  assert.equal(lastText(), list);
+});
+
 test("untrusted plugin discloses commands and refuses to run status/actions until trusted", async () => {
   const { dataDir, menu, lastText } = setupMenuEnv();
   await writeDemoPlugin(dataDir, false);
