@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -589,6 +591,93 @@ test("buildAcpMcpServerSpecs includes iva-tools with zero tokens, includes trust
   assert.deepEqual(
     withoutIva.map((spec) => spec.name),
     ["weather-forecast"],
+  );
+});
+
+test("buildAcpMcpServerSpecs skips direct stdio when the plugin HTTP proxy /health is alive and falls back when stopped (#437)", async (t) => {
+  const root = makeTempWorkspace("iva-acp-specs-proxy-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const dataDir = join(root, "data");
+  const vaultDir = join(root, "vault");
+  mkdirSync(join(dataDir, "custom", "plugins"), { recursive: true });
+  mkdirSync(vaultDir, { recursive: true });
+
+  writeValidPlugin(dataDir, "chrome-browser", {
+    chrome: {
+      type: "stdio",
+      command: "./bin/server.mjs",
+      args: ["--profile", "${PLUGIN_DATA}/profile"],
+    },
+  });
+
+  // Start a loopback HTTP server mimicking services/mcp-proxy/proxy.ts /health.
+  const healthServer = createServer((req, res) => {
+    if (req.url === "/health" && req.method === "GET") {
+      res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) =>
+    healthServer.listen(0, "127.0.0.1", resolve),
+  );
+  let serverOpen = true;
+  t.after(async () => {
+    if (serverOpen) {
+      healthServer.closeAllConnections();
+      await new Promise<void>((resolve) => healthServer.close(() => resolve()));
+    }
+  });
+  const { port } = healthServer.address() as AddressInfo;
+
+  writeFileSync(
+    join(dataDir, "custom", "plugins.json"),
+    JSON.stringify({
+      marketplaces: [],
+      plugins: [
+        {
+          name: "chrome-browser",
+          source: "local",
+          ref: "",
+          sha: "",
+          digest: "",
+          enabled: true,
+          trusted: true,
+          installedAt: "2026-12-15T00:00:00Z",
+          mcp: { chrome: { port } },
+        },
+      ],
+    }),
+    "utf8",
+  );
+
+  // Live proxy: omit direct stdio entry so agy does not spawn a second plugin process.
+  const withLiveProxy = await buildAcpMcpServerSpecs({
+    ivaRoot: root,
+    dataDir,
+    vaultDir,
+  });
+  assert.deepEqual(
+    withLiveProxy.map((spec) => spec.name),
+    ["iva-tools"],
+  );
+
+  // Stopped proxy: fall back to direct stdio.
+  healthServer.closeAllConnections();
+  await new Promise<void>((resolve) => healthServer.close(() => resolve()));
+  serverOpen = false;
+
+  const withoutLiveProxy = await buildAcpMcpServerSpecs({
+    ivaRoot: root,
+    dataDir,
+    vaultDir,
+  });
+  assert.deepEqual(
+    withoutLiveProxy.map((spec) => spec.name),
+    ["iva-tools", "chrome-browser-chrome"],
   );
 });
 

@@ -990,6 +990,23 @@ function foldConnectionPart(part: string): string {
     .replace(/^-+|-+$/gu, "");
 }
 
+const PLUGIN_PROXY_HEALTH_TIMEOUT_MS = 1_500;
+
+async function isPluginProxyHealthy(port: number): Promise<boolean> {
+  try {
+    const answer = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(PLUGIN_PROXY_HEALTH_TIMEOUT_MS),
+    });
+    if (!answer.ok) return false;
+    const body: unknown = await answer.json();
+    return (
+      typeof body === "object" && body !== null && "ok" in body && !!body.ok
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveAntigravityMcpServers(
   env: NodeJS.ProcessEnv,
 ): Promise<AcpMcpServer[]> {
@@ -1013,6 +1030,14 @@ export async function resolveAntigravityMcpServers(
       const fileEnv = readPluginEnv(entry.name, data);
       for (const [serverName, declared] of Object.entries(report.mcp)) {
         if (declared.type !== "stdio") continue;
+        // When the permanent HTTP MCP proxy (`iva-mcp-<plugin>-<server>.service`) is
+        // already alive on its assigned loopback port, route through Tool Broker instead
+        // of spawning a second competing stdio process (issue #437). Direct stdio stays
+        // the fallback when no proxy is running.
+        const proxyPort = entry.mcp?.[serverName]?.port;
+        if (proxyPort !== undefined && (await isPluginProxyHealthy(proxyPort))) {
+          continue;
+        }
         const command = declared.command.startsWith("./")
           ? join(pRoot, declared.command)
           : declared.command;
@@ -1039,8 +1064,8 @@ export async function resolveAntigravityMcpServers(
             value,
           })),
         });
-        // This stdio MCP plugin is already exposed directly to ACP; tell the broker
-        // bridge to omit its generated HTTP-proxy twin (`mcp-<plugin>--<server>`).
+        // This stdio MCP plugin is exposed directly to ACP (fallback without live proxy);
+        // tell the broker bridge to omit its generated HTTP-proxy twin (`mcp-<plugin>--<server>`).
         const pluginPart = foldConnectionPart(entry.name);
         const serverPart = foldConnectionPart(serverName);
         if (pluginPart && serverPart) {

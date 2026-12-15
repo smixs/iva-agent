@@ -22,17 +22,19 @@
 \*
 \* Fault-injection switches (all FALSE in the passing config; each negative config sets
 \* exactly one to TRUE to verify TLC catches the corresponding invariant violation):
-\*   SkipSessionLock     bypass per-session serialization -> violates SingleActiveTurn
-\*   SkipResumeFallback  do not fall back to `session/new` on stale id -> violates NoStuckOnStaleResume
-\*   SkipCancelCleanup   settle cancel without cleaning up the active prompt -> violates NoOrphanAfterCancel
+\*   SkipSessionLock      bypass per-session serialization -> violates SingleActiveTurn
+\*   SkipResumeFallback   do not fall back to `session/new` on stale id -> violates NoStuckOnStaleResume
+\*   SkipCancelCleanup    settle cancel without cleaning up the active prompt -> violates NoOrphanAfterCancel
+\*   AllowDualStdioPlugin spawn direct stdio plugin even when HTTP proxy is live (#437) -> violates SinglePluginOwner
 EXTENDS Naturals
 
 CONSTANTS
   SkipSessionLock,
   SkipResumeFallback,
-  SkipCancelCleanup
+  SkipCancelCleanup,
+  AllowDualStdioPlugin
 
-ASSUME {SkipSessionLock, SkipResumeFallback, SkipCancelCleanup} \subseteq BOOLEAN
+ASSUME {SkipSessionLock, SkipResumeFallback, SkipCancelCleanup, AllowDualStdioPlugin} \subseteq BOOLEAN
 
 Sessions == {"s1", "s2"}
 MaxTurns == 3
@@ -46,10 +48,17 @@ VARIABLES
   cancelPending, \* [Sessions -> BOOLEAN] cancellation requested, awaiting settlement
   orphan,        \* [Sessions -> BOOLEAN] turn abandoned running after cancel settled
   stuck,         \* [Sessions -> BOOLEAN] session permanently wedged on stale ACP id
-  turns,         \* [Sessions -> 0..MaxTurns] bounded turn counter per session
-  crashes        \* 0..MaxCrashes bounded child crash/kill counter
+  turns,           \* [Sessions -> 0..MaxTurns] bounded turn counter per session
+  crashes,         \* 0..MaxCrashes bounded child crash/kill counter
+  proxyLive,       \* BOOLEAN: external `iva-mcp-*` HTTP proxy unit is alive on loopback
+  pluginTransport  \* "none" | "proxy" | "stdio" | "both" (issue #437: "both" = dual spawn)
 
-vars == <<proc, mapping, active, turnPhase, cancelPending, orphan, stuck, turns, crashes>>
+vars == <<proc, mapping, active, turnPhase, cancelPending, orphan, stuck, turns, crashes, proxyLive, pluginTransport>>
+
+NextPluginTransport ==
+  IF proxyLive
+  THEN IF AllowDualStdioPlugin THEN "both" ELSE "proxy"
+  ELSE "stdio"
 
 Init ==
   /\ proc = "down"
@@ -61,11 +70,17 @@ Init ==
   /\ stuck = [s \in Sessions |-> FALSE]
   /\ turns = [s \in Sessions |-> 0]
   /\ crashes = 0
+  /\ proxyLive \in BOOLEAN
+  /\ pluginTransport = "none"
 
 StartProcess ==
   /\ proc \in {"down", "crashed"}
   /\ proc' = "ready"
-  /\ UNCHANGED <<mapping, active, turnPhase, cancelPending, orphan, stuck, turns, crashes>>
+  /\ UNCHANGED <<mapping, active, turnPhase, cancelPending, orphan, stuck, turns, crashes, proxyLive, pluginTransport>>
+
+ToggleProxy ==
+  /\ proxyLive' = ~proxyLive
+  /\ UNCHANGED <<proc, mapping, active, turnPhase, cancelPending, orphan, stuck, turns, crashes, pluginTransport>>
 
 CrashProcess ==
   /\ proc = "ready"
@@ -77,7 +92,8 @@ CrashProcess ==
   /\ cancelPending' = [s \in Sessions |-> FALSE]
   /\ orphan' = [s \in Sessions |-> FALSE]
   /\ mapping' = [s \in Sessions |-> IF mapping[s] = "valid" THEN "stale" ELSE mapping[s]]
-  /\ UNCHANGED <<stuck, turns>>
+  /\ pluginTransport' = "none"
+  /\ UNCHANGED <<stuck, turns, proxyLive>>
 
 ExpireMapping(s) ==
   /\ proc = "ready"
@@ -85,7 +101,7 @@ ExpireMapping(s) ==
   /\ active[s] = 0
   /\ mapping[s] = "valid"
   /\ mapping' = [mapping EXCEPT ![s] = "stale"]
-  /\ UNCHANGED <<proc, active, turnPhase, cancelPending, orphan, stuck, turns, crashes>>
+  /\ UNCHANGED <<proc, active, turnPhase, cancelPending, orphan, stuck, turns, crashes, proxyLive, pluginTransport>>
 
 StartTurn(s) ==
   /\ proc = "ready"
@@ -97,11 +113,12 @@ StartTurn(s) ==
   /\ turns' = [turns EXCEPT ![s] = @ + 1]
   /\ IF mapping[s] \in {"valid", "stale"} /\ turnPhase[s] = "idle"
      THEN /\ turnPhase' = [turnPhase EXCEPT ![s] = "resuming"]
-          /\ UNCHANGED <<mapping, active>>
+          /\ UNCHANGED <<mapping, active, pluginTransport>>
      ELSE /\ mapping' = [mapping EXCEPT ![s] = "valid"]
           /\ turnPhase' = [turnPhase EXCEPT ![s] = "prompting"]
           /\ active' = [active EXCEPT ![s] = @ + 1]
-  /\ UNCHANGED <<proc, cancelPending, orphan, stuck, crashes>>
+          /\ pluginTransport' = NextPluginTransport
+  /\ UNCHANGED <<proc, cancelPending, orphan, stuck, crashes, proxyLive>>
 
 ResumeOk(s) ==
   /\ proc = "ready"
@@ -110,7 +127,7 @@ ResumeOk(s) ==
   /\ active[s] < 2
   /\ turnPhase' = [turnPhase EXCEPT ![s] = "prompting"]
   /\ active' = [active EXCEPT ![s] = @ + 1]
-  /\ UNCHANGED <<proc, mapping, cancelPending, orphan, stuck, turns, crashes>>
+  /\ UNCHANGED <<proc, mapping, cancelPending, orphan, stuck, turns, crashes, proxyLive, pluginTransport>>
 
 ResumeFail(s) ==
   /\ proc = "ready"
@@ -119,18 +136,19 @@ ResumeFail(s) ==
   /\ IF SkipResumeFallback
      THEN /\ stuck' = [stuck EXCEPT ![s] = TRUE]
           /\ turnPhase' = [turnPhase EXCEPT ![s] = "idle"]
-          /\ UNCHANGED <<mapping, active>>
+          /\ UNCHANGED <<mapping, active, pluginTransport>>
      ELSE /\ mapping' = [mapping EXCEPT ![s] = "valid"]
           /\ turnPhase' = [turnPhase EXCEPT ![s] = "prompting"]
           /\ active' = [active EXCEPT ![s] = @ + 1]
+          /\ pluginTransport' = NextPluginTransport
           /\ UNCHANGED stuck
-  /\ UNCHANGED <<proc, cancelPending, orphan, turns, crashes>>
+  /\ UNCHANGED <<proc, cancelPending, orphan, turns, crashes, proxyLive>>
 
 CancelResuming(s) ==
   /\ proc = "ready"
   /\ turnPhase[s] = "resuming"
   /\ turnPhase' = [turnPhase EXCEPT ![s] = "idle"]
-  /\ UNCHANGED <<proc, mapping, active, cancelPending, orphan, stuck, turns, crashes>>
+  /\ UNCHANGED <<proc, mapping, active, cancelPending, orphan, stuck, turns, crashes, proxyLive, pluginTransport>>
 
 CompleteTurn(s) ==
   /\ proc = "ready"
@@ -138,7 +156,7 @@ CompleteTurn(s) ==
   /\ active[s] > 0
   /\ active' = [active EXCEPT ![s] = @ - 1]
   /\ turnPhase' = [turnPhase EXCEPT ![s] = IF active[s] = 1 THEN "idle" ELSE "prompting"]
-  /\ UNCHANGED <<proc, mapping, cancelPending, orphan, stuck, turns, crashes>>
+  /\ UNCHANGED <<proc, mapping, cancelPending, orphan, stuck, turns, crashes, proxyLive, pluginTransport>>
 
 CancelTurn(s) ==
   /\ proc = "ready"
@@ -147,7 +165,7 @@ CancelTurn(s) ==
   /\ ~cancelPending[s]
   /\ turnPhase' = [turnPhase EXCEPT ![s] = "cancelling"]
   /\ cancelPending' = [cancelPending EXCEPT ![s] = TRUE]
-  /\ UNCHANGED <<proc, mapping, active, orphan, stuck, turns, crashes>>
+  /\ UNCHANGED <<proc, mapping, active, orphan, stuck, turns, crashes, proxyLive, pluginTransport>>
 
 SettleCancel(s) ==
   /\ proc = "ready"
@@ -160,7 +178,7 @@ SettleCancel(s) ==
           /\ UNCHANGED active
      ELSE /\ active' = [active EXCEPT ![s] = 0]
           /\ UNCHANGED orphan
-  /\ UNCHANGED <<proc, mapping, stuck, turns, crashes>>
+  /\ UNCHANGED <<proc, mapping, stuck, turns, crashes, proxyLive, pluginTransport>>
 
 CancelTimeoutKill(s) ==
   /\ proc = "ready"
@@ -174,10 +192,12 @@ CancelTimeoutKill(s) ==
   /\ turnPhase' = [x \in Sessions |-> "idle"]
   /\ cancelPending' = [x \in Sessions |-> FALSE]
   /\ mapping' = [x \in Sessions |-> IF mapping[x] = "valid" THEN "stale" ELSE mapping[x]]
-  /\ UNCHANGED <<orphan, stuck, turns>>
+  /\ pluginTransport' = "none"
+  /\ UNCHANGED <<orphan, stuck, turns, proxyLive>>
 
 Next ==
   \/ StartProcess
+  \/ ToggleProxy
   \/ CrashProcess
   \/ \E s \in Sessions :
        \/ ExpireMapping(s)
@@ -202,6 +222,8 @@ TypeOK ==
   /\ stuck \in [Sessions -> BOOLEAN]
   /\ turns \in [Sessions -> 0..MaxTurns]
   /\ crashes \in 0..MaxCrashes
+  /\ proxyLive \in BOOLEAN
+  /\ pluginTransport \in {"none", "proxy", "stdio", "both"}
 
 SingleActiveTurn ==
   \A s \in Sessions : active[s] <= 1
@@ -216,5 +238,8 @@ NoOrphanAfterCancel ==
 
 ProcessDownHasNoActiveTurn ==
   proc # "ready" => \A s \in Sessions : active[s] = 0 /\ ~cancelPending[s]
+
+SinglePluginOwner ==
+  pluginTransport # "both"
 
 ====

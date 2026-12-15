@@ -16,6 +16,13 @@ const SPILL_HEAD_CHARS = 8_000;
 const SPILL_TAIL_CHARS = 3_000;
 const TOOL_OUTPUT_SPILL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
+// agy acp 1.5.x packs MCP tool schemas smallest-first into a ~62KB eager budget and
+// drops overflow tools as unknown. In compact (ACP) mode keep per-connection and total
+// eager schemas well under that limit, deferring large catalogs (e.g. 111-tool
+// telegram-userbot ≈ 54KB) to on-demand connection_search + connection_call (issue #437).
+const COMPACT_MAX_CONNECTION_SCHEMA_BYTES = 16_000;
+const COMPACT_MAX_TOTAL_SCHEMA_BYTES = 32_000;
+
 function cleanupToolOutputSpills(spillDir: string): number {
   const cutoff = Date.now() - TOOL_OUTPUT_SPILL_RETENTION_MS;
   let entries;
@@ -127,6 +134,8 @@ const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   todo: "Maintain a session checklist surviving compaction (list, set, add, done).",
   connection_search:
     "Search connected MCP integrations (like telegram-userbot or plugins) by query to discover available tools.",
+  connection_call:
+    "Call any MCP connection tool found via connection_search (name='connection__<server>__<tool>', arguments={...}).",
   ask_question:
     "Ask the user a structured question with optional buttons and wait for their reply.",
   bash: "Run a shell command on the host machine.",
@@ -149,6 +158,23 @@ const COMPACT_STRIP_SCHEMA_KEYS = new Set([
   "exclusiveMaximum",
   "additionalProperties",
 ]);
+
+function compactToolSpecBytes(spec: CompactToolSpec): number {
+  return Buffer.byteLength(
+    JSON.stringify({
+      name: spec.name,
+      description: spec.description,
+      parameters: spec.inputSchema,
+    }),
+    "utf8",
+  );
+}
+
+function formatDeferredConnectionHint(entries: readonly string[]): string {
+  const joined = entries.join(", ");
+  const summary = joined.length > 100 ? `${joined.slice(0, 99)}…` : joined;
+  return `Search MCP tools (on-demand: ${summary}) to get names & schemas; call via connection_call.`;
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -491,20 +517,88 @@ export class ToolBroker {
       if (fitsNameLimit(spec.name)) specs.push(spec);
     }
 
-    // Connected MCP tools (telegram-userbot, remote HTTP plugins, etc.).
+    const connectionCallSpec: CompactToolSpec = {
+      name: "connection_call",
+      description: COMPACT_DESCRIPTIONS.connection_call,
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          arguments: { type: "object" },
+        },
+        required: ["name"],
+      },
+    };
+
+    // Connected MCP tools (telegram-userbot, plugin proxies, remote HTTP plugins).
     // Connections already declared directly to ACP (`excludeConnections`) are omitted
     // to prevent duplicate tool catalogs and eviction of core Iva tools.
+    type ConnectionCandidate = {
+      readonly serverName: string;
+      readonly totalCount: number;
+      readonly specs: CompactToolSpec[];
+      readonly bytes: number;
+    };
+    const candidates: ConnectionCandidate[] = [];
     for (const server of this.mcpServers.values()) {
       if (excludedConnections.has(server.name)) continue;
       const mcpTools = await server.listTools();
+      if (mcpTools.length === 0) continue;
+      const connSpecs: CompactToolSpec[] = [];
       for (const mt of mcpTools) {
         if (!fitsNameLimit(mt.qualifiedName)) continue;
-        specs.push({
+        const target = compact ? connSpecs : specs;
+        target.push({
           name: mt.qualifiedName,
           description: compact ? mt.description.slice(0, 180) : mt.description,
           inputSchema: compact ? (compactSchemaNode(mt.inputSchema) as Record<string, unknown>) : mt.inputSchema,
         });
       }
+      if (compact) {
+        candidates.push({
+          serverName: server.name,
+          totalCount: mcpTools.length,
+          specs: connSpecs,
+          bytes: connSpecs.reduce((sum, spec) => sum + compactToolSpecBytes(spec), 0),
+        });
+      }
+    }
+    if (!candidates.length) return specs;
+
+    // Smallest connections pack eagerly first so large catalogs (e.g. 111-tool
+    // telegram-userbot) never evict core tools or smaller connections; overflow
+    // connections and overlong tool names remain reachable via connection_search
+    // + connection_call.
+    candidates.sort((a, b) => a.bytes - b.bytes || a.serverName.localeCompare(b.serverName));
+    let usedBytes = specs.reduce(
+      (sum, spec) => sum + compactToolSpecBytes(spec), compactToolSpecBytes(connectionCallSpec),
+    );
+    const deferredEntries: string[] = [];
+    for (const candidate of candidates) {
+      const fitsConnectionBudget =
+        candidate.specs.length > 0 &&
+        candidate.bytes <= COMPACT_MAX_CONNECTION_SCHEMA_BYTES &&
+        usedBytes + candidate.bytes <= COMPACT_MAX_TOTAL_SCHEMA_BYTES;
+      if (fitsConnectionBudget) {
+        specs.push(...candidate.specs);
+        usedBytes += candidate.bytes;
+        const omitted = candidate.totalCount - candidate.specs.length;
+        if (omitted) deferredEntries.push(`${candidate.serverName} (+${omitted} long)`);
+      } else {
+        deferredEntries.push(`${candidate.serverName} (${candidate.totalCount})`);
+      }
+    }
+
+    if (deferredEntries.length && fitsNameLimit(connectionCallSpec.name)) {
+      const searchIndex = specs.findIndex((spec) => spec.name === "connection_search");
+      if (searchIndex !== -1) {
+        const search = specs[searchIndex];
+        const hint = { ...search, description: formatDeferredConnectionHint(deferredEntries) };
+        if (usedBytes - compactToolSpecBytes(search) + compactToolSpecBytes(hint) <= COMPACT_MAX_TOTAL_SCHEMA_BYTES) {
+          specs[searchIndex] = hint;
+        }
+      }
+      specs.push(connectionCallSpec);
     }
 
     return specs;
@@ -696,32 +790,29 @@ export class ToolBroker {
       });
     }
 
+    if (toolName === "connection_call") {
+      const args = isRecord(rawArgs) ? rawArgs : {};
+      const targetName = typeof args.name === "string" ? args.name.trim() : "";
+      if (!targetName) {
+        throw new Error(
+          'connection_call requires a non-empty "name" (e.g. connection__<server>__<tool>). Call connection_search first to discover tool names.',
+        );
+      }
+      const mcpTarget = await this.resolveMcpTool(targetName);
+      if (!mcpTarget) {
+        throw new Error(
+          `MCP connection tool "${targetName}" not found. Call connection_search first to get the exact connection__<server>__<tool> name.`,
+        );
+      }
+      const toolArgs = isRecord(args.arguments) ? args.arguments : {};
+      return this.invokeMcpTarget(grant, targetName, mcpTarget, toolArgs, callId);
+    }
+
     // Connected MCP tool: connection__<server>__<tool>
     const mcpTarget = await this.resolveMcpTool(toolName);
     if (mcpTarget) {
       const args = isRecord(rawArgs) ? rawArgs : {};
-      const invoke = (
-        targetTool: string = mcpTarget.remoteTool,
-        targetArgs: Record<string, unknown> = args,
-      ) =>
-        mcpTarget.server.callTool(
-          targetTool,
-          targetArgs,
-          grant.abortController.signal,
-        );
-      if (this.mcpToolExecutor) {
-        return this.mcpToolExecutor({
-          connectionName: mcpTarget.server.name,
-          remoteTool: mcpTarget.remoteTool,
-          qualifiedName: toolName,
-          args,
-          grant,
-          callId,
-          server: mcpTarget.server,
-          invoke,
-        });
-      }
-      return invoke();
+      return this.invokeMcpTarget(grant, toolName, mcpTarget, args, callId);
     }
 
     const tool = this.tools.get(toolName);
@@ -749,6 +840,37 @@ export class ToolBroker {
       });
     }
     return tool.execute(validated, ctx);
+  }
+
+  private invokeMcpTarget(
+    grant: TurnBrokerGrant,
+    qualifiedName: string,
+    mcpTarget: { readonly server: ConnectedMcpServer; readonly remoteTool: string },
+    args: Record<string, unknown>,
+    callId: string,
+  ): Promise<unknown> {
+    const invoke = (
+      targetTool: string = mcpTarget.remoteTool,
+      targetArgs: Record<string, unknown> = args,
+    ) =>
+      mcpTarget.server.callTool(
+        targetTool,
+        targetArgs,
+        grant.abortController.signal,
+      );
+    if (this.mcpToolExecutor) {
+      return this.mcpToolExecutor({
+        connectionName: mcpTarget.server.name,
+        remoteTool: mcpTarget.remoteTool,
+        qualifiedName,
+        args,
+        grant,
+        callId,
+        server: mcpTarget.server,
+        invoke,
+      });
+    }
+    return invoke();
   }
 
   private async resolveMcpTool(
