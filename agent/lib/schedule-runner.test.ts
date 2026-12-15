@@ -233,12 +233,14 @@ void test("lockPath given: the spawned command is flock-wrapped in the documente
     },
   });
 
-  assert.equal(
-    seen!.cmd,
-    process.platform === "darwin" ? "/usr/bin/lockf" : "flock",
-  );
+  const nativeLock =
+    process.platform === "darwin" && existsSync("/usr/bin/lockf");
+  if (nativeLock) assert.equal(seen!.cmd, "/usr/bin/lockf");
+  else if (process.platform === "darwin")
+    assert.match(seen!.cmd, /(?:^|\/)flock$/u);
+  else assert.equal(seen!.cmd, "flock");
   assert.deepEqual(seen!.args, [
-    process.platform === "darwin" ? "-t" : "-w",
+    nativeLock ? "-t" : "-w",
     // Above the job timeout on purpose: a queued rollup must WAIT for .memory.lock, not
     // give up on the night while the previous period is still holding it.
     "3900",

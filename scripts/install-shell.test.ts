@@ -508,6 +508,7 @@ chmodSync(RECORDER_PATH, 0o755);
 // the network. A test suite must not run either.
 for (const name of [
   "loginctl",
+  "flock",
   "uv",
   "dpkg",
   "gh",
@@ -2878,13 +2879,41 @@ void test("updater GWS path rejects corrupt bytes before npm and removes its dow
 
 void test("Darwin installer uses brew and launchd without swap or linger", (t) => {
   const world = createWorld(t);
-  const result = world.run({ env: { IVA_TEST_OS: "Darwin" } });
+  const result = world.run({
+    env: {
+      IVA_TEST_OS: "Darwin",
+      IVA_TEST_MISSING_COMMANDS:
+        "/usr/bin/lockf /opt/homebrew/bin/flock /usr/local/bin/flock",
+    },
+  });
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /brew install flock/u);
   assert.match(world.calls(), /launchctl print gui\//u);
   assert.doesNotMatch(world.calls(), /loginctl|swapon|mkswap|apt-get|dnf/u);
   assert.match(result.stdout, /iva logs -f/u);
   assert.match(result.stdout, /Mac is on, awake/u);
 });
+
+void test("Darwin installer warns but continues without lockf or flock", (t) => {
+  const world = createWorld(t);
+  writeFileSync(join(world.install, ".env"), MINIMAL_ENV);
+  const result = world.run({
+    env: {
+      IVA_TEST_OS: "Darwin",
+      IVA_TEST_MISSING_COMMANDS:
+        "/usr/bin/lockf /opt/homebrew/bin/flock /usr/local/bin/flock flock",
+    },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /! .*brew install flock/u);
+  assert.doesNotMatch(
+    result.stdout,
+    /Bot enabled and online|The bot is ready/u,
+  );
+  assert.match(world.calls(), /^iva _activate-units$/mu);
+  assert.doesNotMatch(world.calls(), /brew install flock|curl -s --config -/u);
+});
+
 void test("Darwin installer stops without a GUI login or Homebrew", (t) => {
   for (const env of [
     { IVA_TEST_OS: "Darwin", IVA_TEST_GUI: "0", IVA_TEST_MISSING_COMMANDS: "" },

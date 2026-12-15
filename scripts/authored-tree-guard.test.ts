@@ -167,6 +167,7 @@ test("the authored tree has only its explicit shared-package edges", () => {
       "agent/lib/eve-auth.ts -> ../../packages/telegram-bots/index.ts",
       "agent/lib/job-facts.ts -> ../../packages/guards/index.ts",
       "agent/lib/job-facts.ts -> ../../packages/secret-redaction/index.ts",
+      "agent/lib/lock-command.ts -> ../../packages/lock-command/index.ts",
       "agent/lib/model-auth-alert.ts -> ../../packages/alert-state/index.ts",
       "agent/lib/model-auth-alert.ts -> ../../packages/timezone/index.ts",
       "agent/lib/model-auth-state.ts -> ../../packages/alert-state/index.ts",

@@ -96,7 +96,10 @@ function installDoctorVersion(
   return dir;
 }
 
-async function doctorOutput(root: string): Promise<{
+async function doctorOutput(
+  root: string,
+  dependencies: Parameters<typeof createDoctorCommand>[2] = {},
+): Promise<{
   events: Array<[string, string]>;
   summaryLogs: unknown[][];
 }> {
@@ -115,9 +118,31 @@ async function doctorOutput(root: string): Promise<{
     nodeVersion: "24.19.0",
     log: (...args) => summaryLogs.push(args),
     exit: () => undefined,
+    ...dependencies,
   })();
   return { events, summaryLogs };
 }
+
+test("doctor warns only on Macs missing both lockf and flock", async (t) => {
+  const root = await sandbox(t);
+  for (const [platform, installed] of [
+    ["darwin", ""],
+    ["darwin", "/usr/bin/lockf"],
+    ["darwin", "/opt/homebrew/bin/flock"],
+    ["linux", ""],
+  ] as const) {
+    const { events } = await doctorOutput(root, {
+      platform,
+      lockExecutable: (file) => file === installed,
+    });
+    assert.deepEqual(
+      events
+        .filter(([, line]) => line.includes("brew install flock"))
+        .map(([level]) => level),
+      platform === "darwin" && !installed ? ["warn"] : [],
+    );
+  }
+});
 
 test("doctor explains a Google CLI GLIBC failure and prints the pinned repair command", async (t) => {
   const root = await sandbox(t);
