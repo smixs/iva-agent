@@ -41,7 +41,7 @@ VARIABLES
   refusedLive,     \* a call made while its turn was live and not cancelled was answered 401
   lateRun,         \* a tool started executing after its turn was cancelled or ended
   listed,          \* listed[i]: ACP tools/list ran with compact budget in turn i
-  deferredCapable, \* deferredCapable[i]: connection_call is exposed for deferred oversized connections
+  deferredCapable, \* deferredCapable[i]: tools are eager or reachable through connection_call
   schemaOverflow   \* compact tools/list exceeded ACP eager budget (issue #437 mutant)
 
 vars == <<ph, g, exp, aborted, clock, calls, todo, addedIn, refusedLive, lateRun, listed, deferredCapable, schemaOverflow>>
@@ -122,18 +122,26 @@ TodoAdd(i) ==
 \* POST /iva/v1/broker/tools/list in compact ACP mode (issue #437): oversized connections
 \* (e.g. 111-tool telegram-userbot) are deferred to on-demand connection_search + connection_call
 \* so total schemas stay inside agy's eager budget without evicting other connections.
-\* Mutant eager-overflow dumps all schemas eagerly, overflowing the budget.
+\* In decimal KB, pack a small connection first; the next catalog may fit both
+\* limits, exceed the remaining space, or exceed the per-connection limit.
+\* The mutant sends every catalog eagerly. Check the resulting size, not the switch.
 AcpListTools(i) ==
   /\ ph[i] = "live"
   /\ g[i] = "valid"
   /\ ~aborted[i]
   /\ ~listed[i]
   /\ listed' = [listed EXCEPT ![i] = TRUE]
-  /\ IF Mutant = "eager-overflow"
-     THEN /\ schemaOverflow' = TRUE
-          /\ UNCHANGED deferredCapable
-     ELSE /\ deferredCapable' = [deferredCapable EXCEPT ![i] = TRUE]
-          /\ UNCHANGED schemaOverflow
+  /\ \E coreKB \in {6, 12}, catalogKB \in {8, 16, 54, 75} :
+       LET smallKB == 6
+           callKB == 1
+           otherServersKB == 30  \* leave the rest of agy's 62KB to direct MCP servers
+           baseKB == coreKB + smallKB
+           eager == Mutant = "eager-overflow" \/
+                    (catalogKB <= 16 /\ baseKB + catalogKB + callKB <= 32)
+           exposeCall == ~eager
+           sentKB == baseKB + (IF eager THEN catalogKB ELSE 0) + (IF exposeCall THEN callKB ELSE 0)
+       IN /\ schemaOverflow' = (schemaOverflow \/ sentKB + otherServersKB > 62)
+          /\ deferredCapable' = [deferredCapable EXCEPT ![i] = (eager \/ exposeCall)]
   /\ UNCHANGED <<ph, g, exp, aborted, clock, calls, todo, addedIn, refusedLive, lateRun>>
 
 \* POST /iva/v1/broker/tools/call with the token of turn i: verifyGrant. The ACP agent holds

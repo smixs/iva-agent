@@ -20,8 +20,8 @@ const TOOL_OUTPUT_SPILL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 // drops overflow tools as unknown. In compact (ACP) mode keep per-connection and total
 // eager schemas well under that limit, deferring large catalogs (e.g. 111-tool
 // telegram-userbot ≈ 54KB) to on-demand connection_search + connection_call (issue #437).
-export const COMPACT_MAX_CONNECTION_SCHEMA_BYTES = 16_000;
-export const COMPACT_MAX_TOTAL_SCHEMA_BYTES = 32_000;
+const COMPACT_MAX_CONNECTION_SCHEMA_BYTES = 16_000;
+const COMPACT_MAX_TOTAL_SCHEMA_BYTES = 32_000;
 
 function cleanupToolOutputSpills(spillDir: string): number {
   const cutoff = Date.now() - TOOL_OUTPUT_SPILL_RETENTION_MS;
@@ -422,8 +422,6 @@ export class ToolBroker {
       readonly excludeNativeHostTools?: boolean;
       readonly excludeConnections?: readonly string[];
       readonly maxToolNameLength?: number;
-      readonly maxConnectionSchemaBytes?: number;
-      readonly maxTotalSchemaBytes?: number;
     } = {},
   ): Promise<CompactToolSpec[]> {
     const compact = options.compact === true;
@@ -439,22 +437,6 @@ export class ToolBroker {
       options.maxToolNameLength > 0
         ? Math.floor(options.maxToolNameLength)
         : undefined;
-    const maxConnBytes =
-      typeof options.maxConnectionSchemaBytes === "number" &&
-      Number.isFinite(options.maxConnectionSchemaBytes) &&
-      options.maxConnectionSchemaBytes >= 0
-        ? Math.floor(options.maxConnectionSchemaBytes)
-        : compact
-          ? COMPACT_MAX_CONNECTION_SCHEMA_BYTES
-          : undefined;
-    const maxTotalBytes =
-      typeof options.maxTotalSchemaBytes === "number" &&
-      Number.isFinite(options.maxTotalSchemaBytes) &&
-      options.maxTotalSchemaBytes >= 0
-        ? Math.floor(options.maxTotalSchemaBytes)
-        : compact
-          ? COMPACT_MAX_TOTAL_SCHEMA_BYTES
-          : undefined;
     const fitsNameLimit = (name: string): boolean =>
       maxNameLen === undefined || name.length <= maxNameLen;
     const specs: CompactToolSpec[] = [];
@@ -554,7 +536,6 @@ export class ToolBroker {
     type ConnectionCandidate = {
       readonly serverName: string;
       readonly totalCount: number;
-      readonly omittedLongCount: number;
       readonly specs: CompactToolSpec[];
       readonly bytes: number;
     };
@@ -564,76 +545,58 @@ export class ToolBroker {
       const mcpTools = await server.listTools();
       if (mcpTools.length === 0) continue;
       const connSpecs: CompactToolSpec[] = [];
-      let omittedLongCount = 0;
       for (const mt of mcpTools) {
-        if (!fitsNameLimit(mt.qualifiedName)) {
-          omittedLongCount += 1;
-          continue;
-        }
-        connSpecs.push({
+        if (!fitsNameLimit(mt.qualifiedName)) continue;
+        const target = compact ? connSpecs : specs;
+        target.push({
           name: mt.qualifiedName,
           description: compact ? mt.description.slice(0, 180) : mt.description,
           inputSchema: compact ? (compactSchemaNode(mt.inputSchema) as Record<string, unknown>) : mt.inputSchema,
         });
       }
-      const bytes = connSpecs.reduce((sum, spec) => sum + compactToolSpecBytes(spec), 0);
-      candidates.push({
-        serverName: server.name,
-        totalCount: mcpTools.length,
-        omittedLongCount,
-        specs: connSpecs,
-        bytes,
-      });
-    }
-
-    if (maxConnBytes === undefined && maxTotalBytes === undefined) {
-      for (const candidate of candidates) {
-        specs.push(...candidate.specs);
+      if (compact) {
+        candidates.push({
+          serverName: server.name,
+          totalCount: mcpTools.length,
+          specs: connSpecs,
+          bytes: connSpecs.reduce((sum, spec) => sum + compactToolSpecBytes(spec), 0),
+        });
       }
-      return specs;
     }
+    if (!candidates.length) return specs;
 
     // Smallest connections pack eagerly first so large catalogs (e.g. 111-tool
     // telegram-userbot) never evict core tools or smaller connections; overflow
     // connections and overlong tool names remain reachable via connection_search
     // + connection_call.
-    const sortedCandidates = [...candidates].sort(
-      (a, b) => a.bytes - b.bytes || a.serverName.localeCompare(b.serverName),
+    candidates.sort((a, b) => a.bytes - b.bytes || a.serverName.localeCompare(b.serverName));
+    let usedBytes = specs.reduce(
+      (sum, spec) => sum + compactToolSpecBytes(spec), compactToolSpecBytes(connectionCallSpec),
     );
-    const reservedForOnDemand =
-      (fitsNameLimit(connectionCallSpec.name) ? compactToolSpecBytes(connectionCallSpec) : 0) + 120;
-    let usedBytes =
-      specs.reduce((sum, spec) => sum + compactToolSpecBytes(spec), 0) + reservedForOnDemand;
     const deferredEntries: string[] = [];
-    let needsConnectionCall = false;
-
-    for (const candidate of sortedCandidates) {
-      if (candidate.omittedLongCount > 0) {
-        needsConnectionCall = true;
-      }
+    for (const candidate of candidates) {
       const fitsConnectionBudget =
         candidate.specs.length > 0 &&
-        (maxConnBytes === undefined || candidate.bytes <= maxConnBytes) &&
-        (maxTotalBytes === undefined || usedBytes + candidate.bytes <= maxTotalBytes);
+        candidate.bytes <= COMPACT_MAX_CONNECTION_SCHEMA_BYTES &&
+        usedBytes + candidate.bytes <= COMPACT_MAX_TOTAL_SCHEMA_BYTES;
       if (fitsConnectionBudget) {
         specs.push(...candidate.specs);
         usedBytes += candidate.bytes;
-        if (candidate.omittedLongCount > 0) {
-          deferredEntries.push(`${candidate.serverName} (+${candidate.omittedLongCount} long)`);
-        }
+        const omitted = candidate.totalCount - candidate.specs.length;
+        if (omitted) deferredEntries.push(`${candidate.serverName} (+${omitted} long)`);
       } else {
-        needsConnectionCall = true;
         deferredEntries.push(`${candidate.serverName} (${candidate.totalCount})`);
       }
     }
 
-    if (needsConnectionCall && fitsNameLimit(connectionCallSpec.name)) {
+    if (deferredEntries.length && fitsNameLimit(connectionCallSpec.name)) {
       const searchIndex = specs.findIndex((spec) => spec.name === "connection_search");
-      if (searchIndex !== -1 && deferredEntries.length > 0) {
-        specs[searchIndex] = {
-          ...specs[searchIndex],
-          description: formatDeferredConnectionHint(deferredEntries),
-        };
+      if (searchIndex !== -1) {
+        const search = specs[searchIndex];
+        const hint = { ...search, description: formatDeferredConnectionHint(deferredEntries) };
+        if (usedBytes - compactToolSpecBytes(search) + compactToolSpecBytes(hint) <= COMPACT_MAX_TOTAL_SCHEMA_BYTES) {
+          specs[searchIndex] = hint;
+        }
       }
       specs.push(connectionCallSpec);
     }

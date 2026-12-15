@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns test registrations. */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -23,7 +23,6 @@ import {
   startIvaServer,
 } from "../packages/iva-core/src/server.ts";
 import {
-  COMPACT_MAX_TOTAL_SCHEMA_BYTES,
   ToolBroker,
   type McpToolExecutionContext,
 } from "../packages/iva-core/src/tool-broker.ts";
@@ -47,6 +46,8 @@ const ACP_TOOL_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/u;
 // agy packs valid tools across ALL MCP servers in ascending serialized JSON size order up to
 // ~62,000 bytes and drops every remaining tool into executor_metadata (unknown tool on call).
 const AGY_EAGER_MCP_BUDGET_BYTES = 62_000;
+// Independent of the broker implementation so the same test runs on the pre-fix tree.
+const COMPACT_MAX_TOTAL_SCHEMA_BYTES = 32_000;
 
 function makeFakeMcpServer(
   connectionName: string,
@@ -663,25 +664,21 @@ test("#437: full stdio plugin with live HTTP proxy runs 1 process via broker and
       }),
   );
 
-  // 1. Live proxy: no direct stdio spec, no IVA_BROKER_EXCLUDE_CONNECTIONS.
-  assert.deepEqual(
-    liveSpecs.map((s) => s.name),
-    ["iva-tools"],
-  );
-  const ivaToolsLive = liveSpecs[0];
-  assert.equal(
-    ivaToolsLive.env.find((e) => e.name === "IVA_BROKER_EXCLUDE_CONNECTIONS"),
-    undefined,
-  );
-  for (const spec of liveSpecs) {
-    if (spec.name === "iva-tools") continue;
-    const child = spawn(spec.command, [...spec.args], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    await new Promise((r) => setTimeout(r, 150));
-    child.kill("SIGTERM");
-    await new Promise((r) => child.once("exit", r));
+  // Launch whatever direct specs ACP received. Wait for a real reply and EOF,
+  // not a sleep: the old implementation must record a second plugin PID.
+  function runDirectPlugins(specs: typeof liveSpecs) {
+    for (const spec of specs) {
+      if (spec.name === "iva-tools") continue;
+      const child = spawnSync(spec.command, spec.args, {
+        input: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
+        encoding: "utf8",
+        timeout: 5_000,
+      });
+      assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+      assert.match(child.stdout, /"list_pages"/u);
+    }
   }
+  runDirectPlugins(liveSpecs);
 
   // 2. End-to-end tool call through ToolBroker reaches the single proxy child PID,
   // including long-named tools (>50 chars with prefix) via connection_call.
@@ -707,6 +704,15 @@ test("#437: full stdio plugin with live HTTP proxy runs 1 process via broker and
     excludeNativeHostTools: true,
     maxToolNameLength: ACP_MAX_IVA_TOOL_NAME_LENGTH,
   });
+  const readPids = () => readFileSync(spawnLog, "utf8").trim().split("\n");
+  const pids = readPids();
+  t.diagnostic(`live proxy: ${pids.length} plugin process(es)`);
+  assert.equal(pids.length, 1, `expected 1 plugin process, got ${pids.length}`);
+  assert.deepEqual(liveSpecs.map((s) => s.name), ["iva-tools"]);
+  assert.equal(
+    liveSpecs[0].env.find((e) => e.name === "IVA_BROKER_EXCLUDE_CONNECTIONS"),
+    undefined,
+  );
   assert.ok(
     listed.some(
       (tool) =>
@@ -726,12 +732,8 @@ test("#437: full stdio plugin with live HTTP proxy runs 1 process via broker and
   const navPayload = JSON.parse(
     (navResult.output as { content: Array<{ text: string }> }).content[0].text,
   ) as { pid: number; tool: string; args: { url: string } };
-  const pids = readFileSync(spawnLog, "utf8")
-    .trim()
-    .split("\n")
-    .filter(Boolean);
-  assert.equal(pids.length, 1, `expected 1 plugin process, got ${pids.length}`);
   assert.equal(String(navPayload.pid), pids[0]);
+  assert.deepEqual(readPids(), pids);
   assert.equal(navPayload.tool, "navigate_page");
   assert.equal(navPayload.args.url, "https://example.invalid");
 
@@ -761,6 +763,8 @@ test("#437: full stdio plugin with live HTTP proxy runs 1 process via broker and
     (e) => e.name === "IVA_BROKER_EXCLUDE_CONNECTIONS",
   );
   assert.equal(excludeEnv?.value, "mcp-chrome-browser--chrome");
+  runDirectPlugins(fallbackSpecs);
+  assert.equal(readPids().length, 2, "one new stdio child after proxy shutdown");
 
   // Also verify closed port with no proxy running falls back cleanly.
   const deadPort = await closedLoopbackPort();
@@ -823,35 +827,19 @@ test("#437: 111-tool plugin stays within agy 62KB schema budget without evicting
   broker.registerMcpServer(makeUserbot111Server());
   broker.registerMcpServer(makeChromeConnectionServer("chrome"));
 
-  // Unbounded baseline (reproducing pre-fix eager dump): exceeds agy 62KB budget.
-  const unboundedTools = await broker.listTools({
-    compact: true,
-    excludeNativeHostTools: true,
-    maxToolNameLength: ACP_MAX_IVA_TOOL_NAME_LENGTH,
-    maxConnectionSchemaBytes: Number.MAX_SAFE_INTEGER,
-    maxTotalSchemaBytes: Number.MAX_SAFE_INTEGER,
-  });
-  const beforeBytes = totalSchemaBytes(unboundedTools);
-  assert.ok(
-    beforeBytes > AGY_EAGER_MCP_BUDGET_BYTES,
-    `expected unbounded 111-tool baseline > ${AGY_EAGER_MCP_BUDGET_BYTES}B, got ${beforeBytes}B`,
-  );
-
-  // Fixed compact ACP listing: stays well within 32KB (and 62KB agy budget) with zero evictions.
+  // Measure the actual ACP list on each revision without overriding the broker budget.
   const compactTools = await broker.listTools({
     compact: true,
     excludeNativeHostTools: true,
     maxToolNameLength: ACP_MAX_IVA_TOOL_NAME_LENGTH,
   });
   const afterBytes = totalSchemaBytes(compactTools);
-  assert.ok(
-    afterBytes <= COMPACT_MAX_TOTAL_SCHEMA_BYTES,
-    `compact ACP schemas ${afterBytes}B exceeded ${COMPACT_MAX_TOTAL_SCHEMA_BYTES}B (before=${beforeBytes}B)`,
-  );
+  t.diagnostic(`ACP: ${compactTools.length} schemas, ${afterBytes}B`);
   assert.ok(
     afterBytes < AGY_EAGER_MCP_BUDGET_BYTES,
     `compact ACP schemas ${afterBytes}B exceeded agy ${AGY_EAGER_MCP_BUDGET_BYTES}B budget`,
   );
+  assert.ok(afterBytes <= COMPACT_MAX_TOTAL_SCHEMA_BYTES);
 
   const packed = packAgyEagerBudget(
     compactTools.map((tool) => ({
