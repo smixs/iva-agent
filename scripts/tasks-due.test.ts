@@ -242,6 +242,64 @@ await test("update explicitly clears a deadline and accepts a previously absent 
   }
 });
 
+await test("update changes text and priority in place, keeping id, due and creation date", async () => {
+  reset([original()]);
+  const answer = await call({
+    action: "update",
+    id: 117,
+    text: "позвонить Ивану",
+    priority: "low",
+  });
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.deepEqual(read()[0], {
+    ...original(),
+    text: "позвонить Ивану",
+    priority: "low",
+  });
+  const both = await call({
+    action: "update",
+    id: 117,
+    text: "позвонить Ивану завтра",
+    due: "2026-09-24",
+    expectedDue: "завтра",
+  });
+  assert.equal(both.ok, true, JSON.stringify(both));
+  assert.equal(read()[0].text, "позвонить Ивану завтра");
+  assert.equal(read()[0].due, "2026-09-24");
+  const stale = await call({
+    action: "update",
+    id: 117,
+    text: "не должно записаться",
+    due: null,
+    expectedDue: "завтра",
+  });
+  assert.equal(stale.ok, false);
+  assert.equal(read()[0].text, "позвонить Ивану завтра");
+});
+
+await test("update rejects empty text without writing and still allows priority-only updates", async () => {
+  reset([original()]);
+  const before = readFileSync(file, "utf8");
+  const empty = await call({ action: "update", id: 117, text: "" });
+  assert.equal(empty.ok, false, JSON.stringify(empty));
+  assert.equal(readFileSync(file, "utf8"), before);
+  const withPriority = await call({
+    action: "update",
+    id: 117,
+    text: "",
+    priority: "low",
+  });
+  assert.equal(withPriority.ok, false, JSON.stringify(withPriority));
+  assert.equal(readFileSync(file, "utf8"), before);
+  const priorityOnly = await call({
+    action: "update",
+    id: 117,
+    priority: "low",
+  });
+  assert.equal(priorityOnly.ok, true, JSON.stringify(priorityOnly));
+  assert.deepEqual(read()[0], { ...original(), priority: "low" });
+});
+
 await test("missing update fields, unknown ids, stale deadlines and invalid dates do not write", async () => {
   reset([original()]);
   const attempts: Input[] = [
