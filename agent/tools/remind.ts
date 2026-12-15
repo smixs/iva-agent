@@ -49,8 +49,9 @@ export type RemindRemoved = {
 
 export type RemindFailure = { readonly ok: false; readonly error: string };
 
-export type RemindAnswer =
-  RemindAdded | RemindListed | RemindRemoved | RemindFailure;
+export type RemindAnswer = (
+  RemindAdded | RemindListed | RemindRemoved | RemindFailure
+) & { readonly warning?: string };
 
 type Input = {
   readonly action: "add" | "list" | "remove";
@@ -162,34 +163,50 @@ export default defineTool({
       ),
     at: z
       .string()
-      .min(1)
       .optional()
       .describe(
         'add, разовое: "in 30m", "in 1h 30m", "14:30", "2026-09-14 09:00" (в зоне пользователя) или ISO-момент со смещением',
       ),
     cron: z
       .string()
-      .min(1)
       .optional()
       .describe(
         'add, повторяющееся: cron-выражение из 5 полей в зоне пользователя, например "0 9 * * 1-5"',
       ),
-    id: z.string().min(1).optional().describe("remove: id из списка"),
+    id: z.string().optional().describe("remove: id из списка"),
   }),
-  async execute(input, ctx): Promise<RemindAnswer> {
+  async execute(raw, ctx): Promise<RemindAnswer> {
+    // Некоторые модели заполняют неиспользуемые поля пробелами.
+    const input = { ...raw };
+    const blank: string[] = [];
+    for (const key of ["at", "cron", "id"] as const) {
+      if (input[key]?.trim() !== "") continue;
+      delete input[key];
+      blank.push(key);
+    }
+
     const tz = ownerTimeZone();
     const nowMs = Date.now();
+    let answer: RemindAnswer;
     try {
       switch (input.action) {
         case "add":
-          return await addReminder(input, tz, nowMs, chatOfTurn(ctx));
+          answer = await addReminder(input, tz, nowMs, chatOfTurn(ctx));
+          break;
         case "list":
-          return await listReminders(tz, nowMs);
+          answer = await listReminders(tz, nowMs);
+          break;
         case "remove":
-          return await removeReminder(input);
+          answer = await removeReminder(input);
+          break;
       }
     } catch (error) {
-      return toolFailure(error);
+      answer = toolFailure(error);
     }
+    if (!blank.length) return answer;
+    return {
+      ...answer,
+      warning: `Ignored blank fields: ${blank.join(", ")}. Omit unused fields next time.`,
+    };
   },
 });
