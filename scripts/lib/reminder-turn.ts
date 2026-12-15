@@ -236,6 +236,23 @@ export function isQuietReply(text: string): boolean {
   );
 }
 
+// Разделитель где угодно, не только своей строкой: слабая модель ставит его в конец текста.
+export const NEXT_PART = /<!--\s*iva:next\s*-->/gu;
+
+/** Части планового ответа. Отдельная строка QUIET выпадает даже внутри части. */
+export function replyParts(text: string): string[] {
+  return text
+    .split(NEXT_PART)
+    .map((p) =>
+      p
+        .split("\n")
+        .filter((line) => !isQuietReply(line))
+        .join("\n")
+        .trim(),
+    )
+    .filter(Boolean);
+}
+
 /**
  * Промпт срабатывания: текст напоминания — инструкция самой себе, и в срок агент выполняет
  * её свежей сессией с инструментами. Финальный текст хода отправляет код через Outbox,
