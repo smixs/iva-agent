@@ -170,7 +170,14 @@ void test("Go Responses stream returns text and usage; absent session retains pr
   assert.equal(ids[0], ids[1]);
 });
 
-void test("Go vision fallback uses the explicitly selected Responses wire", async (t) => {
+const incompleteVision = {
+  ...result,
+  status: "incomplete",
+  incomplete_details: { reason: "max_output_tokens" },
+  output: [],
+};
+
+void test("Go vision fallback uses Responses and leaves room for 1200 reasoning tokens", async (t) => {
   const previous = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = previous;
@@ -184,7 +191,8 @@ void test("Go vision fallback uses the explicitly selected Responses wire", asyn
     body = JSON.parse(
       typeof init?.body === "string" ? init.body : "",
     ) as Record<string, unknown>;
-    return Promise.resolve(Response.json(result));
+    const enough = Number(body.max_output_tokens) >= 1202;
+    return Promise.resolve(Response.json(enough ? result : incompleteVision));
   };
   const { describeImage } = await import("./vision.ts");
   assert.equal(
@@ -197,6 +205,16 @@ void test("Go vision fallback uses the explicitly selected Responses wire", asyn
   ) as { provider: string; model: string };
   assert.equal(usage.provider, "opencode");
   assert.equal(usage.model, "muse-spark-1.3-contributor");
+});
+
+void test("Go vision warns when Responses exhausts tokens before any text", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  t.mock.method(globalThis, "fetch", () =>
+    Promise.resolve(Response.json(incompleteVision)),
+  );
+  const { describeImage } = await import("./vision.ts");
+  assert.equal(await describeImage(new ArrayBuffer(8), "image/png"), "");
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /описани.*токен/i);
 });
 
 void test("Go Responses protocol refusal is surfaced without chat fallback", async (t) => {
