@@ -48,7 +48,29 @@ VARIABLES
   editInFlight, \* правка кнопки в полёте
   restarts      \* сколько рестартов было
 
-vars == <<otherTaps, taps, pending, memory, admitted, marked, editInFlight, restarts>>
+bridgeVars == <<otherTaps, taps, pending, memory, admitted, marked, editInFlight, restarts>>
+
+\* Отдельный путь eve: (не кнопка модели): один принятый ответ на открытый вопрос.
+\* Сопоставление и снятие вопроса — InputQuestion.tla. Здесь проверяем, кто продолжил ход.
+VARIABLE hitl
+Actors == {7, 8}                          \* владелец и гость, как в тесте telegramChannel
+RespondAuth(tapper) == tapper               \* telegramChannel: query.from, не автор сообщения
+MissingAuth(tapper) == None                \* мутант #395: respond без auth
+
+HitlInit ==
+  hitl \in [starter : Actors, tapper : {None}, auth : {None}, turn : {None}]
+
+HitlRespond ==
+  /\ hitl.tapper = None
+  /\ \E who \in Actors : hitl' = [hitl EXCEPT !.tapper = who, !.auth = RespondAuth(who)]
+
+HitlContinue ==
+  /\ hitl.tapper # None /\ hitl.turn = None
+  \* server.ts: если auth не дошёл до хода, остаётся прежний пользователь сессии.
+  /\ hitl' = [hitl EXCEPT !.turn = IF hitl.auth = None THEN hitl.starter ELSE hitl.auth]
+
+TurnUsesTapper == hitl.turn # None => hitl.turn = hitl.tapper
+vars == <<bridgeVars, hitl>>
 
 TypeOK ==
   /\ otherTaps \in 0..2
@@ -61,6 +83,7 @@ TypeOK ==
   /\ restarts \in 0..MaxRestarts
 
 Init ==
+  /\ HitlInit
   /\ otherTaps = 0
   /\ taps = 0
   /\ pending = {}
@@ -125,13 +148,17 @@ OtherTap ==
   /\ memory' = IF EvictMemory THEN None ELSE memory
   /\ UNCHANGED <<taps, pending, admitted, marked, editInFlight, restarts>>
 
-Next ==
+BridgeNext ==
   \/ Tap
   \/ OtherTap
   \/ \E u \in Updates : HandleRepeat(u) \/ HandleFresh(u)
   \/ EditLands
   \/ EditFails
   \/ Restart
+
+Next ==
+  \/ BridgeNext /\ UNCHANGED hitl
+  \/ (HitlRespond \/ HitlContinue) /\ UNCHANGED bridgeVars
 
 Spec == Init /\ [][Next]_vars
 

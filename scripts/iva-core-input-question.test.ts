@@ -112,6 +112,7 @@ export default { model, limits: { maxStepsPerTurn: 4 } };
 } from "eve/channels/telegram";
 const g = globalThis as Record<string, unknown>;
 g.__tgCalls = [];
+g.__turnAuth = [];
 g.__inputRequestedCount = 0;
 g.__blockContinuation = false;
 g.__continuationStarted = false;
@@ -130,6 +131,9 @@ export default telegramChannel({
   credentials: { webhookSecretToken: "s3cret", botToken: "1:x" },
   api: { fetch: fetchStub },
   events: {
+    "turn.started": (_data, _channel, ctx) => {
+      g.__turnAuth.push(ctx.session.auth);
+    },
     "input.requested": async (data, channel) => {
       g.__inputRequestedCount = Number(g.__inputRequestedCount ?? 0) + 1;
       for (const request of data.requests) {
@@ -219,8 +223,10 @@ function recordFor(srv: Server, chatId = "42") {
   return srv.sessions.resolveByToken(telegramContinuationToken({ chatId }));
 }
 
-async function startQuestion(srv: Server, port: number) {
-  await postUpdate(port, textMessage(1, "спроси меня"));
+async function startQuestion(srv: Server, port: number, from = owner) {
+  const question = textMessage(1, "спроси меня");
+  question.message.from = from;
+  await postUpdate(port, question);
   await waitFor(() => {
     const rec = recordFor(srv);
     return rec?.events.some((ev) => ev.type === "input.requested") === true;
@@ -228,6 +234,36 @@ async function startQuestion(srv: Server, port: number) {
   const rec = recordFor(srv);
   assert.ok(rec);
   return rec;
+}
+
+const guest = { id: 8, is_bot: false, first_name: "Guest" };
+for (const [starter, tapper] of [[guest, owner], [owner, guest]] as const) {
+  test(`telegramChannel: HITL continuation uses ${tapper.first_name}'s tap, not the session starter or bot`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "iva-input-q-auth-"));
+    writeFixture(root);
+    const prevData = process.env.ASSISTANT_DATA_DIR;
+    const srv = await startFixture(root);
+    try {
+      await startQuestion(srv, srv.port, starter);
+      const update = callbackUpdate(2, 42, "eve:0");
+      update.callback_query.from = tapper;
+      await postUpdate(srv.port, update);
+      const turns = (globalThis as Record<string, unknown>).__turnAuth as unknown[];
+      await waitFor(() => turns.length === 2, "continuation turn.started");
+      const principal = {
+        authenticator: "telegram-webhook",
+        principalType: "user",
+        principalId: String(tapper.id),
+        attributes: { chat_id: "42", chat_type: "private" },
+      };
+      assert.deepEqual(turns[1], { initiator: principal, current: principal });
+    } finally {
+      await srv.close();
+      if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+      else process.env.ASSISTANT_DATA_DIR = prevData;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 }
 
 test("P1/P2: button answer resolves its question once and continuation sees the tool result", async () => {

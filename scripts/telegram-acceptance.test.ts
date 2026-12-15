@@ -1182,6 +1182,26 @@ test("a new turn refused by an unavailable eve is retained, then delivered on th
   assert.equal(inputResponsesOf(attempts[3]).length, 0);
 });
 
+test("telegramChannel: HITL passes the tapper's auth through the acceptance route", async () => {
+  const attempts: unknown[] = [];
+  const delivery = productionTelegramDelivery(
+    async (_update, _input, options) => {
+      attempts.push(options);
+    },
+    { marked: false },
+  );
+  assert.equal(await delivery(hitlCallbackUpdate(1103)), true);
+  const principal = {
+    authenticator: "telegram-webhook",
+    principalType: "user",
+    principalId: "42",
+    attributes: { chat_id: "1", chat_type: "private" },
+  };
+  assert.deepEqual(attempts, [
+    { auth: { initiator: principal, current: principal } },
+  ]);
+});
+
 test("a HITL callback to a closed session returns the frozen 409 receipt", async () => {
   const attempts: unknown[] = [];
   let responseStatus: number | undefined;

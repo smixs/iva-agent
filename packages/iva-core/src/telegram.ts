@@ -713,7 +713,7 @@ export function formatTelegramContextBlock(context: {
   ].join("\n");
 }
 
-export function defaultTelegramAuth(message: TelegramMessage): SessionAuthContext {
+export function defaultTelegramAuth(message: TelegramMessageReference): SessionAuthContext {
   const principal = {
     authenticator: "telegram-webhook",
     principalId: message.from?.id ?? message.chat.id,
@@ -997,14 +997,17 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
           };
           const tg = buildHandle(config, state);
           const dispatchCb = async () => {
-            if (query.data?.startsWith(TELEGRAM_HITL_CALLBACK_PREFIX) && state.chatId) {
+            if (query.data?.startsWith(TELEGRAM_HITL_CALLBACK_PREFIX) && query.message?.chat.id) {
               const token = telegramContinuationToken({
-                chatId: state.chatId,
+                chatId: query.message.chat.id,
                 conversationId: state.conversationId ?? undefined,
                 messageThreadId: state.messageThreadId ?? undefined,
               });
               await tg.answerCallbackQuery({ callbackQueryId: query.id }).catch(() => undefined);
-              await from(token).respond([telegramCallbackInputResponse(query.data)], { state });
+              await from(token).respond([telegramCallbackInputResponse(query.data)], {
+                auth: defaultTelegramAuth({ ...query.message, from: query.from }),
+                state,
+              });
               return;
             }
             if (config.onCallbackQuery) {
