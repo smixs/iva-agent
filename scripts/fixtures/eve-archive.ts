@@ -1,13 +1,24 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
 
-export const NPM_CLI = execFileSync("sh", ["-c", "command -v npm"], {
-  encoding: "utf8",
-}).trim();
+function findNpmCli() {
+  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    if (!directory) continue;
+    try {
+      const candidate = realpathSync(join(directory, "npm"));
+      if (candidate.endsWith(".js")) return candidate;
+    } catch {
+      continue;
+    }
+  }
+  throw new Error("npm CLI JavaScript entry not found in PATH");
+}
+
+export const NPM_CLI = findNpmCli();
 export type ArchiveFault = "ok" | "404" | "drop" | "integrity" | "truncated";
 
 /** An archive dependency on the wire, with a redirect and a private empty npm cache. */
