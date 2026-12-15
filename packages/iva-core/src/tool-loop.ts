@@ -270,9 +270,7 @@ function semanticErrorFor(error: unknown): { readonly id: string; readonly messa
   return undefined;
 }
 
-function extractBodyMessage(raw: unknown): string | undefined {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-  const obj = raw as Record<string, unknown>;
+function bodyObjectMessage(obj: Record<string, unknown>): string | undefined {
   const nested = typeof obj.error === "object" && obj.error !== null && !Array.isArray(obj.error)
     ? (obj.error as Record<string, unknown>)
     : undefined;
@@ -284,6 +282,19 @@ function extractBodyMessage(raw: unknown): string | undefined {
     }
   }
   return undefined;
+}
+
+function extractBodyMessage(raw: unknown): string | undefined {
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
+      const message = bodyObjectMessage(item as Record<string, unknown>);
+      if (message !== undefined) return message;
+    }
+    return undefined;
+  }
+  if (typeof raw !== "object" || raw === null) return undefined;
+  return bodyObjectMessage(raw as Record<string, unknown>);
 }
 
 function readApiBodyMessage(link: Record<string, unknown>): string | undefined {
