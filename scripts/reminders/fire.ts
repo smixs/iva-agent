@@ -9,7 +9,7 @@
 // Третий исход — явное молчание: ход Reminder с заданием кончается пометкой
 // `<!-- iva:none -->` и однострочным итогом; итог идёт в журнал и в факт строки
 // (quietNote, phase quiet), в чат не уходит ничего и провалом это не считается.
-// Повторов нет по решению владельца 12.09: одна попытка хода, одна отправка. Факт
+// Одна попытка хода, одна доставка всех частей ответа по порядку. Факт
 // (delivered/error) дописывается в ту же строку; если процесс упал, не сказав факта, тик
 // запишет delivered=false с причиной по коду выхода.
 //
@@ -26,6 +26,7 @@
 // Коды выхода: 0 — срабатывание отработало, повтор прошёл или больше не нужен; 1 — повтор не
 // удался или таблица не читается; 2 — вызов без id, с чужим режимом или неизвестный id.
 import { isEntrypoint } from "../lib/version-layout.ts";
+import { SILENT_MARKER } from "../../packages/iva-core/src/turn-outcome.ts";
 import { notificationChat } from "../../packages/notification-chat/index.ts";
 import { resolveTelegramBot } from "../../packages/telegram-bots/index.ts";
 import { isColleaguesEnabled } from "#lib/colleagues.ts";
@@ -69,7 +70,9 @@ import {
   isQuietReply,
   reminderClientOptions,
   reminderPrompt,
+  replyParts,
   runReminderTurn,
+  type ReminderTurn,
   type TurnOutcome,
   type TurnWatch,
 } from "../lib/reminder-turn.ts";
@@ -125,7 +128,8 @@ const CANCELLED_BY_OWNER = "cancelled by owner";
 
 /** Что отправлять и чем кончился ход: причина есть, только если текст хода не дошёл до кода. */
 type Outcome = {
-  readonly text: string;
+  readonly parts: readonly string[];
+  readonly trace?: ReminderTurn["trace"];
   readonly error: string | null;
   /** Ход погашен снаружи (/stop): отправлять нечего и не нужно. */
   readonly cancelled?: boolean;
@@ -373,41 +377,53 @@ function replyOf(
   tr: (en: string, ru: string) => string,
 ): Outcome {
   if (turn.cancelled === true)
-    return { text: fallbackFor(tr("the owner stopped the turn", "владелец остановил ход")), error: CANCELLED_BY_OWNER, cancelled: true };
+    return { parts: [], error: CANCELLED_BY_OWNER, cancelled: true };
+  const fallback = (cause: string, error: string): Outcome => ({
+    parts: [fallbackFor(cause)],
+    error,
+  });
   const outcome = turn.outcome;
   if (outcome.kind === "text") {
-    if (isQuietReply(outcome.text))
-      return {
-        text: fallbackFor(
-          tr(
-            "the model answered with the service silence word instead of the result",
-            "модель ответила служебным словом молчания вместо результата",
-          ),
+    // Ядро оставляет iva:silent в начале ответа. Тихой должна быть каждая часть.
+    const silent = outcome.text.startsWith(SILENT_MARKER);
+    const text = silent ? outcome.text.slice(SILENT_MARKER.length) : outcome.text;
+    if (isQuietReply(text))
+      return fallback(
+        tr(
+          "the model answered with the service silence word instead of the result",
+          "модель ответила служебным словом молчания вместо результата",
         ),
-        error: "agent turn returned QUIET",
-      };
-    return { text: outcome.text, error: null };
+        "agent turn returned QUIET",
+      );
+    const parts = replyParts(text);
+    if (!parts.length) {
+      const reason = "the model returned an empty reply";
+      return fallback(describeTurnFailure(reason, tr), `agent turn failed: ${reason}`);
+    }
+    return {
+      parts: silent ? parts.map((part) => `${SILENT_MARKER}\n${part}`) : parts,
+      error: null,
+    };
   }
   if (outcome.kind === "none") {
     if (allowQuiet)
-      return { text: "", error: null, quietNote: quietNoteText(outcome.note) };
-    return {
-      text: fallbackFor(
-        tr(
-          "the model stayed silent where silence is not allowed",
-          "модель промолчала там, где молчание запрещено",
-        ),
+      return { parts: [], error: null, quietNote: quietNoteText(outcome.note) };
+    return fallback(
+      tr(
+        "the model stayed silent where silence is not allowed",
+        "модель промолчала там, где молчание запрещено",
       ),
-      error: "agent turn returned iva:none",
-    };
+      "agent turn returned iva:none",
+    );
   }
   const cause = describeTurnFailure(outcome.reason, tr);
   const draft = turn.draft?.trim() ?? "";
   return {
-    text:
+    parts: [
       draft === ""
         ? fallbackFor(cause)
         : `${fallbackFor(cause)}\n\n${tr("What was written", "Что успел написать")}: ${draft}`,
+    ],
     error: `agent turn failed: ${outcome.reason}`,
     draftAttached: draft !== "",
   };
@@ -475,12 +491,13 @@ async function agentOutcome(
     });
     return {
       ...replyOf(turn, fallbackFor, allowQuiet, tr),
+      trace: turn.trace,
       ownerStopped,
     };
   } catch (error) {
     const rawError = message(error);
     return {
-      text: fallbackFor(describeTurnFailure(rawError, tr)),
+      parts: [fallbackFor(describeTurnFailure(rawError, tr))],
       error: `agent turn failed: ${rawError}`,
     };
   }
@@ -495,18 +512,25 @@ function deliveryLine(id: string, sent: Sent): string {
 async function deliver(
   row: Reminder,
   target: Target,
-  text: string,
+  parts: readonly string[],
   deps: Wiring,
+  trace?: ReminderTurn["trace"],
   beforeAttempt?: () => Promise<boolean>,
 ): Promise<Sent> {
-  const result = await deps.send(target.token, target.chat, text, {
-    retryTransient: true,
-    rich: true,
-    threadId: target.threadId ?? undefined,
-    trace: { source: "reminder" },
-    ...(beforeAttempt === undefined ? {} : { beforeAttempt }),
-  });
-  const sent = { delivered: result.ok, error: result.ok ? null : result.error };
+  // Отказ одной части не держит остальные, но успех отмечаем только за весь ответ.
+  const errors: string[] = [];
+  for (const part of parts) {
+    const result = await deps.send(target.token, target.chat, part, {
+      retryTransient: true,
+      rich: true,
+      threadId: target.threadId ?? undefined,
+      trace: { ...trace, source: "reminder" },
+      ...(beforeAttempt === undefined ? {} : { beforeAttempt }),
+    });
+    if (!result.ok) errors.push(result.error);
+  }
+  const error = errors.length ? errors.join("; ") : null;
+  const sent = { delivered: error === null, error };
   deps.log(deliveryLine(row.id, sent));
   return sent;
 }
@@ -573,14 +597,14 @@ async function fireRow(row: Reminder, deps: Wiring): Promise<void> {
   }
   let outcome: Outcome =
     reminderContent(row) === "text"
-      ? { text: row.text, error: null }
+      ? { parts: [row.text], error: null }
       : await agentOutcome(row, routed.target, deps);
   if (outcome.cancelled === true && outcome.ownerStopped === false) {
     // /stop leaves wasCancelled in the watched Chat record before turn.cancelled.
     // A session reset cancels the turn without that explicit owner-stop fact.
     const tr = await deps.translator(deps.env);
     outcome = {
-      text: `${subject(row)}\n\n${tr("Execution was interrupted by a conversation reset.", "Выполнение прервал сброс разговора.")}`,
+      parts: [`${subject(row)}\n\n${tr("Execution was interrupted by a conversation reset.", "Выполнение прервал сброс разговора.")}`],
       error: "conversation reset interrupted the turn",
     };
   }
@@ -612,7 +636,7 @@ async function fireRow(row: Reminder, deps: Wiring): Promise<void> {
     );
     return;
   }
-  const sent = await deliver(row, routed.target, outcome.text, deps);
+  const sent = await deliver(row, routed.target, outcome.parts, deps, outcome.trace);
   await recordFact(row, sent, reason(outcome, sent), deps);
 }
 
@@ -706,7 +730,7 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
 
   const outcome: Outcome =
     reminderContent(row) === "text"
-      ? { text: row.text, error: null }
+      ? { parts: [row.text], error: null }
       : await agentOutcome(row, routed.target, deps);
   if (outcome.cancelled === true && outcome.ownerStopped === false) {
     return recordRetryFailure("conversation reset interrupted the turn");
@@ -760,8 +784,9 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
   const sent = await deliver(
     row,
     routed.target,
-    outcome.text,
+    outcome.parts,
     deps,
+    outcome.trace,
     stillPending,
   );
   if (withdrawn) {
@@ -831,7 +856,7 @@ async function notifyStillRunning(
     `Reminder ${row.id}: previous turn has been running for ${minutes} minutes, /stop will cancel it.`,
     `Напоминание ${row.id}: прошлый ход идёт ${minutes} минут, /stop снимет.`,
   );
-  const sent = await deliver(row, routed.target, text, deps);
+  const sent = await deliver(row, routed.target, [text], deps);
   return sent.delivered ? 0 : 1;
 }
 

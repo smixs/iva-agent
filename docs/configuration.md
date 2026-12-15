@@ -116,6 +116,8 @@ No key for the active provider means `web_search` returns a clear error — noth
 
 The nightly Brain pass builds the hybrid index; to build it now, run `node --env-file=.env scripts/memory/embed-index.ts`. How search actually works: [memory.md](./memory.md).
 
+**Vault backup.** By default, Brain pushes the vault to `origin` each night. If `origin` is missing, Brain tries to create a private `iva-vault` repository on GitHub. If you use your own backup, set `IVA_VAULT_BACKUP=off` in `.env`. On the next run Brain logs a warning, leaves `origin` alone and skips the push. Local commits, indexing and the link graph continue as usual. Remove the setting to resume uploads.
+
 ## Notices
 
 What Iva says on her own lives in `data/settings.json`, not in `.env` — the **🔔 Notices** screen in `/menu` writes these keys, and the report switch is read at the end of each nightly run, the `proactive` key on every half-hourly Watch, Brief and Insight tick — so a tap applies without a restart.

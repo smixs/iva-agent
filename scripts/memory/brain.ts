@@ -323,6 +323,13 @@ function originPushUrls(): string[] {
 }
 
 async function pushBackup(): Promise<boolean> {
+  // systemd keeps trailing .env comments. Check before gh repo create --push.
+  if (/^\s*off\s*(?:#|$)/iu.test(process.env.IVA_VAULT_BACKUP ?? "")) {
+    console.warn(
+      "brain: vault push skipped (IVA_VAULT_BACKUP=off). Check your own backup.",
+    );
+    return true;
+  }
   const missing = ensureRemote();
   if (missing) {
     console.error("brain: no private remote — backup skipped");
@@ -381,8 +388,8 @@ async function main(): Promise<number> {
   const ownerCommitted = await commitOwnerChanges();
   const graphRefreshed = refreshGraph();
   await alertCoreCap();
-  const pushed = await pushBackup();
-  return ownerCommitted && graphRefreshed && indexed && pushed ? 0 : 1;
+  const backupOk = await pushBackup();
+  return ownerCommitted && graphRefreshed && indexed && backupOk ? 0 : 1;
 }
 
 const isMain = (() => {

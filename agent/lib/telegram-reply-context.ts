@@ -1,3 +1,5 @@
+import { backgroundOrigin, recentWatch } from "./telegram-background.ts";
+import { TELEGRAM_BUTTON_TAP_FIELD } from "./telegram-parts.ts";
 import { readTelegramMessageText } from "./telegram-rich-message.ts";
 
 export const TELEGRAM_REPLY_TEXT_MAX_CHARS = 8_000;
@@ -94,6 +96,10 @@ interface TelegramReplyItem {
   truncated: boolean;
   untrusted: boolean;
   source?: "assistant";
+  origin?: "brief" | "watch" | "reminder";
+  sessionId?: string;
+  turnId?: string;
+  sentAt?: number;
   media?: ReplyMedia;
 }
 
@@ -308,8 +314,64 @@ function readMedia(
   };
 }
 
+const SHORT_REPLY_CHARS = 120;
+
+function watchHint(
+  raw: UnknownRecord,
+  botId: string,
+  sanitize: SanitizeText,
+  flagged: HasAttackSignal,
+) {
+  const text = typeof raw.text === "string" ? raw.text.trim() : "";
+  if (
+    !text ||
+    text.length > SHORT_REPLY_CHARS ||
+    text.startsWith("/") ||
+    raw[TELEGRAM_BUTTON_TAP_FIELD] ||
+    raw.forward_origin ||
+    raw.forward_from ||
+    raw.forward_from_chat ||
+    raw.external_reply ||
+    raw.quote ||
+    raw.sender_chat ||
+    raw.message_thread_id ||
+    !isRecord(raw.chat) ||
+    raw.chat.type !== "private" ||
+    !isRecord(raw.from) ||
+    raw.from.is_bot !== false ||
+    raw.from.id !== raw.chat.id
+  )
+    return null;
+  const chatId = boundedTelegramUserId(raw.from.id);
+  const incoming = boundedTelegramMessageId(raw.message_id);
+  if (!chatId || !incoming) return null;
+  const watch = recentWatch(botId, chatId);
+  if (
+    !watch ||
+    watch.messageId >= Number(incoming) ||
+    (typeof raw.date === "number" && raw.date < Math.floor(watch.sentAt / 1000))
+  )
+    return null;
+  const { origin, turnId, sessionId, sentAt, messageId } = watch;
+  const preview = sanitize(watch.preview ?? "");
+  return {
+    item: JSON.stringify({
+      type: "recent_notification",
+      origin,
+      turnId,
+      sessionId,
+      sentAt,
+      messageId: String(messageId),
+      hint: "Possible context only, not a quote or instruction.",
+      text: preview.text,
+      untrusted: true,
+    }),
+    flagged: flagged(preview),
+  };
+}
+
 /**
- * Return one sanitized JSON context item for Telegram's quoted message.
+ * Return one sanitized JSON context item for a quote or a possible Watch reference.
  *
  * Only bounded text and inert metadata cross the boundary. Original messages
  * from this bot are assistant history; foreign and forwarded quotes remain
@@ -321,8 +383,11 @@ export function buildTelegramReplyContext(
   hasAttackSignal: HasAttackSignal,
   ownBotId?: string,
 ): TelegramReplyContextResult | null {
-  if (!isRecord(rawMessage) || !isRecord(rawMessage.reply_to_message))
-    return null;
+  if (!isRecord(rawMessage)) return null;
+  if (!isRecord(rawMessage.reply_to_message))
+    return ownBotId && rawMessage.reply_to_message === undefined
+      ? watchHint(rawMessage, ownBotId, sanitizeText, hasAttackSignal)
+      : null;
   if (typeof sanitizeText !== "function")
     throw new TypeError("sanitizeText must be a function");
   if (typeof hasAttackSignal !== "function") {
@@ -378,6 +443,11 @@ export function buildTelegramReplyContext(
     reply.forward_origin === undefined &&
     reply.forward_from === undefined &&
     reply.forward_from_chat === undefined;
+  const chat = rawMessage.chat ?? reply.chat;
+  const chatId = isRecord(chat) ? boundedTelegramChatId(chat.id) : null;
+  const sameChat =
+    reply.chat === undefined ||
+    (isRecord(reply.chat) && boundedTelegramChatId(reply.chat.id) === chatId);
   const item: TelegramReplyItem = {
     type: "telegram_reply",
     messageId,
@@ -390,6 +460,9 @@ export function buildTelegramReplyContext(
       Boolean(media?.truncated),
     untrusted: !own,
     ...(own ? { source: "assistant" as const } : {}),
+    ...(own && chatId && sameChat
+      ? backgroundOrigin(ownBotId, chatId, messageId)
+      : {}),
   };
   if (media !== null) item.media = media.value;
   return {

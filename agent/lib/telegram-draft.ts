@@ -15,7 +15,7 @@ import {
 } from "./outbox.ts";
 import { scanOutbound } from "./security-gate.ts";
 import { traceOutboundGate, traceWithScope } from "./trace.ts";
-import { NONE_MARKER, SILENT_MARKER } from "../../packages/iva-core/src/turn-outcome.ts";
+import { NONE_MARKER, SILENT_MARKER } from "eve/core/turn-outcome";
 import { parseTelegramDelivery } from "./telegram-delivery.ts";
 import { splitWidgets } from "./telegram-widget.ts";
 import { tr } from "./i18n.ts";

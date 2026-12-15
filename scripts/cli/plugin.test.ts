@@ -3029,14 +3029,58 @@ test("add of a git-sourced plugin with MCP without a terminal is refused the sam
   assert.deepEqual((await readPluginsState(data)).plugins, []);
 });
 
-test("a plugin of skills alone is still installed by add without a terminal", async () => {
+test("add without a terminal tells the owner about every skills-only install and how to undo it", async () => {
+  const dir = world("skills");
+  const { texts, sends } = recordingSends();
+  const { cmdPlugin, data } = modelShell(home(), sends);
+  plantPlugin(join(dir, "notes"), "notes");
+  plantPlugin(join(dir, "receipts"), "receipts", "sort-receipts");
+  write(dir, "receipts/skills/totals/SKILL.md", skill("totals"));
+
+  await cmdPlugin(["add", join(dir, "notes")]);
+  await cmdPlugin(["add", join(dir, "receipts")]);
+
+  assert.deepEqual(
+    (await readPluginsState(data)).plugins.map((entry) => entry.name),
+    ["notes", "receipts"],
+  );
+  assert.deepEqual(texts.map(({ chat }) => chat), ["42", "42"]);
+  assert.match(texts[0].text, /alpha/u);
+  assert.match(texts[0].text, /iva plugin remove notes/u);
+  assert.match(texts[1].text, /sort-receipts, totals/u);
+  assert.match(texts[1].text, /iva plugin remove receipts/u);
+});
+
+test("a failed skills notice leaves the plugin installed and the undo command in a warning", async () => {
   const folder = join(world("skills"), "notes");
   plantPlugin(folder, "notes");
-  const { cmdPlugin, data } = modelShell(home(), recordingSends().sends);
+  const { cmdPlugin, data, events } = modelShell(home(), {
+    text: () => Promise.resolve({ ok: false, fellBack: false, error: "403" }),
+  });
 
   await cmdPlugin(["add", folder]);
 
   assert.equal((await readPluginsState(data)).plugins[0].name, "notes");
+  assert.match(
+    messages(events, "warn"),
+    /Could not notify the owner .*403.*alpha.*iva plugin remove notes/su,
+  );
+});
+
+test("a skills-only add at the terminal or by menu tap gets no extra notice", async () => {
+  const folder = join(world("skills"), "notes");
+  plantPlugin(folder, "notes");
+  const { screens, texts, sends } = recordingSends();
+  const terminal = commands(home(), undefined, undefined, {}, undefined, {
+    env: OWNER_ENV,
+    sends,
+  });
+
+  await terminal.cmdPlugin(["add", folder]);
+  await modelShell(home(), sends).cmdPlugin(["install-menu", folder]);
+
+  assert.equal(screens.length, 1, "the menu still sends its own result");
+  assert.deepEqual(texts, []);
 });
 
 test("propose copies the plugin and sends the owner's private chat a message built by code", async () => {

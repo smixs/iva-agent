@@ -10,10 +10,12 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
 import { writeFileAtomic } from "#lib/fs-atomic.ts";
 import {
   startAuth,
+  stopAuth,
+  GWS_DIR,
   relayCode,
   extractCallbackQuery,
   gwsBin,
@@ -25,16 +27,21 @@ import type { AwaitText } from "../tg-flow.ts";
 
 const SID = "gws";
 const PARENT = "gcon";
-const CONFIG_DIR = join(homedir(), ".config/gws");
-const SECRET_PATH = join(CONFIG_DIR, "client_secret.json");
+const SECRET_PATH = join(GWS_DIR, "client_secret.json");
+const TOKEN_PATHS = ["token_cache.json", "credentials.enc"].map((file) =>
+  join(GWS_DIR, file),
+);
+const hasConnectionFiles = () =>
+  existsSync(SECRET_PATH) || TOKEN_PATHS.some((file) => existsSync(file));
 const CACHE_TTL_MS = 60_000;
 const SCOPES = AUTH_SERVICES.split(",").join(", ");
 type AuthStatus = "missing" | "unauth" | "ok";
-type GwsAuth = { pid?: number; port?: number; logPath?: string };
+type GwsAuth = { pid: number; port: number };
 type MenuState = {
   chatId: number;
   awaitText: AwaitText | null;
   gwsAuth?: GwsAuth | null;
+  gwsConfirm?: { action: "replace" | "disconnect"; id: string } | null;
 };
 type MenuContext = {
   tr: (english: string, russian: string) => string;
@@ -95,22 +102,31 @@ async function authStatus() {
 
 const invalidate = () => (cache = { at: 0, status: null });
 
-// Прибрать detached-процесс `gws auth login` и его temp-лог (в логе — OAuth-URL).
-// Вызывается при повторном «Подключить», при возврате на экран с висящей авторизацией
-// и после завершения обмена. Ограничение: если стейт меню испарился целиком (TTL
-// tg-flow, рестарт моста), pid потерян — процесс доживает до собственного таймаута gws.
-function reapAuth(st: MenuState) {
-  const a = st.gwsAuth;
+async function resetClient(
+  st: MenuState,
+  ctx: MenuContext,
+  replacement?: string,
+) {
   st.gwsAuth = null;
-  if (!a) return;
-  if (a.pid) {
-    try {
-      process.kill(a.pid);
-    } catch {
-      /* уже завершился */
-    }
+  invalidate();
+  try {
+    stopAuth();
+    for (const file of TOKEN_PATHS) await rm(file, { force: true });
+    if (replacement)
+      await writeFileAtomic(SECRET_PATH, replacement, { mode: 0o600 });
+    else await rm(SECRET_PATH, { force: true });
+    return true;
+  } catch (error) {
+    const message = errorMessage(error);
+    await ctx.flows.screen(
+      st,
+      `${ctx.tr(
+        `Couldn't update the Google connection: ${message}`,
+        `Не удалось изменить подключение Google: ${message}`,
+      )}\n\n${cancelLine(ctx)}`,
+    );
+    return false;
   }
-  if (a.logPath) rm(a.logPath, { force: true }).catch(() => {});
 }
 
 function instructions(ctx: MenuContext) {
@@ -122,12 +138,12 @@ function instructions(ctx: MenuContext) {
       "OAuth-клиента ещё нет. В браузере на компьютере:",
     ),
     T(
-      "1) console.cloud.google.com → create/pick a project.\n2) OAuth consent screen: External, add yourself to Test users.\n3) Credentials → Create → OAuth client ID → type Desktop app → Download JSON.",
-      "1) console.cloud.google.com → создай/выбери проект.\n2) Экран согласия: External, добавь себя в Test users.\n3) Credentials → Create → OAuth client ID → тип Desktop app → скачай JSON.",
+      "1) At console.cloud.google.com, create or select a project.\n2) Google Auth Platform → Audience → External. In Testing, add yourself to Test users. Access expires after 7 days. To avoid weekly sign-ins, choose Publish app → In production.\n3) Create an OAuth client of type Desktop app and download the JSON.",
+      "1) На console.cloud.google.com создай или выбери проект.\n2) Google Auth Platform → Audience → External. В режиме Testing добавь себя в Test users. Доступ истечёт через 7 дней. Чтобы не входить каждую неделю, нажми Publish app и проверь статус In production.\n3) Создай OAuth-клиент типа Desktop app и скачай JSON.",
     ),
     T(
-      "Then paste the downloaded JSON here.",
-      "Затем пришли содержимое скачанного JSON сюда.",
+      "Tap «Send client JSON» before sending the file in a private chat.",
+      "Нажми «Прислать client JSON», затем отправь файл в личном чате.",
     ),
     button(
       T("Send client JSON", "Прислать client JSON"),
@@ -145,46 +161,51 @@ export default {
     const T = ctx.tr;
     // Возврат на экран (отмена, «Назад») с незавершённой авторизацией: awaitText уже снят
     // движком, код принять некому — приберём процесс и лог, а не оставим их висеть.
-    if (st.gwsAuth && st.awaitText?.kind !== "gwsauthcode") reapAuth(st);
+    st.gwsConfirm = null;
+    if (st.gwsAuth && st.awaitText?.kind !== "gwsauthcode") {
+      stopAuth(st.gwsAuth.pid);
+      st.gwsAuth = null;
+    }
     if (!existsSync(SECRET_PATH)) return instructions(ctx);
 
     const status = await authStatus();
     const head = `# ${T("🔗 Google Workspace", "🔗 Google Workspace")}`;
 
+    const lines = [head];
     if (status === "missing") {
-      return {
-        text: [
-          head,
-          T(
-            "The gws CLI isn't available on the server.",
-            "CLI `gws` не найден на сервере.",
-          ),
-          checkLine(ctx),
-          menuBackLine(ctx, PARENT),
-        ].join("\n\n"),
-      };
-    }
-    if (status === "unauth") {
-      const text = [
-        head,
+      lines.push(
+        T(
+          "The gws CLI isn't available on the server.",
+          "CLI `gws` не найден на сервере.",
+        ),
+      );
+    } else if (status === "unauth") {
+      lines.push(
         T(
           "Client secret is in place, but gws isn't authorized yet.",
           "client_secret.json на месте, но gws ещё не авторизован.",
         ),
         connectLine(ctx),
-        checkLine(ctx),
-        menuBackLine(ctx, PARENT),
-      ].join("\n\n");
-      return { text };
+      );
+    } else {
+      // A working token may predate some scopes. Reconnect requests all of them.
+      lines.push(
+        T(`✅ Connected: ${SCOPES}.`, `✅ Подключён: ${SCOPES}.`),
+        button(T("Reconnect", "Переподключить"), `iva_menu:${SID}:do:connect`),
+      );
     }
-    // ok. Probing only proves the token works, not which scopes it carries — a token issued before
-    // a service was added to AUTH_SERVICES still probes as connected. So name the services the
-    // login asks for and keep a re-login button here, the only way to pick up newly added ones.
     const text = [
-      head,
-      T(`✅ Connected: ${SCOPES}.`, `✅ Подключён: ${SCOPES}.`),
-      button(T("Reconnect", "Переподключить"), `iva_menu:${SID}:do:connect`),
+      ...lines,
       checkLine(ctx),
+      button(
+        T("Replace client JSON", "Заменить client JSON"),
+        `iva_menu:${SID}:do:replace`,
+      ),
+      button(
+        T("Disconnect", "Отключить"),
+        `iva_menu:${SID}:do:disconnect`,
+        "danger",
+      ),
       menuBackLine(ctx, PARENT),
     ].join("\n\n");
     return { text };
@@ -192,9 +213,50 @@ export default {
 
   async on(verb: string, args: string[], st: MenuState, ctx: MenuContext) {
     if (verb !== "do") return ctx.show(st, SID);
+    const T = ctx.tr;
     const step = args[0];
-
-    if (step === "secret") {
+    const pending = st.gwsConfirm;
+    st.gwsConfirm = null;
+    st.awaitText = null;
+    if (
+      step === "replace" ||
+      step === "disconnect" ||
+      (step === "secret" && hasConnectionFiles())
+    ) {
+      const disconnect = step === "disconnect";
+      const id = randomUUID();
+      st.gwsConfirm = { action: disconnect ? "disconnect" : "replace", id };
+      return ctx.flows.screen(
+        st,
+        [
+          disconnect
+            ? T(
+                "Disconnect Google? I'll delete the client JSON and saved tokens on this server. This won't revoke access in Google.",
+                "Отключить Google? Удалю client JSON и токены с этого сервера. Доступ в самом Google останется.",
+              )
+            : T(
+                "Replace the Google client? Once you send valid JSON, I'll clear the saved tokens. You'll need to sign in again.",
+                "Заменить клиент Google? Когда пришлёшь корректный JSON, удалю старые токены. Понадобится войти заново.",
+              ),
+          button(
+            disconnect
+              ? T("Yes, disconnect", "Да, отключить")
+              : T("Yes, replace", "Да, заменить"),
+            `iva_menu:${SID}:do:confirm:${id}`,
+            "danger",
+          ),
+          cancelLine(ctx),
+        ].join("\n\n"),
+      );
+    }
+    if (step === "confirm") {
+      if (!pending || pending.id !== args[1]) return ctx.show(st, SID);
+      if (pending.action === "disconnect") {
+        if (await resetClient(st, ctx)) return ctx.show(st, SID);
+        return;
+      }
+    }
+    if (step === "secret" || step === "confirm") {
       if (!isPrivate(st)) {
         st.awaitText = null;
         return ctx.flows.screen(
@@ -205,7 +267,12 @@ export default {
           )}\n\n${menuBackLine(ctx, PARENT)}`,
         );
       }
-      st.awaitText = { kind: "gwsjson", secret: true, data: {}, file: true };
+      st.awaitText = {
+        kind: "gwsjson",
+        secret: true,
+        data: { initial: step === "secret" },
+        file: true,
+      };
       return ctx.flows.screen(
         st,
         [
@@ -220,8 +287,7 @@ export default {
     }
 
     if (step === "connect") {
-      const T = ctx.tr;
-      reapAuth(st); // повторное «Подключить» не должно оставлять прежний detached-процесс
+      st.gwsAuth = null;
       const challenge = await startAuth();
       if (!challenge) {
         st.awaitText = null;
@@ -238,12 +304,7 @@ export default {
           ].join("\n\n"),
         );
       }
-      // pid и logPath — чтобы отмена/повтор могли убить процесс и удалить лог с OAuth-URL.
-      st.gwsAuth = {
-        pid: challenge.pid,
-        port: challenge.port,
-        logPath: challenge.logPath,
-      };
+      st.gwsAuth = { pid: challenge.pid, port: challenge.port };
       // secret:true — движок удалит сообщение с одноразовым code из чата после приёма.
       st.awaitText = { kind: "gwsauthcode", secret: true };
       const text = [
@@ -307,20 +368,11 @@ export default {
           )}\n\n${cancelLine(ctx)}`,
         );
       }
+      const initial = st.awaitText?.data?.initial;
       st.awaitText = null;
-      try {
-        await writeFileAtomic(SECRET_PATH, raw, { mode: 0o600 });
-      } catch (error) {
-        const message = errorMessage(error);
-        return ctx.flows.screen(
-          st,
-          `${ctx.tr(
-            `Couldn't save the file: ${message}`,
-            `Не удалось сохранить файл: ${message}`,
-          )}\n\n${menuBackLine(ctx, PARENT)}`,
-        );
-      }
-      invalidate();
+      // A second setup may have finished while the user was downloading the file.
+      if (initial && hasConnectionFiles()) return ctx.show(st, SID);
+      if (!(await resetClient(st, ctx, raw))) return;
       return ctx.flows.screen(
         st,
         [
@@ -375,9 +427,9 @@ export default {
       // working indicator makes the process feel under control before the final status lands.
       await ctx.flows.screen(st, T("⏳ Working…", "⏳ Работаю…"));
       const relay = await relayCode(auth.port, query);
-      // Обмен завершён (успех или нет): gws выходит сам, а вот temp-лог с OAuth-URL — наш.
-      if (auth.logPath) rm(auth.logPath, { force: true }).catch(() => {});
+      // На успехе gws ещё меняет код на токен. Маркер и лог снимет обработчик exit.
       if (!relay.ok) {
+        stopAuth(auth.pid);
         return ctx.flows.screen(
           st,
           [

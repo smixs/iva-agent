@@ -16,6 +16,7 @@ import fc from "fast-check";
 
 import type {
   RemindAdded,
+  RemindAnswer,
   RemindFailure,
   RemindListed,
   RemindRemoved,
@@ -43,6 +44,11 @@ const { list, reminderFile } = await import("../agent/lib/reminder-store.ts");
 const ctx = {} as unknown as ToolContext;
 
 type Input = Parameters<typeof remind.execute>[0];
+
+const callRemind = (input: Input) => {
+  const schema = remind.inputSchema as import("zod").z.ZodType<Input>;
+  return remind.execute(schema.parse(input), ctx) as Promise<RemindAnswer>;
+};
 
 const addReminder = (input: Omit<Input, "action">) =>
   remind.execute({ content: "task", ...input, action: "add" }, ctx) as Promise<
@@ -146,6 +152,53 @@ void test("add stores a one-time reminder and answers with the owner-zone time",
   const fallback = await addReminder({ text: "в UTC", at: "in 30m" });
   if (!fallback.ok) assert.fail(fallback.error);
   assert.equal(fallback.reminder.timezone, "UTC");
+});
+
+void test("remind ignores blank placeholders and warns without discarding the schedule", async (t) => {
+  resetState();
+  frozenNow(t);
+  const answer = await callRemind({
+    action: "add",
+    content: "text",
+    text: "Позвонить в клинику.",
+    at: "2026-12-02 09:00",
+    cron: " ",
+    id: " ",
+  });
+  if (!answer.ok) assert.fail(answer.error);
+  assert.ok("reminder" in answer);
+  assert.equal(answer.reminder.kind, "at");
+  assert.equal(answer.reminder.next_run_at, "2026-12-02 09:00");
+  assert.match(answer.warning ?? "", /blank.*cron.*id/iu);
+  assert.match(answer.scheduler.warning ?? "", /has not ticked yet/u);
+  const rows = await list();
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].schedule, {
+    kind: "at",
+    atMs: Date.UTC(2026, 11, 2, 4),
+  });
+});
+
+void test("blank placeholders leave a valid cron or the usual missing-field hint", async (t) => {
+  resetState();
+  frozenNow(t);
+  const add = { action: "add", content: "task", text: "стендап" } as const;
+  const repeating = await callRemind({ ...add, at: "", cron: "0 9 * * 1-5" });
+  if (!repeating.ok) assert.fail(repeating.error);
+  assert.ok("reminder" in repeating);
+  assert.equal(repeating.reminder.kind, "cron");
+  assert.match(repeating.warning ?? "", /blank.*\bat\b/iu);
+
+  const missing = await callRemind({ ...add, at: "\t", cron: "", id: "" });
+  if (missing.ok) assert.fail("expected a missing schedule");
+  assert.match(missing.error, /add needs a schedule/u);
+  assert.equal(assertAddExample(missing.error).at, "in 30m");
+
+  const remove = await callRemind({ action: "remove", id: " \t" });
+  if (remove.ok) assert.fail("expected a missing id");
+  assert.match(remove.error, /remove needs id/u);
+  assert.match(remove.warning ?? "", /blank.*id/iu);
+  assert.equal((await list()).length, 1);
 });
 
 void test("add stores a repeating reminder with the first run computed by code", async (t) => {
@@ -473,6 +526,7 @@ void test(`remind add: any mix of at, cron, id and text either succeeds or names
   frozenNow(t);
   const filler = fc.oneof(
     fc.constantFrom(":", ".", ",", " ", "x", "null", "__omit__", "0 0 0 0 0"),
+    fc.constantFrom("", "\t", "\u00a0"),
     fc.string({ minLength: 1, maxLength: 12 }),
   );
   const at = fc.oneof(
@@ -487,7 +541,15 @@ void test(`remind add: any mix of at, cron, id and text either succeeds or names
         { requiredKeys: [] },
       ),
       async (input) => {
-        const answer = await addReminder(input);
+        const answer = await callRemind({
+          action: "add",
+          content: "task",
+          ...input,
+        });
+        const hasBlank = Object.values(input).some((value) =>
+          /^\s*$/u.test(value),
+        );
+        assert.equal(answer.warning !== undefined, hasBlank);
         if (answer.ok) return;
         assert.match(answer.error, /\b(?:at|cron|text)\b/u);
         assertAddExample(answer.error);
