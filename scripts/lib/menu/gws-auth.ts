@@ -12,8 +12,17 @@
 import { spawn } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { readFile } from "node:fs/promises";
-import { existsSync, openSync, closeSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import {
+  existsSync,
+  openSync,
+  closeSync,
+  readFileSync,
+  rmSync,
+  mkdirSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { writeFileAtomicSync } from "#lib/fs-atomic.ts";
+import { processCommand } from "../process-command.ts";
 import { join, dirname } from "node:path";
 import { servicePath } from "../../../packages/claude-command/index.ts";
 
@@ -23,8 +32,7 @@ export interface AuthChallenge {
 }
 
 export interface AuthSession extends AuthChallenge {
-  pid: number | undefined;
-  logPath: string;
+  pid: number;
 }
 
 export interface RelayResult {
@@ -83,26 +91,14 @@ function loopbackPort(redirect: string): number | null {
 }
 
 // Normalize whatever the user pasted back into the raw callback query string (must carry `code`).
-// Accepts a full redirect URL, a bare `code=...&...` query, or a bare `4/...` authorization code.
+// Chrome may hide http://. The first visible scheme can belong to iss or scope, not the redirect.
 export function extractCallbackQuery(input: unknown): string | null {
   const text = textValue(input).trim();
   if (!text) return null;
 
-  let query = null;
-  const urlMatch = text.match(/https?:\/\/\S+/);
-  if (urlMatch) {
-    const qi = urlMatch[0].indexOf("?");
-    if (qi >= 0) query = urlMatch[0].slice(qi + 1);
-  } else if (text.includes("=")) {
-    query = text.replace(/^\?/, "");
-  } else if (/^4\/[\w-]+$/.test(text)) {
-    return `code=${text}`;
-  }
-
-  if (!query) return null;
-  query = query.split(/\s/)[0];
-  if (!new URLSearchParams(query).get("code")) return null;
-  return query;
+  if (/^4\/[\w-]+$/.test(text)) return `code=${text}`;
+  const query = text.slice(text.indexOf("?") + 1).split(/[\s#]/)[0];
+  return new URLSearchParams(query).get("code") ? query : null;
 }
 
 // --- Environment: resolve gws + node without relying on the service PATH ---
@@ -131,18 +127,49 @@ const sleep = (ms: number): Promise<void> =>
 // Services we request at login. Single source of truth: the menu shows the same list to the user.
 export const AUTH_SERVICES = "gmail,calendar,drive,tasks";
 
-// Start `gws auth login` detached, capturing stdout to a temp log. Poll the log until gws prints
-// the consent URL + loopback port, then return { pid, port, url, logPath }. Returns null if gws
-// never printed the challenge (died early / timed out) — the child is killed in that case.
+// The CLI has one account per config directory. Keep the login owner there too:
+// the menu may expire or the bridge may restart while the listener is still alive.
+export const GWS_DIR = join(homedir(), ".config/gws");
+const pidPath = join(GWS_DIR, ".iva-login.pid");
+const logPath = join(GWS_DIR, ".iva-login.log");
+
+function loginPid(): number | null {
+  if (!existsSync(pidPath)) return null;
+  const pid = Number(readFileSync(pidPath, "utf8"));
+  return Number.isSafeInteger(pid) && pid > 1 ? pid : null;
+}
+
+function forgetLogin(pid: number) {
+  if (loginPid() !== pid) return;
+  rmSync(pidPath, { force: true });
+  rmSync(logPath, { force: true });
+}
+
+export function stopAuth(pid = loginPid()) {
+  if (!pid || loginPid() !== pid) return;
+  // A recycled PID isn't ours. A matching detached launcher and its listener
+  // are one process group, including when gws is an npm wrapper.
+  if (
+    /(?:^|[\s/])gws(?:\.js)?\s+auth\s+login(?:\s|$)/.test(processCommand(pid))
+  ) {
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
+  forgetLogin(pid);
+}
+
+// Publish ownership before polling, not after the challenge arrives.
 export async function startAuth({
   services = AUTH_SERVICES,
   timeoutMs = 6000,
 }: StartAuthOptions = {}): Promise<AuthSession | null> {
-  const logPath = join(
-    tmpdir(),
-    `iva-gws-auth-${process.pid}-${Date.now()}.log`,
-  );
-  const fd = openSync(logPath, "a");
+  stopAuth();
+  mkdirSync(GWS_DIR, { recursive: true });
+  rmSync(logPath, { force: true });
+  const fd = openSync(logPath, "wx", 0o600);
   let child;
   try {
     child = spawn(gwsBin(), ["auth", "login", "-s", services], {
@@ -153,6 +180,26 @@ export async function startAuth({
   } finally {
     closeSync(fd);
   }
+  child.once("error", () => {}); // spawn failure has no pid
+  const pid = child.pid;
+  if (!pid) {
+    rmSync(logPath, { force: true });
+    return null;
+  }
+  try {
+    writeFileAtomicSync(pidPath, String(pid), { mode: 0o600 });
+  } catch (error) {
+    process.kill(-pid, "SIGTERM");
+    rmSync(logPath, { force: true });
+    throw error;
+  }
+  child.once("exit", () => {
+    try {
+      forgetLogin(pid);
+    } catch {
+      // A filesystem failure here must not crash the bridge. The next login retries cleanup.
+    }
+  });
   child.unref();
 
   const deadline = Date.now() + timeoutMs;
@@ -164,15 +211,15 @@ export async function startAuth({
     } catch {
       /* not written yet */
     }
+    if (loginPid() !== pid) return null;
     const parsed = parseAuthChallenge(logText);
-    if (parsed) return { pid: child.pid, logPath, ...parsed };
-    if (child.exitCode !== null || child.signalCode !== null) break; // died before printing
+    if (parsed) {
+      // The launcher still owns the open fd, but the URL needn't stay on disk.
+      rmSync(logPath, { force: true });
+      return { pid, ...parsed };
+    }
   }
-  try {
-    if (child.pid) process.kill(child.pid);
-  } catch {
-    /* already gone */
-  }
+  stopAuth(pid);
   return null;
 }
 
