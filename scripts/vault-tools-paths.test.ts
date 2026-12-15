@@ -260,6 +260,35 @@ test("read_file, grep и glob принимают путь с префиксом 
   assert.deepEqual(glob, ["alias.md", "needle.md"]);
 });
 
+test("read_file: для отсутствующего vault/x.md не удваивает vault в ошибке", async () => {
+  const res = await fromSymlinkedVault(async () =>
+    settled(
+      await readFileTool.execute(
+        { path: "vault/x.md" },
+        testToolContext("read_file"),
+      ),
+    ),
+  );
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), /ENOENT.*vault\/x\.md/u);
+  assert.doesNotMatch(String(res.error), /vault\/vault\//u);
+});
+
+test("read_file: для data/custom/ подсказывает корень, не читая файл проекта", async () => {
+  const dir = "data/custom/agent/instructions";
+  const path = `${dir}/rules.md`;
+  mkdirSync(join(APP_ROOT, dir), { recursive: true });
+  writeFileSync(join(APP_ROOT, path), "только в проекте\n");
+  const res = await fromSymlinkedVault(async () =>
+    settled(await readFileTool.execute({ path }, testToolContext("read_file"))),
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.content, "");
+  assert.match(String(res.error), /ENOENT/u);
+  assert.match(String(res.error), /read_file.*vault/u);
+  assert.match(String(res.error), /абсолютн|absolute/iu);
+});
+
 test("read_file не читает одноимённый файл проекта вне vault", async () => {
   const projectOnly = join(APP_ROOT, "project-only.txt");
   writeFileSync(projectOnly, "только в проекте\n", "utf8");
