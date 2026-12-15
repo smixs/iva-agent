@@ -1,6 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { open, readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { resolveVaultToolPath } from "../lib/vault-file-search.ts";
 import { vaultDirErrorText } from "../lib/vault-error.ts";
 import { MAX_IMAGE_BYTES } from "../lib/attachment-ref.ts";
@@ -243,6 +244,17 @@ export default defineTool({
         );
       raw = await readFile(file, "utf8");
     } catch (error) {
+      // Называем исходный путь, а не неудачную склейку vault/vault/… (#429, #397).
+      if (
+        !isAbsolute(path) &&
+        (error as NodeJS.ErrnoException)?.code === "ENOENT"
+      ) {
+        const hint = tr(
+          "read_file resolves relative paths from vault, not the project root. For files outside vault, use an absolute path.",
+          "read_file ищет от корня vault, а не проекта. Для файлов вне vault укажи абсолютный путь.",
+        );
+        return fail(path, reason(`ENOENT: ${hint} (${path})`));
+      }
       return fail(path, reason(error));
     }
 
