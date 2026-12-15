@@ -69,9 +69,12 @@ const LOG_PREFIX = "[vault-commit]";
 export const VAULT_BLOB_LIMIT_BYTES = 90 * 1024 * 1024;
 /** Бит записи индекса: файл добавлен без содержимого (`git add -N`). */
 const INTENT_TO_ADD = 0x2000_0000;
-/** Пустой блоб: с ним в индексе лежит и `add -N`, и честно застейдженный пустой файл. */
-const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-const ZERO_OBJECT = "0".repeat(40);
+type ObjectIds = {
+  readonly emptyBlob: string;
+  readonly zero: string;
+};
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const objectIdsByVault = new Map<string, ObjectIds>();
 /** Сколько раз снимок HEAD пересобирается, если другой писатель сдвинул HEAD между снимком и
  * записью: за это время успевает пройти соседский коммит. */
 const HEAD_MOVES = 3;
@@ -387,15 +390,14 @@ type HeadSnapshot = {
 async function headSnapshot(vault: string): Promise<HeadSnapshot> {
   const run = await git(["rev-parse", "HEAD", "HEAD^{tree}"], vault);
   const lines = run.out.trim().split("\n").filter(Boolean);
-  const object = /^[0-9a-f]{40}$/u;
   if (
     run.code === 0 &&
     lines.length === 2 &&
-    object.test(lines[0]) &&
-    object.test(lines[1])
+    OBJECT_ID.test(lines[0]) &&
+    OBJECT_ID.test(lines[1])
   )
     return { error: null, snapshot: lines[0], tree: lines[1] };
-  if (run.code === 0 || object.test(lines[0] ?? ""))
+  if (run.code === 0 || OBJECT_ID.test(lines[0] ?? ""))
     return { error: run, snapshot: "", tree: "" };
   return { error: null, snapshot: "", tree: "" };
 }
@@ -418,6 +420,7 @@ async function commitWith(
   paths: readonly string[],
   staged: ReadonlyMap<string, StagedBlob>,
   oversize: ReadonlySet<string>,
+  ids: ObjectIds,
 ): Promise<GitRun> {
   const dir = mkdtempSync(join(tmpdir(), "iva-vault-index-"));
   const index = join(dir, "index");
@@ -460,7 +463,7 @@ async function commitWith(
         ...held.out
           .split("\0")
           .filter((path) => path && !oversize.has(path))
-          .map((path) => `0 ${ZERO_OBJECT}\t${path}\0`),
+          .map((path) => `0 ${ids.zero}\t${path}\0`),
         ...[...staged]
           .filter(([path]) => !oversize.has(path))
           .map(([, blob]) => `${blob.record}\0`),
@@ -502,7 +505,7 @@ async function commitWith(
           `commit${snapshot ? "" : " (initial)"}: ${text.split("\n")[0]}`,
           "HEAD",
           made.out.trim(),
-          snapshot || ZERO_OBJECT,
+          snapshot || ids.zero,
         ],
         vault,
       );
@@ -577,6 +580,17 @@ async function checkRepository(vault: string): Promise<RepoCheck> {
   return { kind: "skip", reason: `репозиторий выше vault: ${owner}` };
 }
 
+async function objectIds(vault: string): Promise<ObjectIds | null> {
+  const cached = objectIdsByVault.get(vault);
+  if (cached !== undefined) return cached;
+  const run = await git(["hash-object", "--stdin"], vault, "");
+  const emptyBlob = run.out.trim();
+  if (run.code !== 0 || !OBJECT_ID.test(emptyBlob)) return null;
+  const ids = { emptyBlob, zero: "0".repeat(emptyBlob.length) };
+  objectIdsByVault.set(vault, ids);
+  return ids;
+}
+
 /** Запись индекса по нашему пути в снимке: что вернуть, если коммит не состоялся. */
 type IndexEntry = {
   readonly intentToAdd: boolean;
@@ -603,6 +617,7 @@ async function markedIntentToAdd(
 async function indexEntries(
   vault: string,
   paths: readonly string[],
+  ids: ObjectIds,
 ): Promise<Map<string, IndexEntry> | null> {
   const run = await git(["ls-files", "-s", "-z", "--", ...paths], vault);
   if (run.code !== 0) return null;
@@ -613,7 +628,7 @@ async function indexEntries(
     const path = record.slice(tab + 1);
     const object = record.slice(0, tab).split(" ")[1];
     const empty =
-      object === EMPTY_BLOB && (await markedIntentToAdd(vault, path));
+      object === ids.emptyBlob && (await markedIntentToAdd(vault, path));
     entries.set(path, { intentToAdd: empty, record });
   }
   return entries;
@@ -668,6 +683,7 @@ async function restoreIndex(
   vault: string,
   paths: readonly string[],
   before: ReadonlyMap<string, IndexEntry>,
+  ids: ObjectIds,
 ): Promise<void> {
   const payload: string[] = [];
   const intent: string[] = [];
@@ -679,7 +695,7 @@ async function restoreIndex(
     if (entry !== undefined && !entry.intentToAdd)
       payload.push(`${entry.record}\0`);
     else {
-      payload.push(`0 ${ZERO_OBJECT}\t${path}\0`);
+      payload.push(`0 ${ids.zero}\t${path}\0`);
       if (entry !== undefined) intent.push(path);
     }
   }
@@ -745,7 +761,10 @@ async function commitFitting(
   const repo = await checkRepository(vault);
   if (repo.kind === "skip")
     return { ok: true, committed: false, reason: repo.reason };
-  const beforeRun = indexEntries(vault, paths);
+  const ids = await objectIds(vault);
+  if (ids === null)
+    return { ok: false, reason: "не удалось определить формат объектов vault" };
+  const beforeRun = indexEntries(vault, paths, ids);
   const deletedRun = git(
     [
       "diff",
@@ -809,20 +828,20 @@ async function commitFitting(
   if (staged.code !== 0) {
     // `git add` стейджит часть путей до отказа (игнорируемый путь, пропавший путь), поэтому
     // индекс возвращается и здесь, а не только на отказе коммита.
-    await restoreIndex(vault, accepted, before);
+    await restoreIndex(vault, accepted, before, ids);
     return { ok: false, reason: reasonOf(staged) };
   }
   // Размер решается по блобу, который git прочитал: блоб больше порога снимается с индекса
   // к прежней записи, а коммит берёт ровно остальные блобы (`specs/BrainOversize.tla`: Store).
   const blobs = await stagedBlobs(vault, accepted);
   if (blobs === null) {
-    await restoreIndex(vault, accepted, before);
+    await restoreIndex(vault, accepted, before, ids);
     return { ok: false, reason: "не удалось прочитать индекс vault" };
   }
   const oversize = [...blobs]
     .filter(([, blob]) => blob.bytes > VAULT_BLOB_LIMIT_BYTES)
     .map(([path]) => path);
-  if (oversize.length) await restoreIndex(vault, oversize, before);
+  if (oversize.length) await restoreIndex(vault, oversize, before, ids);
   const going = accepted.filter((path) => !oversize.includes(path));
   const extra = {
     ...(skipped.length ? { skipped } : {}),
@@ -830,12 +849,12 @@ async function commitFitting(
   };
   if (!going.length) return { ok: true, committed: false, ...extra };
   const committed = await withIndexRetry(vault, () =>
-    commitWith(vault, message, going, blobs, new Set(oversize)),
+    commitWith(vault, message, going, blobs, new Set(oversize), ids),
   );
   if (committed.code === 0) return { ok: true, committed: true, ...extra };
   // Коммит не состоялся (hook, отказ git): бросок не должен остаться в индексе, иначе его
   // подметёт чужой коммит или следующий наш.
-  await restoreIndex(vault, going, before);
+  await restoreIndex(vault, going, before, ids);
   // Правка не изменила ни одного байта - коммитить нечего, и это не отказ.
   if (NOTHING_TO_COMMIT.test(detail(committed)))
     return { ok: true, committed: false, ...extra };

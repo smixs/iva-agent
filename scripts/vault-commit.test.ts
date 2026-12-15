@@ -37,7 +37,8 @@ function makeVault(
   {
     repo = true,
     identity = "Test",
-  }: { repo?: boolean; identity?: string } = {},
+    objectFormat,
+  }: { repo?: boolean; identity?: string; objectFormat?: "sha256" } = {},
 ): string {
   const dir = mkdtempSync(join(tmpdir(), "iva-vault-"));
   // Большой vault с тысячами файлов сносится не с первой попытки.
@@ -53,7 +54,18 @@ function makeVault(
   mkdirSync(join(dir, "cards", "notes"), { recursive: true });
   cpSync(SCHEMA, join(dir, "schema.json"));
   if (repo) {
-    sh(["init", "-q", "-b", "main"], dir);
+    sh(
+      [
+        "init",
+        "-q",
+        "-b",
+        "main",
+        ...(objectFormat === undefined
+          ? []
+          : [`--object-format=${objectFormat}`]),
+      ],
+      dir,
+    );
     if (identity) sh(["config", "user.email", `${identity}@example.com`], dir);
     if (identity) sh(["config", "user.name", identity], dir);
     // Как init-vault: стартовое состояние vault уже в истории, иначе первый же
@@ -543,6 +555,46 @@ function hook(vault: string, body: string): void {
   writeFileSync(path, `#!/bin/sh\n${body}\n`);
   chmodSync(path, 0o755);
 }
+
+test("sha256-vault: commitVaultWrite сдвигает HEAD и оставляет дерево чистым", async (t) => {
+  const vault = makeVault(t, { objectFormat: "sha256" });
+  const file = join(vault, "note.md");
+  writeFileSync(file, "факт\n");
+
+  const outcome = await tool.seam.commitVaultWrite(
+    "file note.md: write",
+    [file],
+    vault,
+  );
+
+  assert.deepEqual(outcome, { ok: true, committed: true });
+  assert.equal(sh(["rev-list", "--count", "HEAD"], vault), "2");
+  assert.equal(sh(["rev-parse", "HEAD"], vault).length, 64);
+  assert.deepEqual(touched(vault), ["note.md"]);
+  assert.equal(porcelain(vault), "");
+
+  writeFileSync(file, "обновление\n");
+  const updated = await tool.seam.commitVaultWrite(
+    "file note.md: write",
+    [file],
+    vault,
+  );
+  assert.deepEqual(updated, { ok: true, committed: true });
+  assert.equal(sh(["rev-list", "--count", "HEAD"], vault), "3");
+  assert.equal(sh(["show", "HEAD:note.md"], vault), "обновление");
+  assert.equal(porcelain(vault), "");
+
+  rmSync(file);
+  const removed = await tool.seam.commitVaultWrite(
+    "file note.md: delete",
+    [file],
+    vault,
+  );
+  assert.deepEqual(removed, { ok: true, committed: true });
+  assert.equal(sh(["rev-list", "--count", "HEAD"], vault), "4");
+  assert.equal(sh(["ls-files", "--", "note.md"], vault), "");
+  assert.equal(porcelain(vault), "");
+});
 
 test("чужой staged-файл остаётся staged и в коммит записи не уезжает", async (t) => {
   const vault = makeVault(t);
