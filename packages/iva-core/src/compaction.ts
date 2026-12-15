@@ -192,13 +192,18 @@ function pruneToolResults(
       const raw = JSON.stringify(p.output ?? p.result ?? "");
       if (raw.length <= 256) return part;
       // Don't replace a successful helper start (id + may) with a generic placeholder.
-      if (part.toolName === "helper" && helperReceipt(part.output)) return part;
+      const helper = part.toolName === "helper" ? helperText(part.output) : "";
+      if (HELPER_RECEIPT.test(helper)) return part;
       const warning = INJECTION_WARNINGS.find((text) => raw.includes(text));
+      const finished = finishedHelpers(helper);
+      const stub = finished.length ? `[finished: ${finished.join(",")}]` : PRUNED_TOOL_OUTPUT;
+      const value = warning ? `${warning}\n${stub}` : stub;
+      if (JSON.stringify({ type: "text", value }).length >= raw.length) return part;
       msgChanged = true;
       changed = true;
       return {
         ...p,
-        output: { type: "text", value: warning ? `${warning}\n${PRUNED_TOOL_OUTPUT}` : PRUNED_TOOL_OUTPUT },
+        output: { type: "text", value },
       };
     });
     if (!msgChanged) return msg;
@@ -310,12 +315,35 @@ function splitPreviousCheckpoint(older: readonly ModelMessage[]): {
 // the marker pair, or summarizing it again, needs neither model recall nor another store.
 const NOTES = "[Checkpoint notes]\n";
 const HELPER_RECEIPT = /^(h-[0-9a-f]{6})\. Allowed: ([\s\S]{1,500})\. The helper works in the background\./u;
-function helperReceipt(output: unknown): RegExpExecArray | null {
-  const value = (output as { value?: unknown } | null)?.value;
-  return typeof value === "string" ? HELPER_RECEIPT.exec(value) : null;
+const HELPER_TURN = /^Helper (h-[0-9a-f]{6})\. Now: \d{4}-\d\d-\d\d \d\d:\d\d\. Allowed: ([\s\S]{1,500}?)\. Task: /u;
+
+function helperText(output: unknown): string {
+  const result = output as { type?: string; value?: unknown } | null;
+  return (result?.type === "text" || result?.type === "json") && typeof result.value === "string"
+    ? result.value : "";
 }
 
-const HELPER_TURN = /^Helper (h-[0-9a-f]{6})\. Now: \d{4}-\d\d-\d\d \d\d:\d\d\. Allowed: ([\s\S]{1,500}?)\. Task: /u;
+// A list or outcome can be pruned before the next summary. Retain just the finished ids.
+function finishedHelpers(text: string): string[] {
+  const last = text.slice(text.lastIndexOf("\n") + 1);
+  const stub = /^\[finished: (h-[0-9a-f]{6}(?:,h-[0-9a-f]{6})*)\]$/u.exec(last);
+  if (stub) return stub[1].split(",");
+  if (!last.startsWith("[{") && !last.startsWith('{"type":"helper_outcome"')) return [];
+  try {
+    const result: unknown = JSON.parse(last);
+    const ids: string[] = [];
+    const rows: readonly unknown[] = Array.isArray(result) ? result : [result];
+    for (const item of rows) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as Record<string, unknown>;
+      if (row.type !== "helper_outcome" && row.state !== "готово" && row.state !== "закрыто") continue;
+      if (typeof row.id === "string" && /^h-[0-9a-f]{6}$/u.test(row.id)) ids.push(row.id);
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
 
 function checkpointNotes(
   previous: string | undefined,
@@ -329,7 +357,7 @@ function checkpointNotes(
     const prefix = previous.slice(NOTES.length).split("\n\n", 1)[0];
     warning = INJECTION_WARNINGS.find((text) => prefix.includes(text));
     for (const line of prefix.split("\n")) {
-      const match = /^Helper (h-[0-9a-f]{6}) may: (".*")$/u.exec(line);
+      const match = /^Helper (h-[0-9a-f]{6}) may: ("[^\n]*")$/u.exec(line);
       if (match) helpers.set(match[1], match[2]);
     }
   }
@@ -360,15 +388,13 @@ function checkpointNotes(
           const raw = JSON.stringify(part.output ?? "");
           warning = INJECTION_WARNINGS.find((note) => raw.includes(note));
         }
-        if (part.toolName !== "helper" || part.output.type === "execution-denied") continue;
-        const text = part.output.value;
-        if (typeof text !== "string") continue;
-        const start = helperReceipt(part.output);
+        if (part.toolName !== "helper") continue;
+        const text = helperText(part.output);
+        const start = HELPER_RECEIPT.exec(text);
         if (start && removed) helpers.set(start[1], JSON.stringify(start[2]));
         const id = closing.get(part.toolCallId);
         if (id && /^(?:Закрыто,|Задание закрыто|Останавливается,)/u.test(text)) helpers.delete(id);
-        const outcome = /^\{"type":"helper_outcome","untrusted":true,"id":"(h-[0-9a-f]{6})"/mu.exec(text);
-        if (outcome) helpers.delete(outcome[1]);
+        for (const finished of finishedHelpers(text)) helpers.delete(finished);
       }
     }
   }
@@ -598,9 +624,9 @@ export async function compactMessages(
   }
 
   // The model can echo the old prefix, including helpers that have since finished.
-  const body = previousCheckpoint?.startsWith(NOTES) && summary.startsWith(NOTES)
-    ? summary.replace(/^\[Checkpoint notes\]\n[\s\S]*?\n\n/u, "")
-    : summary;
+  const prefixEnd = previousCheckpoint?.startsWith(NOTES) ? previousCheckpoint.indexOf("\n\n") : -1;
+  const oldPrefix = prefixEnd < 0 ? "" : previousCheckpoint?.slice(0, prefixEnd + 2);
+  const body = oldPrefix && summary.startsWith(oldPrefix) ? summary.slice(oldPrefix.length) : summary;
   const withNotes = (keptCount: number) =>
     checkpointNotes(previousCheckpoint, input.messages, input.messages.length - keptCount) + body;
   summary = withNotes(tail.length);

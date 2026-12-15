@@ -77,16 +77,25 @@ void test("свёртка: injectionWarning и may переживают два �
 void test("свёртка: обрезка read_file оставляет предупреждение, но не описание", async () => {
   const warning = injectionWarning();
   const model = summarizer("Checkpoint.");
+  const receipt = helperReceipt("Только посмотреть список писем, ответ оставить в черновиках.");
   const result = await compactMessages({
-    messages: [{ role: "tool", content: [{
+    messages: [receipt, { role: "tool", content: [{
       type: "tool-result", toolName: "read_file", toolCallId: "read",
       output: { type: "json", value: { content: `${warning}\n${"description ".repeat(1000)}` } },
     }] }],
     model, threshold: 500,
   });
   assert.equal(model.doGenerateCalls.length, 0);
+  assert.deepEqual(result.messages[0], receipt);
   assert.ok(JSON.stringify(result.messages).includes(warning));
   assert.doesNotMatch(JSON.stringify(result.messages), /description/u);
+  const next = await compactMessages({
+    messages: [...result.messages, { role: "assistant", content: "old ".repeat(1000) }],
+    model, threshold: 500, tailBudgetTokens: 0,
+  });
+  assert.equal(model.doGenerateCalls.length, 1);
+  assert.ok(next.summary.includes(warning));
+  assert.match(next.summary, /ответ оставить в черновиках/u);
 });
 
 void test("свёртка: в ходе помощника остаётся may, но не текст задания", async () => {
@@ -116,6 +125,23 @@ void test("свёртка: после исхода границы не возв�
   });
   assert.equal(next.summary, "Checkpoint.");
   assert.deepEqual(next.messages, [...buildCheckpointMessages("Checkpoint."), done]);
+});
+
+void test("свёртка: обрезанный исход помощника снимает границы, но сохраняет предупреждение", async () => {
+  const warning = injectionWarning();
+  const outcome = JSON.stringify({ type: "helper_outcome", untrusted: true, id: "h-abc123", summary: "old ".repeat(1000) });
+  const pruned = await compactMessages({
+    messages: [helperReceipt("draft only"), { role: "tool", content: [{
+      type: "tool-result", toolCallId: "outcome", toolName: "helper",
+      output: { type: "text", value: `${warning}\n${outcome}` },
+    }] }], threshold: 500,
+  });
+  const next = await compactMessages({
+    messages: [...pruned.messages, { role: "assistant", content: "work ".repeat(1000) }],
+    model: summarizer("Checkpoint."), threshold: 500, tailBudgetTokens: 0,
+  });
+  assert.ok(next.summary.includes(warning));
+  assert.doesNotMatch(next.summary, /draft only|h-abc123/u);
 });
 
 void test("свёртка: без пометок пересказ не меняется; неудачный запуск не задаёт may", async () => {
