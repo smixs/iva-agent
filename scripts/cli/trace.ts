@@ -337,6 +337,7 @@ function lineKeys(
     keys.set(line, key);
     if (!line.session) continue;
     if (!base.startsWith("tg:")) latestPair.set(base, key);
+    if (!key.startsWith(`${line.session}${SESSION_TURN}`)) continue;
     openTurn.set(line.session, key);
     if (!firstTurn.has(line.session)) firstTurn.set(line.session, key);
   }
