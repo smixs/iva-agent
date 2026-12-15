@@ -44,6 +44,7 @@ import {
 import { providerContextWindow } from "../packages/context-window/index.ts";
 import {
   MODEL_PROVIDERS,
+  REPLAY_REASONING_VARS,
   resolveModelProvider,
   type ModelProviderName,
 } from "./lib/model-provider.ts";
@@ -213,6 +214,8 @@ export function providerReplaysReasoning(
   provider: ModelProviderName = providerName,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  const flag = REPLAY_REASONING_VARS[provider];
+  if (flag !== undefined) return env[flag] === "1";
   if (!MODEL_PROVIDERS[provider].replaysReasoning) return false;
   if (provider !== "opencode") return true;
   const protocol =
@@ -1170,7 +1173,8 @@ function makeBareTextModel(
 // Ollama Cloud (оба DeepSeek) приняли второй запрос с reasoning_content и без.
 // SDK openai-compatible сам возвращает полученное рассуждение этим полем; DeepSeek в thinking
 // mode требует возврат после инструмента (#296). Codex сохраняет encrypted_content, как прежде.
-// custom и OpenRouter ждут пробы возврата; Go Responses и Claude тоже чистят вывод
+// custom и OpenRouter возвращают по флагу владельца (CUSTOM_/OPENROUTER_REPLAY_REASONING=1,
+// #411), без него чистят; Go Responses и Claude тоже чистят вывод
 // и промпт, включая историю, записанную до смены вендора в той же сессии.
 // Исходный дефект закрыт у всех: deepseek (openai-compatible) отдавал reasoning-часть без поля
 // `text`, а ai@7 ModelMessage-схема требует у reasoning string `text` → AI_InvalidPromptError в
@@ -1249,9 +1253,7 @@ export function reasoningReplayMiddleware(
 /** Оборачивает текстовую модель правилом возврата рассуждения активного вендора. */
 export function withReplayableReasoning(
   model: WrappableModel & { readonly supportsToolChoiceNone?: boolean },
-  replays: boolean = MODEL_PROVIDERS[providerName].replaysReasoning &&
-    (providerName !== "opencode" ||
-      providerConfig.opencodeProtocol === "chat-completions"),
+  replays: boolean = providerReplaysReasoning(),
 ): WrappableModel {
   const wrapped = wrapLanguageModel({
     model,

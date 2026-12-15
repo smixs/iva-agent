@@ -148,7 +148,8 @@ export const MODEL_PROVIDERS = {
     defaultHelperModel: null,
     defaultModel: "openai/gpt-5.1",
     compatibleReasoning: false,
-    // Приём reasoning_content на OpenRouter живьём ещё не проверен, 15.10.2026.
+    // Приём reasoning_content на OpenRouter живьём ещё не проверен, 15.10.2026: по умолчанию
+    // не возвращаем, владелец включает флагом (REPLAY_REASONING_VARS ниже, #411).
     replaysReasoning: false,
     toolNameMax: TOOL_NAME_MAX,
     // Дешёвая гарантированно-мультимодальная модель для картинок: vision работает независимо
@@ -169,7 +170,8 @@ export const MODEL_PROVIDERS = {
     // обещает, а лишний параметр — HTTP 400 на каждом ходу.
     compatibleReasoning: false,
     // 15.10.2026: возврат custom ждёт пробы эндпоинта, который реально отдаёт рассуждение
-    // и принимает reasoning_content; проба Meta проверила лишь приём лишнего поля.
+    // и принимает reasoning_content; проба Meta проверила лишь приём лишнего поля. Владелец
+    // эндпоинта включает возврат флагом (REPLAY_REASONING_VARS ниже, #411).
     replaysReasoning: false,
     toolNameMax: TOOL_NAME_MAX,
     // Vision-модель необязательна: с 0.3.34 картинку сначала предлагают самой модели чата
@@ -194,6 +196,17 @@ export const MODEL_PROVIDERS = {
     defaultVisionModel: string | null;
   }
 >;
+
+// #411: возврат рассуждения, который владелец включает сам в .env (`=1`) — для вендоров,
+// чьи модели Ива заранее не знает. DeepSeek в thinking mode без возврата отвечает 400 на
+// шаге после инструмента; error-humanizer называет этот флаг в подсказке. Флаг решает за
+// replaysReasoning: пусто — рассуждение чистится, как прежде.
+export const REPLAY_REASONING_VARS: Readonly<
+  Partial<Record<ModelProviderName, string>>
+> = {
+  custom: "CUSTOM_REPLAY_REASONING",
+  openrouter: "OPENROUTER_REPLAY_REASONING",
+};
 
 // Текст отказа: одно предложение с заданным значением, принятыми именами и починкой.
 // Его же собирает `iva doctor` из своей половины перечня — совпадение двух строк

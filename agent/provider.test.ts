@@ -19,6 +19,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import {
   generateText,
   jsonSchema,
+  stepCountIs,
   streamText,
   wrapLanguageModel,
   type ModelMessage,
@@ -1350,6 +1351,96 @@ for (const [name, protocol, replay, stream = false] of [
       messages.find((message) => message.role === "tool")?.tool_call_id,
       "call_1",
     );
+  });
+}
+
+// #411: рассуждающая модель за custom/OpenRouter (DeepSeek в thinking mode) отвечает 400,
+// если рассуждение шага с инструментом не вернули. Возврат включает владелец флагом.
+for (const [name, flag] of [
+  ["custom", "CUSTOM_REPLAY_REASONING"],
+  ["openrouter", "OPENROUTER_REPLAY_REASONING"],
+] as const) {
+  void test(`#411: ${name} replays reasoning to a model that demands it once ${flag}=1`, async (t) => {
+    const provider = await loadReasoningProvider(name, undefined);
+    const previous = process.env[flag];
+    t.after(() => {
+      if (previous === undefined) delete process.env[flag];
+      else process.env[flag] = previous;
+    });
+    const demanding = createOpenAICompatible({
+      name: "thinking-fixture",
+      baseURL: "https://provider.example/v1",
+      apiKey: "test-only",
+      fetch: (_input, init) => {
+        const body = JSON.parse(init?.body as string) as {
+          messages: { role: string; reasoning_content?: string }[];
+        };
+        const assistant = body.messages.find((m) => m.role === "assistant");
+        if (assistant && assistant.reasoning_content === undefined)
+          return Promise.resolve(
+            Response.json(
+              {
+                error: {
+                  message:
+                    "The `reasoning_content` in the thinking mode must be passed back to the API.",
+                  type: "invalid_request_error",
+                },
+              },
+              { status: 400 },
+            ),
+          );
+        const message = assistant
+          ? { role: "assistant", content: "3" }
+          : {
+              role: "assistant",
+              content: null,
+              reasoning_content: "сначала вызову add",
+              tool_calls: [
+                {
+                  id: "call_1",
+                  type: "function",
+                  function: { name: "add", arguments: "{}" },
+                },
+              ],
+            };
+        return Promise.resolve(
+          Response.json({
+            id: "chatcmpl-1",
+            object: "chat.completion",
+            created: 0,
+            model: "thinking",
+            choices: [
+              {
+                index: 0,
+                message,
+                finish_reason: assistant ? "stop" : "tool_calls",
+              },
+            ],
+          }),
+        );
+      },
+    });
+    const turn = () =>
+      generateText({
+        model: provider.withReplayableReasoning(
+          demanding("thinking"),
+          provider.providerReplaysReasoning(name),
+        ),
+        prompt: "сложи",
+        tools: {
+          add: {
+            inputSchema: jsonSchema({ type: "object" }),
+            execute: () => ({ sum: 3 }),
+          },
+        },
+        stopWhen: stepCountIs(3),
+        maxRetries: 0,
+      });
+
+    delete process.env[flag];
+    await assert.rejects(turn(), /reasoning_content.*must be passed back/u);
+    process.env[flag] = "1";
+    assert.equal((await turn()).text, "3");
   });
 }
 

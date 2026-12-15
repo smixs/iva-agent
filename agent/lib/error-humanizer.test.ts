@@ -64,6 +64,32 @@ test("#441: an error array explains the missing tool call signature without echo
   }
 });
 
+test("#411: a model demanding its reasoning back names the flag that replays it", () => {
+  const message =
+    "The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 446b8581)";
+  for (const [provider, flag] of [
+    ["custom", "CUSTOM_REPLAY_REASONING=1"],
+    ["openrouter", "OPENROUTER_REPLAY_REASONING=1"],
+  ] as const) {
+    const text = humanizeProviderError({ message, provider });
+    assert.ok(text.en.includes(flag), text.en);
+    assert.ok(text.ru.includes(flag), text.ru);
+    assert.match(text.en + text.ru, /iva restart/u);
+    assert.doesNotMatch(text.en + text.ru, /446b8581/u);
+  }
+  const elsewhere = humanizeProviderError({ message, provider: "ollama" });
+  assert.doesNotMatch(elsewhere.en + elsewhere.ru, /REPLAY_REASONING/u);
+  assert.match(elsewhere.en, /\/new/u);
+  assert.deepEqual(
+    humanizeProviderError({
+      message: "Bad Request",
+      provider: "custom",
+      details: [{ error: { message } }],
+    }),
+    humanizeProviderError({ message, provider: "custom" }),
+  );
+});
+
 test("array errors use the same hints as a single API error, ignoring unrelated fields", () => {
   for (const message of ["Invalid API key", "Too many tokens", "Rate limit"]) {
     const input = { message: "Bad Request", provider: "custom" };
