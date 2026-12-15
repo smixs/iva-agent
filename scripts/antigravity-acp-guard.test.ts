@@ -102,6 +102,25 @@ test("antigravity provider is wired consistently across runtime, catalog, contex
   }
 });
 
+test("both configuration guides list the providers and their background model defaults", () => {
+  for (const file of ["docs/configuration.md", "docs/ru/configuration.md"]) {
+    const lines = readFileSync(join(ROOT, file), "utf8").split("\n");
+    const providers = lines.find((line) =>
+      line.startsWith("| `MODEL_PROVIDER`"),
+    );
+    const helpers = lines.find((line) => line.startsWith("| `HELPER_MODEL`"));
+    const on = file.includes("/ru/") ? "у" : "on";
+    for (const name of MODEL_PROVIDER_NAMES) {
+      const model = MODEL_PROVIDERS[name].defaultHelperModel;
+      if (model) {
+        const pair = `\`${model}\` ${on} \`${name}\``;
+        assert.ok(helpers?.includes(pair), `${file}: missing ${pair}`);
+      }
+      assert.ok(providers?.includes(`\`${name}\``), `${file}: missing ${name}`);
+    }
+  }
+});
+
 test("Gemini-only filter rejects non-Gemini models and child env blocks secrets", () => {
   for (const allowed of [
     "gemini-4-neon",
