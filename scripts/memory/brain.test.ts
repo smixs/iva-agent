@@ -60,6 +60,7 @@ void test("Brain коммитит правку владельца, строит 
         ...process.env,
         ASSISTANT_VAULT_DIR: vault,
         ASSISTANT_DATA_DIR: data,
+        IVA_VAULT_BACKUP: undefined,
         TELEGRAM_BOT_TOKEN: "",
         TELEGRAM_DIGEST_CHAT_ID: "",
         TELEGRAM_ALLOWED_USER_IDS: "",
@@ -108,6 +109,7 @@ function brainFixture(t: TestContext) {
           PATH: `${bin}:${process.env.PATH ?? ""}`,
           ASSISTANT_VAULT_DIR: vault,
           ASSISTANT_DATA_DIR: data,
+          IVA_VAULT_BACKUP: undefined,
           TELEGRAM_BOT_TOKEN: "",
           TELEGRAM_DIGEST_CHAT_ID: "",
           TELEGRAM_ALLOWED_USER_IDS: "",
@@ -121,6 +123,36 @@ function brainFixture(t: TestContext) {
       },
     );
   return { root, vault, gh, brain };
+}
+
+for (const origin of [true, false]) {
+  void test(`Brain: IVA_VAULT_BACKUP=off, ${origin ? "старый origin" : "без origin"} — только локальный уход (#368)`, (t) => {
+    const fx = brainFixture(t);
+    if (origin)
+      git(fx.vault, "remote", "add", "origin", join(fx.root, "gone.git"));
+    writeFileSync(join(fx.vault, "cards/b.md"), "# B\n");
+    const log = join(fx.root, "remote.log");
+    writeFileSync(log, "");
+    fx.gh(`echo "gh $*" >> "${log}"; exit 1`);
+    writeFileSync(
+      join(fx.root, "bin/git"),
+      `#!/bin/sh
+case "$1" in
+  remote|push) echo "git $*" >> "${log}" ;;
+esac
+PATH=${JSON.stringify(process.env.PATH ?? "")} exec git "$@"
+`,
+      { mode: 0o755 },
+    );
+
+    const run = fx.brain({ IVA_VAULT_BACKUP: "off" });
+    assert.equal(readFileSync(log, "utf8"), "");
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /brain: .*IVA_VAULT_BACKUP=off/u);
+    assert.doesNotMatch(run.stderr, /brain alert:/u);
+    assert.equal(git(fx.vault, "show", "HEAD:cards/b.md"), "# B");
+    assert.ok(existsSync(join(fx.vault, ".graph/vault-graph.json")));
+  });
 }
 
 void test("Brain без origin и без входа gh: отказ и Alert с действием владельца (#13)", (t) => {
@@ -274,6 +306,7 @@ globalThis.fetch = async (_url, init) => {
           PATH: `${join(fx.root, "bin")}:${process.env.PATH ?? ""}`,
           ASSISTANT_VAULT_DIR: fx.vault,
           ASSISTANT_DATA_DIR: data,
+          IVA_VAULT_BACKUP: undefined,
           TELEGRAM_BOT_TOKEN: "123:abc",
           TELEGRAM_DIGEST_CHAT_ID: "42",
           TELEGRAM_ALLOWED_USER_IDS: "",

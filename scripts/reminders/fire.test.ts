@@ -104,6 +104,82 @@ void test("Reminder buttons reach sendRichMessage with the model reply and topic
   assert.equal((await list())[0]?.delivered, true);
 });
 
+void test("Reminder splits iva:next into separate messages in the same topic", async () => {
+  await firedRow({ id: "-100123", threadId: "42" });
+  const { send, requests } = wireSend();
+  const { runTurn } = turn(
+    "completed",
+    `Обзор\n<!-- iva:next -->\n${BUTTON_REPLY}<!--iva:next-->\nQUIET\n<!--  iva:next  -->Итог`,
+  );
+  assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
+  const topic = { chat_id: "-100123", message_thread_id: "42" };
+  assert.deepEqual(requests, [
+    {
+      method: "sendMessage",
+      body: { ...topic, text: "Обзор", parse_mode: "HTML" },
+    },
+    {
+      method: "sendRichMessage",
+      body: { ...topic, rich_message: { markdown: BUTTON_REPLY } },
+    },
+    {
+      method: "sendMessage",
+      body: { ...topic, text: "Итог", parse_mode: "HTML" },
+    },
+  ]);
+  assert.equal((await list())[0]?.delivered, true);
+});
+
+void test("Reminder keeps every iva:next part silent when the reply is silent", async () => {
+  await firedRow();
+  const { send, requests } = wireSend();
+  const { runTurn } = turn(
+    "completed",
+    "<!-- iva:silent -->\nРаз<!-- iva:next -->Два",
+  );
+  assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
+  assert.deepEqual(
+    requests,
+    ["Раз", "Два"].map((text) => ({
+      method: "sendMessage",
+      body: {
+        chat_id: "555",
+        text,
+        parse_mode: "HTML",
+        disable_notification: true,
+      },
+    })),
+  );
+});
+
+void test("Reminder records an iva:next failure even when the last part succeeds", async () => {
+  await firedRow();
+  const { calls, send } = makeSend([
+    { ok: true, fellBack: false, error: "" },
+    { ok: false, fellBack: false, error: "HTTP 400" },
+  ]);
+  const { runTurn } = turn(
+    "completed",
+    "Раз<!-- iva:next -->Два<!-- iva:next -->Три",
+  );
+  assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
+  assert.deepEqual(calls.map((call) => call.text), ["Раз", "Два", "Три"]);
+  const [row] = await list();
+  assert.equal(row.delivered, false);
+  assert.equal(row.error, "HTTP 400");
+});
+
+void test("Reminder treats only iva:next separators as a missing reply", async () => {
+  await firedRow();
+  const { calls, send } = makeSend();
+  const { runTurn } = turn("completed", "<!--iva:next-->\n<!-- iva:next -->");
+  assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
+  assert.deepEqual(calls.map((call) => call.text), [
+    "Reminder r1: outcome not received — the model returned an empty reply.",
+  ]);
+  assert.match(String((await list())[0]?.error), /empty reply/u);
+});
+
 void test("Reminder text without rich constructs keeps the HTML sendMessage body", async () => {
   await firedRow();
   const { send, requests } = wireSend();

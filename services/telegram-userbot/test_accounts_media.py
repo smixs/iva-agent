@@ -48,6 +48,37 @@ class AccountsMediaTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(lambda: [client.session.close() for client in clients.values()])
         return runtime, clients
 
+    def test_rich_messages_at_proxy_startup(self):
+        runtime, _ = self.discover()
+        from telegram_mcp.tools import messages
+        from telethon.tl import types
+
+        plain = SimpleNamespace(id=41, date="today", sender=None, message="Обычный\nтекст", pinned=True)
+        original = messages.format_message_line(plain)
+        blocks = [
+            types.PageBlockHeading1(types.TextPlain("Итог")),
+            types.PageBlockParagraph(types.TextConcat([
+                types.TextBold(types.TextPlain("См.\x00 ")),
+                types.TextUrl(types.TextPlain("сайт"), "https://example.org", 0),
+            ])),
+        ]
+        msg = SimpleNamespace(id=42, date="today", sender=None, message="",
+                              reply_to=SimpleNamespace(reply_to_msg_id=41), rich_message=types.RichMessage(blocks, [], []))
+
+        # Stop after tool registration, before any client or HTTP connection.
+        os.environ["TELEGRAM_MCP_TOKEN"] = "test-only-token"
+        with patch.dict(vars(messages)), patch("os.umask"), patch.object(serve, "_configure_media_roots"), \
+             patch.object(runtime, "_apply_exposed_tools_mode", side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                serve.main()
+            self.assertEqual(messages.format_message_line(plain), original)
+            self.assertEqual(messages.format_message_line(msg),
+                             r"ID: 42 | Unknown | Date: today | reply to 41 | Message: Итог\nСм. сайт (https://example.org)")
+            self.assertEqual(messages.message_to_dict(msg)["text"], "Итог\nСм. сайт (https://example.org)")
+            self.assertEqual(msg.message, "")
+            blocks.append(types.PageBlockUnsupported())
+            self.assertIn(r"сайт (https://example.org)\n[rich_message:", messages.format_message_line(msg))
+
     async def test_two_empty_sessions_are_discovered_without_bare_variable(self):
         for name in ("telegram-userbot.session", "telegram-userbot-second.session"):
             (self.data / name).touch()
