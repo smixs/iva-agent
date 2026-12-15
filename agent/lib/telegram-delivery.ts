@@ -1,8 +1,4 @@
-import {
-  NONE_MARKER,
-  SILENT_MARKER,
-  turnMarker,
-} from "../../packages/iva-core/src/turn-outcome.ts";
+import { NONE_MARKER, SILENT_MARKER, turnMarker } from "eve/core/turn-outcome";
 
 /** Extract the delivery choice from a model reply before it reaches the Outbox. */
 export function parseTelegramDelivery(

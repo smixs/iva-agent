@@ -111,6 +111,36 @@ export function createPluginProposalCommands(
     );
   }
 
+  /** Обычный add без терминала: скиллы уже установлены, сбой доставки их не отменяет. */
+  async function notifySkillsInstalled(
+    name: string,
+    skills: string,
+  ): Promise<void> {
+    const text = [
+      installedText(translate, name),
+      translate(`New skills: \`${skills}\``, `Новые скиллы: \`${skills}\``),
+      translate(
+        `Undo: \`iva plugin remove ${name}\``,
+        `Откатить: \`iva plugin remove ${name}\``,
+      ),
+    ].join("\n");
+    try {
+      const owner = ownerChat();
+      const send = await textSender();
+      const sent = await send(owner.token, owner.chat, text, {
+        retryTransient: true,
+      });
+      if (!sent.ok) throw new Error(sent.error);
+    } catch (error) {
+      runtime.warn(
+        translate(
+          `Could not notify the owner (${errorText(error)}). Tell them:`,
+          `Не удалось уведомить владельца (${errorText(error)}). Передай ему:`,
+        ) + `\n${text}`,
+      );
+    }
+  }
+
   async function propose(): Promise<void> {
     const raw = args[0];
     if (!raw)
@@ -302,5 +332,5 @@ export function createPluginProposalCommands(
     if (failure !== null) throw new Error(failure);
   }
 
-  return { propose, installProposal, installMenu };
+  return { propose, installProposal, installMenu, notifySkillsInstalled };
 }

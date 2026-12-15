@@ -17,6 +17,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { Client, type MessageStreamEvent } from "eve/client";
 import { startIvaServer } from "eve/core/server";
+import { buildModelFailurePayload } from "eve/core/tool-loop";
 import { foldHelperSnapshot } from "../agent/lib/helper-snapshot.ts";
 import { modelAuthFailure } from "../agent/lib/model-auth.ts";
 import { telegramFailureMessage } from "../agent/lib/telegram-failure-notice.ts";
@@ -28,6 +29,8 @@ type Scenario =
   | "auth-401-plain"
   | "auth-403-upstream"
   | "terminal-400-schema"
+  | "terminal-400-array-body"
+  | "terminal-400-array-data"
   | "empty-step"
   | "no-output-error";
 
@@ -82,6 +85,23 @@ export default {
           responseBody: JSON.stringify({
             error: { message: "invalid_json_schema found at $.tools[0]" },
           }),
+        });
+      }
+      if (scenario === "terminal-400-array-body" || scenario === "terminal-400-array-data") {
+        const body = [
+          {
+            error: {
+              message:
+                "Function call is missing a thought_signature in functionCall parts: private_tool",
+            },
+          },
+        ];
+        throw Object.assign(new Error("Bad Request"), {
+          name: "AI_APICallError",
+          statusCode: 400,
+          ...(scenario === "terminal-400-array-body"
+            ? { responseBody: JSON.stringify(body) }
+            : { data: body }),
         });
       }
       if (scenario === "empty-step") {
@@ -345,6 +365,79 @@ test(
     assert.equal(tracedData.errorCode, "MODEL_CALL_FAILED");
     assert.equal(tracedData.errorId, sDetails.errorId);
     assert.equal(tracedData.attempts, 1);
+  },
+);
+
+test("terminal 400 array parsing keeps single-object rules and ignores unusable bodies", () => {
+  const failure = (fields: Record<string, unknown>) =>
+    buildModelFailurePayload(
+      Object.assign(new Error("Bad Request"), {
+        name: "AI_APICallError",
+        statusCode: 400,
+        ...fields,
+      }),
+    );
+
+  assert.equal(
+    failure({
+      data: [
+        null,
+        { error: { message: "   " } },
+        { error: { message: "first usable array error" } },
+        { error: { message: "second array error" } },
+      ],
+    }).details.apiErrorMessage,
+    "first usable array error",
+  );
+
+  const long = "x".repeat(801);
+  const truncated = failure({ data: [{ error: { message: long } }] })
+    .details.apiErrorMessage;
+  assert.equal(typeof truncated, "string");
+  assert.equal((truncated as string).length, 800);
+  assert.ok((truncated as string).endsWith("…"));
+
+  for (const fields of [
+    { data: [] },
+    { data: [{ error: {} }, { message: 400 }] },
+    { responseBody: "" },
+    { responseBody: "[" },
+  ]) {
+    assert.equal(failure(fields).details.apiErrorMessage, undefined);
+  }
+});
+
+test(
+  "terminal 400 array body/data: apiErrorMessage reaches humanizeProviderError and the owner sees the reason",
+  LIMIT,
+  async (t) => {
+    const raw =
+      "Function call is missing a thought_signature in functionCall parts: private_tool";
+    for (const scenario of [
+      "terminal-400-array-body",
+      "terminal-400-array-data",
+    ] as const) {
+      const { events } = await runScenario(scenario, t);
+      const failed = events.find((e) => e.type === "session.failed");
+      assert.ok(failed, `${scenario}: expected session.failed`);
+
+      const data = asRecord(failed.data);
+      const details = asRecord(data.details);
+      assert.equal(details.statusCode, 400);
+      assert.equal(details.upstreamStatusCode, 400);
+      assert.equal(details.apiErrorMessage, raw);
+
+      const notice = telegramFailureMessage(
+        { message: asString(data.message), details: data.details },
+        "antigravity",
+      );
+      assert.match(
+        notice,
+        /нет подписи вызова инструмента|tool call signature is missing/u,
+      );
+      assert.doesNotMatch(notice, /private_tool/u);
+      assert.doesNotMatch(notice, /не разобрала|could not read/u);
+    }
   },
 );
 

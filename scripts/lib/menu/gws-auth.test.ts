@@ -129,6 +129,40 @@ test("extractCallbackQuery pulls the query from a full redirect URL", () => {
   assert.equal(q, "code=4/0ABC_def-123&scope=email%20profile&authuser=0");
 });
 
+test("extractCallbackQuery keeps the query when Chrome hides http://, not the consent URL", () => {
+  const query = "iss=https://accounts.google.com&code=4/0TEST123&scope=email";
+  assert.equal(extractCallbackQuery(`localhost:44377/?${query}`), query);
+  assert.equal(
+    extractCallbackQuery(consentUrl("http://localhost:44377/")),
+    null,
+  );
+});
+
+test(`callback query survives scheme hiding and nested URLs (seed ${SEED})`, () => {
+  fc.assert(
+    fc.property(
+      fc.constantFrom("localhost", "127.0.0.1"),
+      fc.integer({ min: 1, max: 65535 }),
+      fc.boolean(),
+      fc.uuid(),
+      (host, port, codeFirst, id) => {
+        const parts = ["iss=https://accounts.google.com", `code=4%2F${id}`];
+        if (codeFirst) parts.reverse();
+        const query = `${parts.join("&")}&scope=https://www.googleapis.com/auth/calendar`;
+        for (const prefix of [
+          "",
+          "?",
+          `${host}:${port}/?`,
+          `http://${host}:${port}/?`,
+        ]) {
+          assert.equal(extractCallbackQuery(prefix + query), query);
+        }
+      },
+    ),
+    { seed: SEED, numRuns: 100 },
+  );
+});
+
 test("extractCallbackQuery tolerates surrounding whitespace/newlines", () => {
   const q = extractCallbackQuery("  http://localhost:1/?code=4/0X&state=y \n");
   assert.equal(q, "code=4/0X&state=y");
