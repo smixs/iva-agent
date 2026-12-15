@@ -125,7 +125,7 @@ export type TickDeps = {
   readonly send: (
     part: string,
     source: "watch" | "brief" | "insight",
-    options?: Pick<TelegramSendOptions, "beforeAttempt" | "onAcknowledged">,
+    options?: Pick<TelegramSendOptions, "beforeAttempt" | "onAcknowledged" | "trace">,
   ) => Promise<{ ok: boolean; error: string; messageIds?: readonly number[] }>;
   readonly translate: () => Promise<Translate>;
   /** Отметка дросселя Alert для сбоя, доставленного владельцу (T3); false — не записалась. */
@@ -830,8 +830,8 @@ async function wake(
   log: (line: string) => void,
 ): Promise<number> {
   const prepared = watchPrompt(candidates, await deps.translate());
-  const text = await turnText(deps, prepared.prompt, "watch", log);
-  if (text === null) return 1;
+  const turn = await turnText(deps, prepared.prompt, "watch", log);
+  if (turn === null) return 1;
   const send = async (text: string) => {
     const part = parts.find((part) => part.text === text);
     const keys = part?.itemKeys ?? [];
@@ -841,6 +841,7 @@ async function wake(
       return { ok: false, error: "dialog changed before delivery" };
     const key = part?.itemKey;
     return deps.send(text, "watch", {
+      trace: turn.trace,
       beforeAttempt: async () =>
         (await liveCandidates(deps, items, deps.now?.() ?? now, log)).length ===
         items.length,
@@ -854,7 +855,7 @@ async function wake(
   };
   const filtered = await unreadParts(
     deps,
-    partsForDelivery(text, prepared.birthdayKeys),
+    partsForDelivery(turn.text, prepared.birthdayKeys),
     { candidates, now },
     log,
   );
@@ -918,7 +919,7 @@ async function turnText(
   prompt: string,
   what: "watch" | "brief" | "insight",
   log: (line: string) => void,
-): Promise<string | null> {
+): Promise<{ text: string; trace?: ReminderTurn["trace"] } | null> {
   let turn: ReminderTurn;
   try {
     turn = await deps.runTurn(prompt, what, deps.signal);
@@ -934,7 +935,7 @@ async function turnText(
       turn.outcome.kind === "failed" ? turn.outcome.reason : "the owner stopped the turn";
     if (!turn.cancelled && cause === "the model returned an empty reply") {
       log(`proactive: ${what} turn returned an empty reply`);
-      return "";
+      return { text: "", trace: turn.trace };
     }
     log(`proactive: ${what} turn failed: ${cause}`);
     if (!turn.cancelled) {
@@ -947,13 +948,13 @@ async function turnText(
             `Обзор не собран — итог не получен: ${reasonText}.`,
           ),
         ]),
-        (part) => deps.send(part, what),
+        (part) => deps.send(part, what, { trace: turn.trace }),
         log,
       );
     }
     return null;
   }
-  return turn.outcome.kind === "text" ? turn.outcome.text : "";
+  return { text: turn.outcome.kind === "text" ? turn.outcome.text : "", trace: turn.trace };
 }
 
 /**
@@ -1102,10 +1103,10 @@ async function brief(
     previous,
     birthdays: remaining,
   });
-  const text = await turnText(deps, prepared.prompt, "brief", log);
-  if (text === null)
+  const turn = await turnText(deps, prepared.prompt, "brief", log);
+  if (turn === null)
     return { state: claimed, failed: true, ackSaveFailed: false };
-  let parts = partsForDelivery(text, prepared.birthdayKeys);
+  let parts = partsForDelivery(turn.text, prepared.birthdayKeys);
   if (parts.length === 0 && slot === 0) {
     log("proactive: morning brief was empty, sent the nothing-new line");
     parts = plainParts([tr("Morning: nothing new", "Утро: новых дел нет")]);
@@ -1113,7 +1114,7 @@ async function brief(
   const current = birthdayDelivery(deps, claimed, now, log);
   const { sent, ackSaveFailed } = await deliver(
     parts,
-    (part) => deps.send(part, "brief"),
+    (part) => deps.send(part, "brief", { trace: turn.trace }),
     log,
     { acknowledge: current.acknowledge },
   );
@@ -1416,13 +1417,13 @@ async function insight(
       return [];
     },
   );
-  const text = await turnText(
+  const turn = await turnText(
     deps,
     insightPrompt(tr, failures, repeats),
     "insight",
     log,
   );
-  const body = partsOf(text ?? "").join("\n\n");
+  const body = partsOf(turn?.text ?? "").join("\n\n");
   if (body === "") return 0;
   const tree = await draftTreeOf(deps, body);
   const { sent } = await deliver(
@@ -1581,7 +1582,7 @@ export async function main(
           ...options,
           retryTransient: true,
           rich: true,
-          trace: { source },
+          trace: { ...options?.trace, source },
         }),
       translate: () => noticeTranslator(env),
       recordAlert: (key, essence) => recordAlert(dir, key, essence, now),
