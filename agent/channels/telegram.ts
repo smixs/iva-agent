@@ -65,6 +65,7 @@ import { TELEGRAM_WIDGETS } from "../lib/telegram-widget.ts";
 // запись в Vault, медиа со зрением и транскрипцией, inbound-Gate и контекст хода.
 // Канал приносит ему эффекты и сам про разбор входящего ничего не знает.
 import {
+  buildAuth,
   isExplicitlyAddressedInGroup,
   runTelegramInbound,
   type TelegramInboundMessage,
@@ -601,6 +602,14 @@ export function createTelegramChannel(
       botToken: () => activeTelegramBotToken(getEnv()),
     },
     api: { ...options.api, fetch: telegramDraftFetch(options.api?.fetch) },
+    resolveCallbackAuth: (_ctx, query) => {
+      if (!query.message) return null;
+      const colleagueId = colleagueBotIdOf(activeTelegramBot(getEnv()));
+      return buildAuth(
+        { ...query.message, from: query.from },
+        colleagueId ?? undefined,
+      );
+    },
     // Unknown callbacks receive a quiet acknowledgement.
     onCallbackQuery: async (ctx, query) => {
       const ack = async (text?: string) => {

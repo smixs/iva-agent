@@ -112,6 +112,7 @@ export default { model, limits: { maxStepsPerTurn: 4 } };
 } from "eve/channels/telegram";
 const g = globalThis as Record<string, unknown>;
 g.__tgCalls = [];
+g.__turnAuth = [];
 g.__inputRequestedCount = 0;
 g.__blockContinuation = false;
 g.__continuationStarted = false;
@@ -130,6 +131,9 @@ export default telegramChannel({
   credentials: { webhookSecretToken: "s3cret", botToken: "1:x" },
   api: { fetch: fetchStub },
   events: {
+    "turn.started": (_data, _channel, ctx) => {
+      g.__turnAuth.push(ctx.session.auth);
+    },
     "input.requested": async (data, channel) => {
       g.__inputRequestedCount = Number(g.__inputRequestedCount ?? 0) + 1;
       for (const request of data.requests) {
@@ -219,8 +223,10 @@ function recordFor(srv: Server, chatId = "42") {
   return srv.sessions.resolveByToken(telegramContinuationToken({ chatId }));
 }
 
-async function startQuestion(srv: Server, port: number) {
-  await postUpdate(port, textMessage(1, "спроси меня"));
+async function startQuestion(srv: Server, port: number, from = owner) {
+  const question = textMessage(1, "спроси меня");
+  question.message.from = from;
+  await postUpdate(port, question);
   await waitFor(() => {
     const rec = recordFor(srv);
     return rec?.events.some((ev) => ev.type === "input.requested") === true;
@@ -229,6 +235,232 @@ async function startQuestion(srv: Server, port: number) {
   assert.ok(rec);
   return rec;
 }
+
+const guest = { id: 8, is_bot: false, first_name: "Guest" };
+for (const [starter, tapper] of [[guest, owner], [owner, guest]] as const) {
+  test(`telegramChannel: HITL continuation uses ${tapper.first_name}'s tap, not the session starter or bot`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "iva-input-q-auth-"));
+    writeFixture(root);
+    const prevData = process.env.ASSISTANT_DATA_DIR;
+    const srv = await startFixture(root);
+    try {
+      await startQuestion(srv, srv.port, starter);
+      const update = callbackUpdate(2, 42, "eve:0");
+      update.callback_query.from = tapper;
+      await postUpdate(srv.port, update);
+      const turns = (globalThis as Record<string, unknown>).__turnAuth as unknown[];
+      await waitFor(() => turns.length === 2, "continuation turn.started");
+      const principal = {
+        authenticator: "telegram-webhook",
+        principalType: "user",
+        principalId: String(tapper.id),
+        attributes: { chat_id: "42", chat_type: "private" },
+      };
+      assert.deepEqual(turns[1], { initiator: principal, current: principal });
+    } finally {
+      await srv.close();
+      if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+      else process.env.ASSISTANT_DATA_DIR = prevData;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("telegramChannel: HITL ignored or repeated tap does not overwrite session auth", async () => {
+  const root = mkdtempSync(join(tmpdir(), "iva-input-q-ignored-auth-"));
+  writeFixture(root);
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  const srv = await startFixture(root);
+  try {
+    await startQuestion(srv, srv.port, guest);
+
+    const stale = callbackUpdate(2, 42, "eve:99");
+    stale.callback_query.from = owner;
+    await postUpdate(srv.port, stale);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(recordFor(srv)?.auth?.current?.principalId, String(guest.id));
+    assert.equal(
+      recordFor(srv)?.events.filter((ev) => ev.type === "turn.started").length,
+      1,
+    );
+
+    const valid = callbackUpdate(3, 42, "eve:0");
+    valid.callback_query.from = owner;
+    await postUpdate(srv.port, valid);
+    await waitFor(() => {
+      const current = recordFor(srv);
+      return (
+        current?.pendingInputs === undefined &&
+        current?.events.some(
+          (ev) =>
+            ev.type === "message.completed" &&
+            ev.data?.message === "continued:yes",
+        ) === true
+      );
+    }, "continuation after owner tap");
+    assert.equal(recordFor(srv)?.auth?.current?.principalId, String(owner.id));
+
+    const repeated = callbackUpdate(4, 42, "eve:0");
+    repeated.callback_query.from = guest;
+    await postUpdate(srv.port, repeated);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const after = recordFor(srv);
+    assert.equal(after?.auth?.current?.principalId, String(owner.id));
+    assert.equal(after?.auth?.initiator?.principalId, String(owner.id));
+    assert.equal(
+      after?.events.filter((ev) => ev.type === "turn.started").length,
+      2,
+    );
+  } finally {
+    await srv.close();
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("telegramChannel: HITL continuation keeps the tapper's auth across a restart", async () => {
+  const root = mkdtempSync(join(tmpdir(), "iva-input-q-restart-auth-"));
+  writeFixture(root);
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  const first = await startFixture(root);
+  let restarted: Server | undefined;
+  try {
+    await startQuestion(first, first.port, guest);
+    const g = globalThis as Record<string, unknown>;
+    g.__blockContinuation = true;
+    const tap = callbackUpdate(2, 42, "eve:0");
+    tap.callback_query.from = owner;
+    await postUpdate(first.port, tap);
+    await waitFor(
+      () => g.__continuationStarted === true,
+      "continuation model call before simulated crash",
+    );
+    assert.equal(recordFor(first)?.auth?.current?.principalId, String(owner.id));
+    await first.close();
+
+    g.__turnAuth = [];
+    restarted = await startFixture(root);
+    await waitFor(() => {
+      const current = recordFor(restarted!);
+      return (
+        current?.events.some(
+          (ev) =>
+            ev.type === "message.completed" &&
+            ev.data?.message === "continued:yes",
+        ) === true
+      );
+    }, "continuation resumed after restart");
+    const principal = {
+      authenticator: "telegram-webhook",
+      principalType: "user",
+      principalId: String(owner.id),
+      attributes: { chat_id: "42", chat_type: "private" },
+    };
+    const turns = g.__turnAuth as unknown[];
+    assert.equal(turns.length, 1);
+    assert.deepEqual(turns[0], { initiator: principal, current: principal });
+  } finally {
+    if (restarted) await restarted.close();
+    else await first.close();
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Session.respond normalizes bare AuthPrincipal on accepted answer and leaves auth intact when ignored", async () => {
+  const root = mkdtempSync(join(tmpdir(), "iva-input-q-session-respond-"));
+  writeFixture(root);
+  write(
+    root,
+    "agent/channels/direct.ts",
+    `import { defineChannel } from "eve/channels";
+const g = globalThis as Record<string, unknown>;
+export default defineChannel({
+  adapter: { createAdapterContext: ({ state, session }) => ({ state, session }) },
+  routes: [
+    {
+      method: "POST",
+      path: "/test/respond",
+      async handler(req, args) {
+        const body = await req.json();
+        const active = await args.resolveSession(body.token);
+        if (!active) return Response.json({ status: "no_active_session" });
+        const result = await active.respond(body.responses, { auth: body.auth });
+        return Response.json(result);
+      },
+    },
+  ],
+  events: {
+    "turn.started": (_data, _channel, ctx) => {
+      (g.__directTurnAuth as unknown[] | undefined)?.push(ctx.session.auth);
+    },
+  },
+});
+`,
+  );
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  const srv = await startFixture(root);
+  try {
+    const rec = await startQuestion(srv, srv.port, guest);
+    const requestId = rec.pendingInputs?.[0]?.requestId;
+    assert.ok(requestId);
+    const token = telegramContinuationToken({ chatId: "42" });
+    const ownerPrincipal = {
+      authenticator: "telegram-webhook",
+      principalType: "user",
+      principalId: String(owner.id),
+      attributes: { chat_id: "42", chat_type: "private" },
+    };
+
+    const ignoredRes = await fetch(
+      `http://127.0.0.1:${String(srv.port)}/test/respond`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          token,
+          responses: [{ requestId: "stale-id", optionId: "yes" }],
+          auth: ownerPrincipal,
+        }),
+      },
+    );
+    assert.deepEqual(await ignoredRes.json(), {
+      status: "ignored",
+      sessionId: rec.id,
+    });
+    assert.equal(recordFor(srv)?.auth?.current?.principalId, String(guest.id));
+
+    const acceptedRes = await fetch(
+      `http://127.0.0.1:${String(srv.port)}/test/respond`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          token,
+          responses: [{ requestId, optionId: "yes" }],
+          auth: ownerPrincipal,
+        }),
+      },
+    );
+    assert.deepEqual(await acceptedRes.json(), {
+      status: "accepted",
+      sessionId: rec.id,
+    });
+    const turns = (globalThis as Record<string, unknown>).__turnAuth as unknown[];
+    await waitFor(() => turns.length === 2, "continuation after Session.respond");
+    assert.deepEqual(turns[1], {
+      initiator: ownerPrincipal,
+      current: ownerPrincipal,
+    });
+  } finally {
+    await srv.close();
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("P1/P2: button answer resolves its question once and continuation sees the tool result", async () => {
   const root = mkdtempSync(join(tmpdir(), "iva-input-q-button-"));

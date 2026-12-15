@@ -48,6 +48,7 @@ const [
   { getChatStatus },
   { ContextContainer, contextStorage },
   { SessionKey },
+  { colleagueBotIdOfTurn },
 ] = await Promise.all([
   import("../agent/channels/telegram.ts"),
   import("../agent/tools/send_file.ts"),
@@ -55,6 +56,7 @@ const [
   import("#lib/run-status.ts"),
   import("eve/core/context"),
   import("eve/core/context"),
+  import("#lib/eve-auth.ts"),
 ]);
 
 function runChannelEvent(
@@ -136,6 +138,7 @@ type CapturedSession = {
   readonly auth: unknown;
   readonly state: TelegramChannelState;
   readonly rekeyed: string[];
+  readonly respondAuths: unknown[];
 };
 
 function createRouteHarness() {
@@ -150,6 +153,13 @@ function createRouteHarness() {
         rekey: (token: string) => {
           entry.rekeyed.push(token);
         },
+      },
+      respond: (
+        _responses: unknown,
+        options?: { auth?: unknown },
+      ) => {
+        entry.respondAuths.push(options?.auth);
+        return Promise.resolve({ status: "accepted", sessionId: entry.id });
       },
     }) as unknown as Session;
 
@@ -169,6 +179,7 @@ function createRouteHarness() {
             ? { ...options.state }
             : ({} as TelegramChannelState),
           rekeyed: [],
+          respondAuths: [],
         };
         sessions.set(entry.id, entry);
         byAddress.set(address, entry);
@@ -361,6 +372,123 @@ void test("replies go out from the exact bot token that received each message (t
   const failureCalls = calls.filter((c) => c.method === "sendMessage");
   assert.ok(failureCalls.length >= 1);
   assert.ok(failureCalls.every((c) => c.token === COLLEAGUE_TOKEN));
+});
+
+void test("callback answer on the acceptance route keeps the tapper's production auth and colleague bot", async () => {
+  const { stubFetch } = createStubBotApi();
+  const channel = createTelegramChannel({
+    api: { fetch: stubFetch },
+    env: () => process.env,
+  });
+  const acceptedRoute = channel.routes.find(
+    (r) =>
+      r.transport !== "websocket" &&
+      r.method === "POST" &&
+      r.path === TELEGRAM_ACCEPTANCE_ROUTE,
+  );
+  assert.ok(acceptedRoute && acceptedRoute.transport !== "websocket");
+
+  const harness = createRouteHarness();
+  const inboundRes = await acceptedRoute.handler(
+    webhookRequest(
+      TELEGRAM_ACCEPTANCE_ROUTE,
+      {
+        update_id: 610,
+        [TELEGRAM_BOT_ID_FIELD]: COLLEAGUE_BOT_ID,
+        message: {
+          message_id: 61,
+          date: 1_700_000_100,
+          chat: { id: 42, type: "private" },
+          from: { id: 42, is_bot: false, first_name: "Owner" },
+          text: "critic, ask me",
+          [TELEGRAM_BOT_ID_FIELD]: COLLEAGUE_BOT_ID,
+        },
+      },
+      COLLEAGUE_BOT_ID,
+    ),
+    harness.args,
+  );
+  assert.equal(inboundRes.status, 204);
+  const colleagueSession = harness.byAddress.get(
+    `bot:${COLLEAGUE_BOT_ID}:42::`,
+  );
+  assert.ok(colleagueSession, "the colleague message must open its session");
+
+  const callbackUpdate = (
+    updateId: number,
+    user: { id: number; is_bot: boolean; first_name: string },
+  ) => ({
+    update_id: updateId,
+    [TELEGRAM_BOT_ID_FIELD]: COLLEAGUE_BOT_ID,
+    callback_query: {
+      id: `cb${String(updateId)}`,
+      from: user,
+      data: "eve:0",
+      chat_instance: "x",
+      message: {
+        message_id: 77,
+        date: 1_700_000_101,
+        chat: { id: 42, type: "private" },
+        from: { id: Number(COLLEAGUE_BOT_ID), is_bot: true, first_name: "Critic" },
+        text: "Выбери вариант",
+        [TELEGRAM_BOT_ID_FIELD]: COLLEAGUE_BOT_ID,
+      },
+    },
+  });
+
+  const ownerRes = await acceptedRoute.handler(
+    webhookRequest(
+      TELEGRAM_ACCEPTANCE_ROUTE,
+      callbackUpdate(611, { id: 42, is_bot: false, first_name: "Owner" }),
+      COLLEAGUE_BOT_ID,
+    ),
+    harness.args,
+  );
+  assert.equal(ownerRes.status, 204);
+  const guestRes = await acceptedRoute.handler(
+    webhookRequest(
+      TELEGRAM_ACCEPTANCE_ROUTE,
+      callbackUpdate(612, { id: 8, is_bot: false, first_name: "Guest" }),
+      COLLEAGUE_BOT_ID,
+    ),
+    harness.args,
+  );
+  assert.equal(guestRes.status, 204);
+  assert.equal(colleagueSession.respondAuths.length, 2);
+
+  type AuthPrincipalLike = {
+    readonly authenticator: string;
+    readonly principalId: string;
+    readonly principalType?: string;
+    readonly issuer?: string;
+    readonly attributes: Readonly<Record<string, string | readonly string[]>>;
+  };
+  type CapturedAuth = AuthPrincipalLike & {
+    readonly initiator?: AuthPrincipalLike | null;
+    readonly current?: AuthPrincipalLike | null;
+  };
+  const principalOf = (auth: unknown): AuthPrincipalLike => {
+    const shaped = auth as CapturedAuth;
+    return shaped.initiator ?? shaped;
+  };
+
+  const ownerAuth = principalOf(colleagueSession.respondAuths[0]);
+  assert.equal(ownerAuth.authenticator, "telegram-webhook");
+  assert.equal(ownerAuth.principalId, "telegram:42");
+  assert.equal(ownerAuth.principalType, "user");
+  assert.equal(ownerAuth.attributes.bot_id, COLLEAGUE_BOT_ID);
+  assert.equal(ownerAuth.attributes.user_id, "42");
+  assert.equal(ownerAuth.attributes.message_id, "77");
+  assert.equal(
+    colleagueBotIdOfTurn({
+      session: { auth: { initiator: ownerAuth, current: ownerAuth } },
+    }),
+    COLLEAGUE_BOT_ID,
+  );
+
+  const guestAuth = principalOf(colleagueSession.respondAuths[1]);
+  assert.equal(guestAuth.principalId, "telegram:8");
+  assert.notEqual(guestAuth.principalId, ownerAuth.principalId);
 });
 
 void test("unknown colleague botId is rejected fail-closed with 404 and never falls back to Iva", async () => {

@@ -586,17 +586,37 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     };
   };
 
+  const normalizeSessionAuth = (
+    auth: SessionSendOptions["auth"],
+  ): SessionAuthContext | null =>
+    auth == null
+      ? null
+      : "initiator" in auth
+        ? auth
+        : { initiator: auth, current: auth };
+
   const completeInputBatch = (
     record: StoredSessionRecord,
     batch: readonly PendingInputRequest[],
+    auth?: SessionSendOptions["auth"],
   ): void => {
     const first = batch[0];
     if (!first) return;
     appendInputContinuationMessages(record, batch);
+    if (auth) {
+      record.auth = normalizeSessionAuth(auth);
+    }
     // Keep the answered batch durable until the continuation really finishes.
     // If the process dies in between, startup schedules the idempotent continuation again.
     sessions.save(record);
-    scheduleSessionTurn(record, null, {}, undefined, true, first.batchId);
+    scheduleSessionTurn(
+      record,
+      null,
+      auth ? { auth } : {},
+      undefined,
+      true,
+      first.batchId,
+    );
   };
 
   const finishInputContinuation = (
@@ -747,6 +767,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   const acceptInputResponses = (
     record: StoredSessionRecord,
     inputResponses: readonly InputResponse[],
+    auth?: SessionSendOptions["auth"],
   ): boolean => {
     const responses = resolveRecordInputResponses(record, inputResponses);
     let accepted = false;
@@ -764,6 +785,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         ...(response.text !== undefined ? { text: response.text } : {}),
       };
       pending.resolvedAt = new Date().toISOString();
+      if (auth) {
+        record.auth = normalizeSessionAuth(auth);
+      }
       accepted = true;
       const hitlState = record.channelState as {
         hitlCallbacks?: Record<string, InputResponse>;
@@ -814,7 +838,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         batch.some((item) => item.response === undefined)
       )
         continue;
-      completeInputBatch(record, batch);
+      completeInputBatch(record, batch, auth);
     }
     if (!accepted) sessions.save(record);
     return accepted;
@@ -859,10 +883,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     inputBatchId?: string,
   ): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
     if (opts.auth) {
-      record.auth =
-        "initiator" in opts.auth
-          ? opts.auth
-          : { initiator: opts.auth, current: opts.auth };
+      record.auth = normalizeSessionAuth(opts.auth);
     }
     if (opts.state && typeof opts.state === "object") {
       record.channelState = { ...record.channelState, ...(opts.state as Record<string, unknown>) };
@@ -1257,7 +1278,10 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     opts: SessionSendOptions = {},
   ): void => {
     const freeformAnswer = freeformAnswerForMessage(record, userMessage);
-    if (freeformAnswer !== null && acceptInputResponses(record, [freeformAnswer])) {
+    if (
+      freeformAnswer !== null &&
+      acceptInputResponses(record, [freeformAnswer], opts.auth)
+    ) {
       return;
     }
     if (opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
@@ -1492,11 +1516,11 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       enqueueSessionTurn(rec, msg as string | ModelMessage, opts);
       return Promise.resolve({ status: "accepted", sessionId: rec.id });
     },
-    respond: (responses) => {
+    respond: (responses, opts) => {
       const rec = sessions.get(sessionId);
       if (!rec) return Promise.resolve({ status: "no_active_session" });
       return Promise.resolve(
-        acceptInputResponses(rec, responses)
+        acceptInputResponses(rec, responses, opts?.auth)
           ? { status: "accepted" as const, sessionId: rec.id }
           : { status: "ignored" as const, sessionId: rec.id },
       );
@@ -1514,12 +1538,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   const makeRouteArgs = (channelName: string): RouteHandlerArgs => ({
     from: (token) => ({
       send: (msg, opts) => {
-        const normalizedAuth: SessionAuthContext | null =
-          opts?.auth == null
-            ? null
-            : "initiator" in opts.auth
-              ? opts.auth
-              : { initiator: opts.auth, current: opts.auth };
+        const normalizedAuth = normalizeSessionAuth(opts?.auth);
         const rec =
           sessions.resolveByToken(token) ??
           sessions.create({
@@ -1531,7 +1550,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         enqueueSessionTurn(rec, msg as string | ModelMessage, opts);
         return Promise.resolve(makeSessionApi(rec.id));
       },
-      respond: (responses) => {
+      respond: (responses, opts) => {
         const existing = sessions.resolveByToken(token);
         if (!existing) {
           return Promise.resolve({
@@ -1539,7 +1558,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             status: "no_active_session",
           });
         }
-        const accepted = acceptInputResponses(existing, responses);
+        const accepted = acceptInputResponses(existing, responses, opts?.auth);
         return Promise.resolve({
           ...makeSessionApi(existing.id),
           status: accepted ? "accepted" : "ignored",
