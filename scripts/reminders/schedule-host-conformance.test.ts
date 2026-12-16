@@ -1,10 +1,16 @@
-/* eslint-disable @typescript-eslint/no-floating-promises -- Node owns test registrations. */
 // Соответствие ScheduleHost/ReminderPath находкам S1 и S2 на исполняемом пути кода:
 // тик напоминания и ребёнок fire.ts дают одно срабатывание = один ход = один текст;
 // пустой прогон proactive, нашедший замок занятым, не закрывает провал прошлого прогона.
 import "../lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,7 +66,7 @@ void test("ScheduleHost OneTextPerFiring: тик B после паузы не з
     const code = await runReminderFire(String(argv[1]), {
       env: {
         TELEGRAM_BOT_TOKEN: "bot-token",
-      } as NodeJS.ProcessEnv,
+      },
       chat: () => "555",
       colleaguesEnabled: () => false,
       translator: () => Promise.resolve((_en: string, ru: string) => ru),
@@ -119,6 +125,72 @@ void test("ScheduleHost OneTextPerFiring: тик B после паузы не з
   const row = (await list()).find((candidate) => candidate.id === "mama");
   assert.equal(row?.delivered, true);
   assert.equal(row?.error, null);
+});
+
+void test("ScheduleHost OneTickInFlight: iva-core не зовёт расписание поверх незавершённого waitUntil", async () => {
+  const appRoot = mkdtempSync(join(TEMP_ROOT, "core-app-"));
+  mkdirSync(join(appRoot, "agent", "schedules"), { recursive: true });
+  symlinkSync(join(ROOT, "node_modules"), join(appRoot, "node_modules"));
+  writeFileSync(
+    join(appRoot, "agent", "agent.ts"),
+    `import { MockLanguageModelV4 } from "ai/test";
+import { defineAgent } from "eve";
+export default defineAgent({ model: new MockLanguageModelV4() });
+`,
+    "utf8",
+  );
+  writeFileSync(
+    join(appRoot, "agent", "schedules", "probe.ts"),
+    `import { defineSchedule } from "eve/schedules";
+export default defineSchedule({
+  cron: "* * * * * *",
+  run({ waitUntil }) {
+    const state = globalThis as {
+      scheduleProbeCalls?: number;
+      scheduleProbeRelease?: () => void;
+    };
+    state.scheduleProbeCalls = (state.scheduleProbeCalls ?? 0) + 1;
+    waitUntil(new Promise<void>((resolve) => {
+      state.scheduleProbeRelease = resolve;
+    }));
+  },
+});
+`,
+    "utf8",
+  );
+
+  const state = globalThis as {
+    scheduleProbeCalls?: number;
+    scheduleProbeRelease?: () => void;
+  };
+  state.scheduleProbeCalls = 0;
+  const releaseProbe = () => state.scheduleProbeRelease?.();
+  const { startIvaServer } = await import("eve/core/server");
+  const srv = await startIvaServer({ rootDir: appRoot, host: "127.0.0.1", port: 0 });
+  try {
+    for (let attempt = 0; attempt < 300 && (state.scheduleProbeCalls ?? 0) < 1; attempt++)
+      await sleep(10);
+    assert.equal(state.scheduleProbeCalls, 1, "первый тик расписания не начался");
+    await sleep(1_200);
+    assert.equal(
+      state.scheduleProbeCalls,
+      1,
+      "следующее срабатывание обязано слиться в живую задачу расписания",
+    );
+    releaseProbe();
+    for (let attempt = 0; attempt < 300 && (state.scheduleProbeCalls ?? 0) < 2; attempt++)
+      await sleep(10);
+    assert.equal(
+      state.scheduleProbeCalls,
+      2,
+      "после улаживания waitUntil расписание запускается снова",
+    );
+  } finally {
+    releaseProbe();
+    await srv.close();
+    delete state.scheduleProbeCalls;
+    delete state.scheduleProbeRelease;
+  }
 });
 
 void test("ScheduleHost FailureClosedByWork: пустой успех без замка не закрывает провал SIGTERM", async () => {

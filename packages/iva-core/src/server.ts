@@ -1849,20 +1849,40 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     });
   });
 
-  // Start schedules via croner (skip during update health probes)
+  // Start schedules via croner (skip during update health probes). Like Nitro, one named
+  // schedule has one live task: a firing that arrives while run() or any waitUntil promise
+  // is still unsettled merges into that live task instead of starting a sibling.
   const jobs: Cron[] = [];
+  const scheduleInFlight = new Map<ScheduleDefinition, Promise<void>>();
   if (!process.env.IVA_HEALTH_PROBE) {
     for (const sched of app.schedules) {
       const job = new Cron(sched.cron, () => {
+        if (scheduleInFlight.has(sched)) return;
+        const pending: Promise<unknown>[] = [];
+        let direct: void | Promise<void>;
         try {
-          void sched.run({
+          direct = sched.run({
             waitUntil: (p) => {
+              pending.push(p);
               void p.catch((e) => console.error("[iva-core] schedule waitUntil error:", e));
             },
           });
         } catch (err) {
           console.error("[iva-core] schedule run error:", err);
+          return;
         }
+        const inFlight = (async () => {
+          try {
+            await direct;
+          } catch (err) {
+            console.error("[iva-core] schedule run error:", err);
+          }
+          await Promise.allSettled(pending);
+        })();
+        scheduleInFlight.set(sched, inFlight);
+        void inFlight.finally(() => {
+          if (scheduleInFlight.get(sched) === inFlight) scheduleInFlight.delete(sched);
+        });
       });
       jobs.push(job);
     }
