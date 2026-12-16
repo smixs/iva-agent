@@ -300,6 +300,9 @@ function pluginConnections({
         ...(declared.type !== "stdio" && declared.headers
           ? { headers: declared.headers }
           : {}),
+        ...(declared.directTools !== undefined
+          ? { directTools: declared.directTools }
+          : {}),
       }),
     });
   }
@@ -506,6 +509,7 @@ export function connectionSource(spec: {
   /** A proxied server authenticates with the token file the proxy shares. */
   readonly tokenFile: boolean;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly directTools?: boolean | readonly string[];
 }): string {
   const connections = `"eve/connections"`;
   const fs = `"node:fs"`;
@@ -562,6 +566,9 @@ export function connectionSource(spec: {
         `    ${JSON.stringify(key)}: () => expandPluginEnv(${plugin}, ${JSON.stringify(value)}),`,
       );
     lines.push(`  },`);
+  }
+  if (spec.directTools !== undefined) {
+    lines.push(`  directTools: ${JSON.stringify(spec.directTools)},`);
   }
   lines.push(`});`, ``);
   return lines.join("\n");

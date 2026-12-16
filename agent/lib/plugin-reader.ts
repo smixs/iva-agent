@@ -97,8 +97,8 @@ const MANIFEST_FIELDS = new Set<string>([
   ...MANIFEST_STRING_FIELDS,
 ]);
 const AUTHOR_FIELDS = new Set(["name", "email", "url"]);
-const STDIO_FIELDS = new Set(["type", "command", "args", "env", "cwd"]);
-const REMOTE_FIELDS = new Set(["type", "url", "headers"]);
+const STDIO_FIELDS = new Set(["type", "command", "args", "env", "cwd", "directTools"]);
+const REMOTE_FIELDS = new Set(["type", "url", "headers", "directTools"]);
 
 export type PluginManifest = {
   readonly name: string;
@@ -108,6 +108,8 @@ export type PluginManifest = {
   readonly extensions: Readonly<Record<string, unknown>>;
 };
 
+export type PluginMcpDirectTools = boolean | readonly string[];
+
 export type PluginMcpServer =
   | {
       readonly type: "stdio";
@@ -115,11 +117,13 @@ export type PluginMcpServer =
       readonly args?: readonly string[];
       readonly env?: Readonly<Record<string, string>>;
       readonly cwd?: string;
+      readonly directTools?: PluginMcpDirectTools;
     }
   | {
       readonly type: "streamable-http" | "sse";
       readonly url: string;
       readonly headers?: Readonly<Record<string, string>>;
+      readonly directTools?: PluginMcpDirectTools;
     };
 
 /**
@@ -429,6 +433,23 @@ function parseMcpServer(
     if (!allowed.has(key)) return `unknown field ${JSON.stringify(key)}`;
   }
 
+  let directTools: PluginMcpDirectTools | undefined;
+  if (entry.directTools !== undefined) {
+    if (typeof entry.directTools === "boolean") {
+      directTools = entry.directTools;
+    } else if (
+      Array.isArray(entry.directTools) &&
+      entry.directTools.every(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0,
+      )
+    ) {
+      directTools = entry.directTools.map((item: string) => item.trim());
+    } else {
+      return "directTools must be a boolean or an array of non-empty strings";
+    }
+  }
+
   if (type !== "stdio") {
     if (typeof entry.url !== "string") return "url must be a string";
     let url: URL;
@@ -471,6 +492,7 @@ function parseMcpServer(
       ...(isRecord(headers)
         ? { headers: headers as Record<string, string> }
         : {}),
+      ...(directTools !== undefined ? { directTools } : {}),
     };
   }
 
@@ -519,6 +541,7 @@ function parseMcpServer(
     ...(Array.isArray(args) ? { args } : {}),
     ...(isRecord(env) ? { env: env as Record<string, string> } : {}),
     ...(typeof cwd === "string" ? { cwd } : {}),
+    ...(directTools !== undefined ? { directTools } : {}),
   };
 }
 

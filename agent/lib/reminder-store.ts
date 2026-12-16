@@ -139,6 +139,107 @@ export function reminderContent(row: { id: string }): ReminderContent {
   return Object.hasOwn(contents, row.id) ? "text" : "task";
 }
 
+/**
+ * Deterministic preflight command attached to a Reminder/Routine (ADR-0035).
+ * Stored sidecar in `data/reminder-preflight.json` (same forward-compatible pattern as
+ * `reminder-content.json`): runs before waking the LLM; `{skip:true}` closes the tick
+ * quietly at 0 tokens, `{skip:false, context}` feeds the delta into the LLM prompt,
+ * and any failure wakes the LLM with stderr/exitCode to recover and repair the script.
+ */
+export interface ReminderPreflightSpec {
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly timeoutMs?: number;
+}
+
+export const reminderPreflightFile = (directory = dataDir()): string =>
+  join(directory, "reminder-preflight.json");
+
+function isValidPreflightSpec(value: unknown): value is ReminderPreflightSpec {
+  if (!isRecord(value)) return false;
+  if (typeof value.command !== "string" || value.command.trim().length === 0)
+    return false;
+  if (
+    value.args !== undefined &&
+    (!Array.isArray(value.args) ||
+      !value.args.every((item) => typeof item === "string"))
+  ) {
+    return false;
+  }
+  if (
+    value.timeoutMs !== undefined &&
+    (typeof value.timeoutMs !== "number" ||
+      !Number.isFinite(value.timeoutMs) ||
+      value.timeoutMs <= 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function loadReminderPreflights(
+  directory: string,
+  log: (reason: string) => void = console.warn,
+): Record<string, unknown> | null {
+  const file = reminderPreflightFile(directory);
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (!isRecord(parsed))
+      throw new Error("unsupported reminder preflight format");
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    log(
+      `reminders: ${file} unreadable; preserving preflight map: ${String(error)}`,
+    );
+    return null;
+  }
+}
+
+export function readReminderPreflights(
+  directory = dataDir(),
+  log: (reason: string) => void = console.warn,
+): Record<string, ReminderPreflightSpec> {
+  const raw = loadReminderPreflights(directory, log);
+  if (!raw) return {};
+  const out: Record<string, ReminderPreflightSpec> = {};
+  for (const [id, spec] of Object.entries(raw)) {
+    if (isValidPreflightSpec(spec)) out[id] = spec;
+  }
+  return out;
+}
+
+export function reminderPreflight(
+  row: { id: string },
+  directory = dataDir(),
+): ReminderPreflightSpec | null {
+  const map = readReminderPreflights(directory);
+  return Object.hasOwn(map, row.id) ? map[row.id] : null;
+}
+
+export async function writeReminderPreflight(
+  id: string,
+  spec: ReminderPreflightSpec | null,
+  directory = dataDir(),
+): Promise<void> {
+  const raw = loadReminderPreflights(directory);
+  if (raw === null) return;
+  const next = { ...raw };
+  if (spec === null) {
+    if (!Object.hasOwn(next, id)) return;
+    delete next[id];
+  } else {
+    next[id] = {
+      command: spec.command.trim(),
+      ...(spec.args && spec.args.length > 0 ? { args: [...spec.args] } : {}),
+      ...(spec.timeoutMs !== undefined ? { timeoutMs: Math.floor(spec.timeoutMs) } : {}),
+    };
+  }
+  await saveJsonAtomic(reminderPreflightFile(directory), next, {
+    mode: 0o600,
+  });
+}
+
 /** Максимум повторных попыток для брошенного срабатывания напоминания до записи провала. */
 export const ABANDONED_RETRY_LIMIT = 3;
 

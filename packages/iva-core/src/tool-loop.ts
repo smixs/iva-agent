@@ -549,6 +549,25 @@ export function extractAskQuestionCalls(
   return calls;
 }
 
+export function formatTurnMeter(input: {
+  readonly stepNumber: number;
+  readonly hardSteps: number;
+  readonly contextTokens: number;
+  readonly contextWindowTokens: number;
+  readonly lastInputTokens: number;
+  readonly lastCacheReadTokens: number;
+  readonly elapsedMs: number;
+}): string {
+  const fmtK = (n: number): string =>
+    n >= 1000 ? `${Math.round(n / 1000)}k` : String(Math.max(0, Math.round(n)));
+  const cachePct =
+    input.lastInputTokens > 0
+      ? Math.min(100, Math.round((input.lastCacheReadTokens / input.lastInputTokens) * 100))
+      : 0;
+  const elapsedSec = Math.max(0, Math.round(input.elapsedMs / 1000));
+  return `[iva-meter: step ${input.stepNumber}/${input.hardSteps} · ctx ${fmtK(input.contextTokens)}/${fmtK(input.contextWindowTokens)} · cache ${cachePct}% · ${elapsedSec}s]`;
+}
+
 export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopResult> {
   const {
     sessionId,
@@ -573,6 +592,9 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   let finishReason = "stop";
   let steps = 0;
   let preStepCompactionFailed = false;
+  const turnStartedAt = Date.now();
+  let lastStepInputTokens = 0;
+  let lastStepCacheReadTokens = 0;
 
   const systemTokens = Math.ceil(input.systemPrompt.length / 4);
   messages = applyPendingBackgroundCheckpoint(messages, compaction, systemTokens, onSaveState);
@@ -722,14 +744,30 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       typeof stepModel.model === "object" &&
       "supportsToolChoiceNone" in stepModel.model &&
       stepModel.model.supportsToolChoiceNone === true;
-    const toolSpecs = protectionStep && !keepSchemas ? [] : await broker.listTools({ compact: false });
+    const toolSpecs = protectionStep && !keepSchemas ? [] : await broker.listTools({ compact: true });
     const aiTools = buildAiSdkToolSet(broker, protectionStep ? undefined : grant, toolSpecs);
     const ceilingNote = protectionStep
       ? runawayProtectionNote(stepIndex + 1)
       : stepCeilingNote(stepPolicy, stepIndex + 1);
-    const callMessages: ModelMessage[] = ceilingNote === null
-      ? messages
-      : [...messages, { role: "user", content: ceilingNote }];
+    const meterNote =
+      stepIndex >= 2
+        ? formatTurnMeter({
+            stepNumber: stepIndex + 1,
+            hardSteps,
+            contextTokens: compaction.lastKnownInputTokens ?? estimateTokens(messages) + systemTokens,
+            contextWindowTokens: stepModel.contextWindowTokens,
+            lastInputTokens: lastStepInputTokens,
+            lastCacheReadTokens: lastStepCacheReadTokens,
+            elapsedMs: Date.now() - turnStartedAt,
+          })
+        : null;
+    const ephemeralParts = [meterNote, ceilingNote].filter(
+      (part): part is string => part !== null && part.length > 0,
+    );
+    const callMessages: ModelMessage[] =
+      ephemeralParts.length === 0
+        ? messages
+        : [...messages, { role: "user", content: ephemeralParts.join("\n") }];
 
     let stepText = "";
     let stepFinishReason = "stop";
@@ -872,6 +910,8 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     }
 
     steps += 1;
+    lastStepInputTokens = stepUsage.inputTokens;
+    lastStepCacheReadTokens = stepUsage.cacheReadTokens;
     if (responseMessages.length > 0) {
       messages = [...messages, ...responseMessages];
     } else if (stepText) {

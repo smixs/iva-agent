@@ -37,7 +37,8 @@ A plain reminder is always delivered; in chat and Signal turns it suppresses not
 - web → `web_search`/`web_fetch`, deep research → `web-research`
 - browser → `agent-browser`
 - Google → `google-workspace`
-- MCP → `connection_search`
+- MCP → `connection_search` → `connection_call` (or `codemode` for multi-step chains)
+- multiple skills → `load_skill` with `names: [...]` in one call
 - personal Telegram → `telegram-userbot`
 - a new capability or plugin → `make-plugin`
 - memory → "Memory map (MAP)", `memory_search`

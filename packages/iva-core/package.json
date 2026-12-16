@@ -26,6 +26,7 @@
     "./schedules": "./src/schedules.ts",
     "./skills": "./src/skills.ts",
     "./core/compaction": "./src/compaction.ts",
+    "./core/codemode": "./src/codemode.ts",
     "./core/context": "./src/context.ts",
     "./core/mcp-client": "./src/mcp-client.ts",
     "./core/tool-broker": "./src/tool-broker.ts",

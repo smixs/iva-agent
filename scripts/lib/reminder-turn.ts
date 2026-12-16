@@ -226,6 +226,10 @@ export type ReminderFire = {
   readonly progress?: string;
   /** Необязательная сводка активных полномочий владельца из единого модуля (ADR-0039). */
   readonly ownerAuthority?: string;
+  /** Готовая дельта от детерминированного preflight-скрипта (ADR-0035). */
+  readonly preflightContext?: string;
+  /** Диагностика сбоя preflight-скрипта: будит модель на обходной путь и починку скрипта (ADR-0035). */
+  readonly preflightFailure?: string;
 };
 
 /**
@@ -273,7 +277,13 @@ export function reminderPrompt(
     "If it checks a long-running background job, load the background-check skill " +
     "and return a bounded status snapshot instead of waiting for the job to finish. " +
     "If it checks several sources or writes anything outside the final answer, load the reminder-progress skill. " +
-    "When it does, save source, status and cursor with reminder_progress after checking each source; after every completed external write save its idempotency key with reminder_progress effect. " +
+    "When it does, save source, status and cursor with reminder_progress (prefer action='batch' when recording multiple sources/effects in one call); after every completed external write save its idempotency key with reminder_progress effect. " +
+    (fire.preflightContext === undefined || fire.preflightContext === ""
+      ? ""
+      : `\n\n[Preflight delta collected before this turn — use it directly instead of re-fetching the same raw data]:\n${fire.preflightContext}\n\n`) +
+    (fire.preflightFailure === undefined || fire.preflightFailure === ""
+      ? ""
+      : `\n\n[Preflight failure — act on this recovery instruction]:\n${fire.preflightFailure}\n\n`) +
     (fire.allowQuiet === true
       ? "If the work is done and there is nothing worth telling the owner (a check " +
         "that found nothing new), end the turn with <!-- iva:none --> on the first " +

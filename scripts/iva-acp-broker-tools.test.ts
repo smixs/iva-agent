@@ -52,12 +52,14 @@ const COMPACT_MAX_TOTAL_SCHEMA_BYTES = 32_000;
 function makeFakeMcpServer(
   connectionName: string,
   toolNames: readonly string[],
+  directTools?: boolean | readonly string[],
 ): ConnectedMcpServer {
   return {
     name: connectionName,
     definition: {
       __eveKind: "mcp-connection",
       url: "http://127.0.0.1:0/mcp",
+      ...(directTools !== undefined ? { directTools } : {}),
     },
     listTools: () =>
       Promise.resolve(
@@ -145,12 +147,17 @@ test("server /iva/v1/broker/tools/list via ACP iva-tools keeps tasks and goal, r
       "scene3d_search_library_objects",
     ]),
   );
-  // Register a non-direct MCP connection with one short tool (<=64) and one overlong tool (>64).
+  // Register a non-direct MCP connection with directTools opt-in: one short tool (<=64)
+  // and one overlong tool (>64).
   srv.broker.registerMcpServer(
-    makeFakeMcpServer("crm", [
-      "ping",
-      "this_tool_name_is_far_too_long_for_antigravity_acp_64_char_limit",
-    ]),
+    makeFakeMcpServer(
+      "crm",
+      [
+        "ping",
+        "this_tool_name_is_far_too_long_for_antigravity_acp_64_char_limit",
+      ],
+      true,
+    ),
   );
 
   const grant = srv.broker.issueGrant({
@@ -228,13 +235,23 @@ test("server /iva/v1/broker/tools/list via ACP iva-tools keeps tasks and goal, r
     );
   }
 
-  // Non-ACP direct path (compact: false, no exclusions) still sees Magnific tools via ToolBroker.
+  // ADR-0035: Non-ACP direct path also keeps non-directTools MCP catalogs lazy behind
+  // connection_search + connection_call instead of dumping 300+ schemas on every step.
   const directList = await srv.broker.listTools({ compact: false });
-  assert.ok(
+  assert.equal(
     directList.some((tool) =>
       tool.name.startsWith("connection__mcp-magnific--magnific__"),
     ),
-    "non-ACP broker.listTools must still expose plugin MCP connections",
+    false,
+    "non-ACP broker.listTools must keep Magnific lazy by default (ADR-0035)",
+  );
+  assert.ok(
+    directList.some((tool) => tool.name === "connection_call"),
+    "non-ACP broker.listTools must expose connection_call for lazy MCP connections",
+  );
+  assert.ok(
+    directList.some((tool) => tool.name === "connection__crm__ping"),
+    "directTools: true connection must still expose its tools directly",
   );
 });
 
@@ -704,31 +721,25 @@ test("#437: full stdio plugin with live HTTP proxy runs 1 process via broker and
     excludeNativeHostTools: true,
     maxToolNameLength: ACP_MAX_IVA_TOOL_NAME_LENGTH,
   });
-  const readPids = () => readFileSync(spawnLog, "utf8").trim().split("\n");
-  const pids = readPids();
-  t.diagnostic(`live proxy: ${pids.length} plugin process(es)`);
-  assert.equal(pids.length, 1, `expected 1 plugin process, got ${pids.length}`);
   assert.deepEqual(liveSpecs.map((s) => s.name), ["iva-tools"]);
   assert.equal(
     liveSpecs[0].env.find((e) => e.name === "IVA_BROKER_EXCLUDE_CONNECTIONS"),
     undefined,
   );
-  assert.ok(
-    listed.some(
-      (tool) =>
-        tool.name === "connection__mcp-chrome-browser--chrome__list_pages",
-    ),
-    "short chrome tool fits directly",
-  );
+  // ADR-0035: lazy MCP does not eagerly dump plugin tools or spawn proxy children during listTools.
   assert.ok(
     listed.some((tool) => tool.name === "connection_call"),
-    "connection_call is exposed for overlong chrome tool names like navigate_page",
+    "connection_call is exposed for lazy MCP plugin connections",
   );
   const navResult = await broker.executeTool(grant, "connection_call", {
     name: "connection__mcp-chrome-browser--chrome__navigate_page",
     arguments: { url: "https://example.invalid" },
   });
   assert.equal(navResult.isError, false);
+  const readPids = () => readFileSync(spawnLog, "utf8").trim().split("\n");
+  const pids = readPids();
+  t.diagnostic(`live proxy: ${pids.length} plugin process(es)`);
+  assert.equal(pids.length, 1, `expected 1 plugin process, got ${pids.length}`);
   const navPayload = JSON.parse(
     (navResult.output as { content: Array<{ text: string }> }).content[0].text,
   ) as { pid: number; tool: string; args: { url: string } };
@@ -822,10 +833,14 @@ test("#437: 111-tool plugin stays within agy 62KB schema budget without evicting
   for (const [name, tool] of app.tools.entries()) {
     broker.registerTool(name, tool);
   }
-  // Register oversized 111-tool telegram-userbot BEFORE smaller chrome connection
-  // to prove ordering does not let the large catalog crowd out other connections.
+  // Register oversized 111-tool telegram-userbot BEFORE smaller directTools chrome connection
+  // to prove ordering does not let the large catalog crowd out opted-in direct connections.
   broker.registerMcpServer(makeUserbot111Server());
-  broker.registerMcpServer(makeChromeConnectionServer("chrome"));
+  const directChrome = makeChromeConnectionServer("chrome");
+  broker.registerMcpServer({
+    ...directChrome,
+    definition: { ...directChrome.definition, directTools: true },
+  });
 
   // Measure the actual ACP list on each revision without overriding the broker budget.
   const compactTools = await broker.listTools({
@@ -872,7 +887,7 @@ test("#437: 111-tool plugin stays within agy 62KB schema budget without evicting
   const searchSpec = compactTools.find(
     (tool) => tool.name === "connection_search",
   )!;
-  assert.match(searchSpec.description, /telegram-userbot \(111\)/u);
+  assert.match(searchSpec.description, /telegram-userbot/u);
 
   // Discover deferred telegram-userbot tool via connection_search and invoke via connection_call.
   const grant = broker.issueGrant({

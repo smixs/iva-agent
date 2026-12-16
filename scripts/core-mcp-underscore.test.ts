@@ -142,9 +142,11 @@ test("MCP connection with underscore in name is discoverable and callable end-to
     createMcpConnectionClient("my_crm", defineMcpClientConnection({ url: remote.url })),
   );
 
+  // ADR-0035: MCP connections stay lazy behind connection_search + connection_call by default.
   const listed = await broker.listTools();
-  assert.ok(listed.some((spec) => spec.name === "connection__my_crm__ping"));
-  assert.ok(listed.some((spec) => spec.name === "connection__my_crm__users__list"));
+  assert.ok(listed.some((spec) => spec.name === "connection_search"));
+  assert.ok(listed.some((spec) => spec.name === "connection_call"));
+  assert.equal(listed.some((spec) => spec.name === "connection__my_crm__ping"), false);
 
   const grant = grantFor(broker);
   const search = await broker.executeTool(grant, "connection_search", { query: "ping" });

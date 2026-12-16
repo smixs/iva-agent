@@ -51,12 +51,18 @@ import {
   markAbandonedRetryDelivered,
   needsAbandonedRetry,
   reminderContent,
+  reminderPreflight,
   recordDelivery,
   recordTurnSession,
   shouldSkipAbandonedRetry,
   type Reminder,
   type ReminderChat,
+  type ReminderPreflightSpec,
 } from "#lib/reminder-store.ts";
+import {
+  formatPreflightFailureForPrompt,
+  runReminderPreflight,
+} from "../lib/reminder-preflight.ts";
 import { resolveTimeZone } from "../../packages/timezone/index.ts";
 import {
   formatReminderProgressForPrompt,
@@ -89,6 +95,8 @@ export type ReminderFireDependencies = {
   readonly send?: typeof sendTelegramHtml;
   readonly runTurn?: typeof runReminderTurn;
   readonly recordSession?: typeof recordTurnSession;
+  readonly preflightSpec?: (row: Reminder) => ReminderPreflightSpec | null;
+  readonly runPreflight?: typeof runReminderPreflight;
   readonly chat?: (env: NodeJS.ProcessEnv) => string | null;
   readonly colleaguesEnabled?: () => boolean;
   readonly translator?: typeof noticeTranslator;
@@ -105,6 +113,8 @@ const DEFAULTS: Wiring = {
   send: sendTelegramHtml,
   runTurn: runReminderTurn,
   recordSession: recordTurnSession,
+  preflightSpec: (row) => reminderPreflight(row),
+  runPreflight: runReminderPreflight,
   chat: notificationChat,
   colleaguesEnabled: () => isColleaguesEnabled(),
   translator: noticeTranslator,
@@ -460,6 +470,36 @@ async function agentOutcome(
   };
 
   try {
+    let preflightContext: string | undefined;
+    let preflightFailure: string | undefined;
+    if (allowQuiet) {
+      const spec = deps.preflightSpec(row);
+      if (spec !== null) {
+        const pre = await deps.runPreflight(row, spec, { env: deps.env });
+        if (pre.kind === "skip") {
+          deps.log(
+            `reminders: ${row.id} preflight skipped LLM (${pre.elapsedMs}ms): ${pre.note}`,
+          );
+          return {
+            parts: [],
+            error: null,
+            quietNote: quietNoteText(pre.note),
+          };
+        }
+        if (pre.kind === "context") {
+          preflightContext = pre.context;
+          deps.log(
+            `reminders: ${row.id} preflight collected ${pre.context.length} chars (${pre.elapsedMs}ms)`,
+          );
+        } else {
+          preflightFailure = formatPreflightFailureForPrompt(pre);
+          deps.log(
+            `reminders: ${row.id} preflight failed (${pre.elapsedMs}ms), waking LLM: ${pre.reason}`,
+          );
+        }
+      }
+    }
+
     const [savedProgress, ownerAuthority] = await Promise.all([
       readReminderProgress(row.id),
       formatOwnerActionAuthoritySummary({ nowMs: deps.now(), timeZone: tz }),
@@ -474,6 +514,8 @@ async function agentOutcome(
         ...(savedProgress === null
           ? {}
           : { progress: formatReminderProgressForPrompt(savedProgress) }),
+        ...(preflightContext === undefined ? {} : { preflightContext }),
+        ...(preflightFailure === undefined ? {} : { preflightFailure }),
       },
       tr,
     );

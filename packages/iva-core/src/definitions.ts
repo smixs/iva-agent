@@ -114,6 +114,7 @@ export function defineMcpClientConnection(config: {
     readonly headers?: Readonly<Record<string, string>>;
   };
   readonly headers?: Readonly<Record<string, McpHeaderValue>>;
+  readonly directTools?: boolean | readonly string[];
   readonly unconfiguredReason?: () =>
     | string
     | null

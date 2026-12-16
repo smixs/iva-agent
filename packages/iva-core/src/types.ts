@@ -652,6 +652,13 @@ export interface McpConnectionDefinition {
   /** Sent with every request; plugin connections built by scripts/lib/plugin-build.ts carry their keys here. */
   readonly headers?: Readonly<Record<string, McpHeaderValue>>;
   /**
+   * Opt-in direct tool exposure (ADR-0035, pi-mcp-adapter pattern):
+   * - omitted / false: all tools stay lazy behind `connection_search` + `connection_call` + `codemode`.
+   * - true: expose all tools of this server directly (still bounded by compact schema budgets).
+   * - string[]: expose only the listed remote tool names directly; the rest stay on-demand.
+   */
+  readonly directTools?: boolean | readonly string[];
+  /**
    * Optional opt-in gate: when returning a non-empty hint, the client skips network calls and logs
    * a single warning without 10-minute repeats until the connection becomes configured.
    */

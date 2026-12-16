@@ -1,3 +1,5 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { McpConnectionDefinition } from "./types.ts";
 
 export interface McpToolMetadata {
@@ -121,10 +123,68 @@ function describeError(error: unknown): string {
   return why ? `${error.message} (${why})` : error.message;
 }
 
+export interface McpConnectionClientOptions {
+  /** Optional directory for persistent tool metadata cache (`mcp-tools-cache.json`, ADR-0035). */
+  readonly cacheDir?: string;
+}
+
+interface DiskMcpCacheEntry {
+  readonly url: string;
+  readonly updatedAt: number;
+  readonly tools: readonly McpToolMetadata[];
+}
+
+function readDiskToolsCache(
+  cacheFile: string,
+  name: string,
+  url: string,
+): McpToolMetadata[] | null {
+  try {
+    const parsed = JSON.parse(readFileSync(cacheFile, "utf8")) as Record<string, DiskMcpCacheEntry>;
+    const entry = parsed?.[name];
+    if (!entry || entry.url !== url || !Array.isArray(entry.tools)) return null;
+    return entry.tools.filter((t: unknown): t is McpToolMetadata => {
+      if (typeof t !== "object" || t === null) return false;
+      const rec = t as Record<string, unknown>;
+      return typeof rec.toolName === "string" && typeof rec.qualifiedName === "string";
+    });
+  } catch {
+    return null;
+  }
+}
+
+function writeDiskToolsCache(
+  cacheFile: string,
+  name: string,
+  url: string,
+  tools: readonly McpToolMetadata[],
+): void {
+  try {
+    let existing: Record<string, DiskMcpCacheEntry> = {};
+    try {
+      const parsed = JSON.parse(readFileSync(cacheFile, "utf8")) as unknown;
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        existing = parsed as Record<string, DiskMcpCacheEntry>;
+      }
+    } catch {
+      existing = {};
+    }
+    existing[name] = { url, updatedAt: Date.now(), tools };
+    mkdirSync(dirname(cacheFile), { recursive: true });
+    const tmp = `${cacheFile}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(existing), { mode: 0o600 });
+    renameSync(tmp, cacheFile);
+  } catch {
+    // Disk metadata cache is strictly best-effort and never breaks MCP calls.
+  }
+}
+
 export function createMcpConnectionClient(
   name: string,
   definition: McpConnectionDefinition,
+  options: McpConnectionClientOptions = {},
 ): ConnectedMcpServer {
+  const cacheFile = options.cacheDir ? join(options.cacheDir, "mcp-tools-cache.json") : null;
   let cachedTools: McpToolMetadata[] | null = null;
   let cachedAt = 0;
   let nextId = 1;
@@ -261,11 +321,17 @@ export function createMcpConnectionClient(
         cachedTools = tools;
         cachedAt = Date.now();
         lastFailure = null;
+        if (cacheFile) writeDiskToolsCache(cacheFile, name, url, tools);
         return tools;
       } catch (error) {
         // A dead connection must not take the whole tool list down, but it must be seen.
         reportListFailure(error);
-        return cachedTools ?? [];
+        if (cachedTools) return cachedTools;
+        if (cacheFile) {
+          const fromDisk = readDiskToolsCache(cacheFile, name, url);
+          if (fromDisk) return fromDisk;
+        }
+        return [];
       }
     },
     async callTool(toolName, args, signal) {

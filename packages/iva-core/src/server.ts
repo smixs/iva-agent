@@ -413,7 +413,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   });
   for (const [name, tool] of app.tools.entries()) broker.registerTool(name, tool);
   for (const [name, def] of app.mcpConnections.entries()) {
-    broker.registerMcpServer(createMcpConnectionClient(name, def));
+    broker.registerMcpServer(createMcpConnectionClient(name, def, { cacheDir: dataDir }));
   }
 
   let actualPort = port;

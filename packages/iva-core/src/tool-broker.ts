@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runCodemode } from "./codemode.ts";
 import type { ConnectedMcpServer, McpToolMetadata } from "./mcp-client.ts";
 import { rankConnectionTools } from "./mcp-client.ts";
 import type {
@@ -11,9 +12,9 @@ import type {
   ToolDefinition,
 } from "./types.ts";
 
-const MAX_INLINE_TOOL_OUTPUT_BYTES = 24 * 1024;
-const SPILL_HEAD_CHARS = 8_000;
-const SPILL_TAIL_CHARS = 3_000;
+const MAX_INLINE_TOOL_OUTPUT_BYTES = 12 * 1024;
+const SPILL_HEAD_CHARS = 4_000;
+const SPILL_TAIL_CHARS = 2_000;
 const TOOL_OUTPUT_SPILL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 // agy acp 1.5.x packs MCP tool schemas smallest-first into a ~62KB eager budget and
@@ -115,7 +116,7 @@ const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   remind:
     "Manage reminders: add (content text|task, text, at or cron), list, remove (id).",
   reminder_progress:
-    "Save/read durable reminder progress: source cursor or completed effect key.",
+    "Save/read durable reminder progress: read, source, effect, or batch (up to 50 source/effect updates in one call).",
   owner_action_auth:
     "Manage confirmed owner authorities for external write actions: issue, revoke (private owner chat only), or list.",
   schedule:
@@ -127,15 +128,17 @@ const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   helper:
     "Hand long work (>3 steps or >60s) to a background helper: start (task, may), list, close (id), outcome (id).",
   load_skill:
-    "Load the full instructions of an available skill by exact name before executing a matching task.",
+    "Load full instructions of one or more skills in one call (name='...' or names=['a','b']).",
   tasks: "Manage user tasks in Vault.",
   goal: "Manage autonomous goals (start, list, update, resume, close, verdict).",
   colleague: "Manage or delegate to Telegram colleague bots.",
   todo: "Maintain a session checklist surviving compaction (list, set, add, done).",
   connection_search:
-    "Search connected MCP integrations (like telegram-userbot or plugins) by query to discover available tools.",
+    "Search connected MCP integrations by query to get exact tool names & schemas, then call via connection_call or codemode.",
   connection_call:
     "Call any MCP connection tool found via connection_search (name='connection__<server>__<tool>', arguments={...}).",
+  codemode:
+    "Run a short async JS script in an isolated Worker sandbox with tools.<name>(args), mcp.search(q), mcp.call(name,args), text(s). Use to batch multi-step tool/MCP chains and filter large outputs in 1 step.",
   ask_question:
     "Ask the user a structured question with optional buttons and wait for their reply.",
   bash: "Run a shell command on the host machine.",
@@ -170,10 +173,10 @@ function compactToolSpecBytes(spec: CompactToolSpec): number {
   );
 }
 
-function formatDeferredConnectionHint(entries: readonly string[]): string {
-  const joined = entries.join(", ");
+function formatDeferredConnectionHint(serverNames: readonly string[]): string {
+  const joined = [...serverNames].sort().join(", ");
   const summary = joined.length > 100 ? `${joined.slice(0, 99)}…` : joined;
-  return `Search MCP tools (on-demand: ${summary}) to get names & schemas; call via connection_call.`;
+  return `Search MCP tools (servers: ${summary}) to get names & schemas; call via connection_call or codemode.`;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -244,7 +247,7 @@ export function capToolOutputWithSpill(
   options: { readonly spillDir: string; readonly toolName: string; readonly maxBytes?: number },
 ): unknown {
   const maxBytes = options.maxBytes ?? MAX_INLINE_TOOL_OUTPUT_BYTES;
-  const serialized = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  const serialized = typeof value === "string" ? value : JSON.stringify(value);
   if (serialized === undefined) return value;
   const bytes = Buffer.byteLength(serialized, "utf8");
   if (bytes <= maxBytes) return value;
@@ -459,8 +462,10 @@ export class ToolBroker {
         description: COMPACT_DESCRIPTIONS.load_skill,
         inputSchema: {
           type: "object",
-          properties: { name: { type: "string" } },
-          required: ["name"],
+          properties: {
+            name: { type: "string" },
+            names: { type: "array", items: { type: "string" } },
+          },
         },
       },
       {
@@ -487,6 +492,18 @@ export class ToolBroker {
             limit: { type: "number" },
           },
           required: ["query"],
+        },
+      },
+      {
+        name: "codemode",
+        description: COMPACT_DESCRIPTIONS.codemode,
+        inputSchema: {
+          type: "object",
+          properties: {
+            code: { type: "string" },
+            timeoutMs: { type: "number" },
+          },
+          required: ["code"],
         },
       },
       {
@@ -530,71 +547,107 @@ export class ToolBroker {
       },
     };
 
-    // Connected MCP tools (telegram-userbot, plugin proxies, remote HTTP plugins).
-    // Connections already declared directly to ACP (`excludeConnections`) are omitted
-    // to prevent duplicate tool catalogs and eviction of core Iva tools.
-    type ConnectionCandidate = {
+    // Universal lazy MCP broker (ADR-0035, pi-mcp-adapter + Manus KV-cache pattern):
+    // By default, NO MCP server dumps its catalog into the top-level `tools` array on any
+    // provider (`compact: true` or `compact: false`). Every connection stays reachable via
+    // the fixed pair `connection_search` + `connection_call` (or `codemode`), keeping tool
+    // schemas ~300 tokens and 100% prefix-cache stable even when remote catalogs change.
+    // Only connections that explicitly opt in via `definition.directTools` expose those
+    // selected tools eagerly (still bounded by compact schema budgets in ACP mode).
+    type DirectCandidate = {
       readonly serverName: string;
-      readonly totalCount: number;
       readonly specs: CompactToolSpec[];
       readonly bytes: number;
+      readonly hasDeferredRemainder: boolean;
     };
-    const candidates: ConnectionCandidate[] = [];
+    const directCandidates: DirectCandidate[] = [];
+    const deferredServers: string[] = [];
+
     for (const server of this.mcpServers.values()) {
       if (excludedConnections.has(server.name)) continue;
+      const directOpt = server.definition.directTools;
+      const wantsDirect =
+        directOpt === true || (Array.isArray(directOpt) && directOpt.length > 0);
+      if (!wantsDirect) {
+        deferredServers.push(server.name);
+        continue;
+      }
       const mcpTools = await server.listTools();
-      if (mcpTools.length === 0) continue;
-      const connSpecs: CompactToolSpec[] = [];
+      if (mcpTools.length === 0) {
+        deferredServers.push(server.name);
+        continue;
+      }
+      const allowSet = Array.isArray(directOpt) ? new Set(directOpt) : null;
+      const selectedSpecs: CompactToolSpec[] = [];
+      let omittedAny = false;
       for (const mt of mcpTools) {
-        if (!fitsNameLimit(mt.qualifiedName)) continue;
-        const target = compact ? connSpecs : specs;
-        target.push({
+        if (allowSet !== null && !allowSet.has(mt.toolName)) {
+          omittedAny = true;
+          continue;
+        }
+        if (!fitsNameLimit(mt.qualifiedName)) {
+          omittedAny = true;
+          continue;
+        }
+        selectedSpecs.push({
           name: mt.qualifiedName,
           description: compact ? mt.description.slice(0, 180) : mt.description,
-          inputSchema: compact ? (compactSchemaNode(mt.inputSchema) as Record<string, unknown>) : mt.inputSchema,
+          inputSchema: compact
+            ? (compactSchemaNode(mt.inputSchema) as Record<string, unknown>)
+            : mt.inputSchema,
         });
       }
-      if (compact) {
-        candidates.push({
-          serverName: server.name,
-          totalCount: mcpTools.length,
-          specs: connSpecs,
-          bytes: connSpecs.reduce((sum, spec) => sum + compactToolSpecBytes(spec), 0),
-        });
+      if (selectedSpecs.length === 0) {
+        deferredServers.push(server.name);
+        continue;
       }
-    }
-    if (!candidates.length) return specs;
-
-    // Smallest connections pack eagerly first so large catalogs (e.g. 111-tool
-    // telegram-userbot) never evict core tools or smaller connections; overflow
-    // connections and overlong tool names remain reachable via connection_search
-    // + connection_call.
-    candidates.sort((a, b) => a.bytes - b.bytes || a.serverName.localeCompare(b.serverName));
-    let usedBytes = specs.reduce(
-      (sum, spec) => sum + compactToolSpecBytes(spec), compactToolSpecBytes(connectionCallSpec),
-    );
-    const deferredEntries: string[] = [];
-    for (const candidate of candidates) {
-      const fitsConnectionBudget =
-        candidate.specs.length > 0 &&
-        candidate.bytes <= COMPACT_MAX_CONNECTION_SCHEMA_BYTES &&
-        usedBytes + candidate.bytes <= COMPACT_MAX_TOTAL_SCHEMA_BYTES;
-      if (fitsConnectionBudget) {
-        specs.push(...candidate.specs);
-        usedBytes += candidate.bytes;
-        const omitted = candidate.totalCount - candidate.specs.length;
-        if (omitted) deferredEntries.push(`${candidate.serverName} (+${omitted} long)`);
-      } else {
-        deferredEntries.push(`${candidate.serverName} (${candidate.totalCount})`);
-      }
+      directCandidates.push({
+        serverName: server.name,
+        specs: selectedSpecs,
+        bytes: selectedSpecs.reduce((sum, spec) => sum + compactToolSpecBytes(spec), 0),
+        hasDeferredRemainder: omittedAny,
+      });
     }
 
-    if (deferredEntries.length && fitsNameLimit(connectionCallSpec.name)) {
+    if (directCandidates.length > 0) {
+      directCandidates.sort(
+        (a, b) => a.bytes - b.bytes || a.serverName.localeCompare(b.serverName),
+      );
+      let usedBytes = specs.reduce(
+        (sum, spec) => sum + compactToolSpecBytes(spec),
+        compactToolSpecBytes(connectionCallSpec),
+      );
+      for (const candidate of directCandidates) {
+        const fitsBudget =
+          !compact ||
+          (candidate.bytes <= COMPACT_MAX_CONNECTION_SCHEMA_BYTES &&
+            usedBytes + candidate.bytes <= COMPACT_MAX_TOTAL_SCHEMA_BYTES);
+        if (fitsBudget) {
+          specs.push(...candidate.specs);
+          usedBytes += candidate.bytes;
+          if (candidate.hasDeferredRemainder) {
+            deferredServers.push(candidate.serverName);
+          }
+        } else {
+          deferredServers.push(candidate.serverName);
+        }
+      }
+    }
+
+    if (deferredServers.length > 0 && fitsNameLimit(connectionCallSpec.name)) {
       const searchIndex = specs.findIndex((spec) => spec.name === "connection_search");
       if (searchIndex !== -1) {
         const search = specs[searchIndex];
-        const hint = { ...search, description: formatDeferredConnectionHint(deferredEntries) };
-        if (usedBytes - compactToolSpecBytes(search) + compactToolSpecBytes(hint) <= COMPACT_MAX_TOTAL_SCHEMA_BYTES) {
+        const hint = {
+          ...search,
+          description: formatDeferredConnectionHint(deferredServers),
+        };
+        const currentBytes = specs.reduce((sum, spec) => sum + compactToolSpecBytes(spec), compactToolSpecBytes(connectionCallSpec));
+        if (
+          !compact ||
+          currentBytes - compactToolSpecBytes(search) + compactToolSpecBytes(hint) <=
+            COMPACT_MAX_TOTAL_SCHEMA_BYTES
+        ) {
           specs[searchIndex] = hint;
         }
       }
@@ -609,6 +662,7 @@ export class ToolBroker {
     toolName: string,
     rawArgs: unknown,
     callId: string = randomUUID(),
+    options: { readonly skipSpill?: boolean } = {},
   ): Promise<{ readonly output: unknown; readonly isError: boolean }> {
     if (grant.abortController.signal.aborted) {
       return { output: { error: "Turn was cancelled" }, isError: true };
@@ -651,10 +705,12 @@ export class ToolBroker {
     const isError = threw || rawOutObj?.isError === true || rawOutputError !== null;
 
     this.cleanupSpillOutputs();
-    const boundedOutput = capToolOutputWithSpill(output, {
-      spillDir: this.spillDir,
-      toolName,
-    });
+    const boundedOutput = options.skipSpill
+      ? output
+      : capToolOutputWithSpill(output, {
+          spillDir: this.spillDir,
+          toolName,
+        });
 
     const resultItem = {
       callId,
@@ -702,6 +758,44 @@ export class ToolBroker {
   ): Promise<unknown> {
     if (toolName === "load_skill") {
       const args = isRecord(rawArgs) ? rawArgs : {};
+      const batchNames = Array.isArray(args.names)
+        ? [
+            ...new Set(
+              args.names
+                .filter((item): item is string => typeof item === "string")
+                .map((item) => item.trim())
+                .filter(Boolean),
+            ),
+          ]
+        : [];
+      if (batchNames.length > 0) {
+        const loaded: Array<{
+          readonly name: string;
+          readonly description?: string;
+          readonly content?: string;
+          readonly files?: string[];
+        }> = [];
+        const missing: string[] = [];
+        for (const skillName of batchNames) {
+          const skill = grant.skills.get(skillName);
+          if (!skill) {
+            missing.push(skillName);
+            continue;
+          }
+          loaded.push({
+            name: skillName,
+            description: skill.description,
+            content: skill.content,
+            ...(skill.files ? { files: Object.keys(skill.files) } : {}),
+          });
+        }
+        return {
+          skills: loaded,
+          ...(missing.length > 0
+            ? { missing, availableSkills: [...grant.skills.keys()].sort() }
+            : {}),
+        };
+      }
       const name = typeof args.name === "string" ? args.name.trim() : "";
       const skill = grant.skills.get(name);
       if (!skill) {
@@ -716,6 +810,22 @@ export class ToolBroker {
         content: skill.content,
         ...(skill.files ? { files: Object.keys(skill.files) } : {}),
       };
+    }
+
+    if (toolName === "codemode") {
+      const args = isRecord(rawArgs) ? rawArgs : {};
+      const code = typeof args.code === "string" ? args.code : "";
+      const timeoutMs = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
+      return runCodemode(
+        { code, timeoutMs },
+        {
+          signal: grant.abortController.signal,
+          // Intermediate tool results stay intact inside the sandbox so the script can
+          // filter large payloads; the final codemode output itself is capped at 12 KB.
+          executeTool: (innerName, innerArgs) =>
+            this.executeTool(grant, innerName, innerArgs, undefined, { skipSpill: true }),
+        },
+      );
     }
 
     if (toolName === "todo") {
@@ -757,8 +867,8 @@ export class ToolBroker {
         matches: ranked.map((m) => ({
           name: m.qualifiedName,
           connection: m.connectionName,
-          description: m.description,
-          inputSchema: m.inputSchema,
+          description: m.description.slice(0, 240),
+          inputSchema: compactSchemaNode(m.inputSchema) as Record<string, unknown>,
         })),
       };
     }

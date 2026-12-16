@@ -21,20 +21,20 @@ External effects use stable idempotency keys: `write:promise:<id>`, `send:digest
 ## Procedure
 
 1. Read the durable block already present in the reminder prompt. Treat recorded effect keys as already done. Treat a missing or `failed` source as an unchecked gap starting at its cursor. For a `done` source, start after its cursor, with only the overlap the source needs for correctness.
-2. Check one source to an exact boundary, then immediately call:
+2. Check one or more sources to exact boundaries, then save them with `reminder_progress` (prefer `action: "batch"` with `updates: [...]` when saving multiple sources or effects in one call instead of calling the tool repeatedly):
 
 ```json
 {
-  "action": "source",
+  "action": "batch",
   "reminderId": "<reminder id from the prompt>",
-  "source": "mail:inbox",
-  "status": "done",
-  "cursor": "message-42",
-  "note": "through 2026-12-13 01:00 UTC"
+  "updates": [
+    { "kind": "source", "source": "mail:inbox", "status": "done", "cursor": "message-42", "note": "through 2026-12-13 01:00 UTC" },
+    { "kind": "effect", "key": "write:promise:42", "note": "promise card written" }
+  ]
 }
 ```
 
-Use `pending` when the boundary is partial. When reading fails, call the same tool with `status: "failed"` and the first unchecked cursor; with no earlier cursor that is the start of the window you were checking. Omit `cursor` only when the saved entry already has it. A failure never lowers a cursor and never touches another source.
+For a single update, `action: "source"` or `action: "effect"` works the same way. Use `pending` when the boundary is partial. When reading fails, call the same tool with `status: "failed"` and the first unchecked cursor; with no earlier cursor that is the start of the window you were checking. Omit `cursor` only when the saved entry already has it. A failure never lowers a cursor and never touches another source.
 3. Choose the effect key before the write. Make the write itself carry or honour that key when the target supports it; otherwise check the target for that key before writing. Complete one external write, then immediately record its key:
 
 ```json

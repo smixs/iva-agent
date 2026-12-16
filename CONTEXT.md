@@ -545,3 +545,19 @@ _Avoid_: report, отчёт проверки
 ведёт диалоги, передаёт системные инструкции (`_meta.antigravity.systemPrompt.append`) и
 подключает инструменты Ивы по MCP (`scripts/iva-acp-tools-mcp.ts`, ADR-0034).
 _Avoid_: antigravity proxy, токен-прокси, эмулятор CLI
+
+**Codemode**:
+Встроенный инструмент `ToolBroker` (`packages/iva-core/src/codemode.ts`, ADR-0035), исполняющий
+короткий async JS-скрипт в изолированном `node:worker_threads` + `node:vm` с пустым `env: {}` и
+доступом только к прокси `tools.*` и `mcp.search`/`mcp.call` поверх `ToolBroker`. Убирает
+промежуточные данные и многошаговые цепочки вызовов из контекста модели, сохраняя Zod-валидацию,
+`owner_action_auth`, изоляцию OAuth-секретов, `Trace` и мгновенную отмену `/stop`.
+_Avoid_: eval-тул, JS-раннер, скриптовый плагин
+
+**Preflight**:
+Детерминированная предварительная проверка `Routine` или `Reminder` (`data/reminder-preflight.json`,
+`scripts/lib/reminder-preflight.ts`, ADR-0035) до пробуждения модели. При `{skip: true}` тик
+закрывается тихо (`phase: quiet`) за 0 токенов; при `{skip: false, context}` собранная дельта
+идёт прямо в промпт хода; при любом сбое модель обязательно будится с `stderr`/кодом выхода, чтобы
+довести задачу обходным путём и починить скрипт, а сбой пишется в `Trace` для цикла `Insight`.
+_Avoid_: pre-hook, фильтр-заглушка, cron-обёртка

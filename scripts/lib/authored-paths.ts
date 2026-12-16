@@ -13,12 +13,20 @@ const AUTHORED_PREFIXES = [
   "agent/instructions/",
 ] as const;
 
+const INSTRUCTION_BACKUP_RE = /(?:\.bak(?:-[^/]+)?|\.orig|~)$/u;
+
 export function isAuthoredPath(value: string): boolean {
   // Nothing absolute, nothing that climbs out with `..`, nothing outside `agent/`.
   if (!value || value.includes("\\") || posix.isAbsolute(value)) return false;
   const path = posix.normalize(value);
   if (path !== value || path === "." || path === ".." || path.startsWith("../"))
     return false;
+  if (
+    path.startsWith("agent/instructions/") &&
+    INSTRUCTION_BACKUP_RE.test(path)
+  ) {
+    return false;
+  }
   return (
     path === "agent/instructions.md" ||
     AUTHORED_PREFIXES.some((prefix) => path.startsWith(prefix))
