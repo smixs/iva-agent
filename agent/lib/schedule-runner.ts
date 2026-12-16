@@ -608,6 +608,19 @@ function logOutcome(o: ResolvedOptions, outcome: SpawnOutcome): void {
     log(`schedule-runner: ${name} spawn error: ${errorMessage(outcome.error)}`);
 }
 
+// Ребёнок, который не смог взять рабочий замок, честно сообщает об этом строкой и выходит
+// нулём: запуск состоялся, но работы в нём не было. Такой пустой успех не является фактом
+// успеха и не может закрыть провал прогона, который работу делал.
+export const NO_WORK_SUCCESS_LINE = "another run holds the lock, skipped";
+
+function childWorked(outcome: SpawnOutcome): boolean {
+  return !(
+    outcome.code === 0 &&
+    outcome.error === undefined &&
+    outcome.tail.includes(NO_WORK_SUCCESS_LINE)
+  );
+}
+
 // Факт — история запуска (одна таблица, п.1 T20): провал пишется всегда, успех — по политике
 // задания (factOnSuccess): always — всегда, after-failure — только закрывая прошлый провал.
 // Будим агента только когда факт на диске — иначе ходу нечего показать.
@@ -615,15 +628,22 @@ interface Finish {
   readonly finishedAt: number;
   readonly outcome: SpawnOutcome;
   readonly childOk: boolean;
+  readonly worked: boolean;
 }
 
 async function recordJobFact(
   o: ResolvedOptions,
   factsFile: string,
   run: RunState,
-  { finishedAt, outcome, childOk }: Finish,
+  { finishedAt, outcome, childOk, worked }: Finish,
 ): Promise<void> {
   const { name, log } = o;
+  if (childOk && !worked) {
+    log(
+      `schedule-runner: ${name} empty success without the work lock — no success fact recorded`,
+    );
+    return;
+  }
   let written: boolean;
   try {
     written = await recordFact(
@@ -797,15 +817,26 @@ async function finishRun(
 ): Promise<RunScheduledJobResult> {
   const finishedAt = o.now();
   const childOk = outcome.code === 0 && !outcome.error;
+  const worked = childWorked(outcome);
   logOutcome(o, outcome);
   if (o.factsPath)
-    await recordJobFact(o, o.factsPath, run, { finishedAt, outcome, childOk });
+    await recordJobFact(o, o.factsPath, run, {
+      finishedAt,
+      outcome,
+      childOk,
+      worked,
+    });
 
-  // Запуск успешен, только если ребёнок вышел нулём И запись факта не отказала: успех,
-  // пропущенный политикой after-failure, — тоже успех, его след остаётся в статусе.
+  // Запуск успешно завершился, если ребёнок вышел нулём и обязательная запись не отказала.
+  // В статус успехом ложится только работа: пустой прогон мимо занятого замка не двигает
+  // lastSuccessAt и не прячет открытый провал.
   const ok = childOk && run.factFailure === null;
   if (hasStatus(o)) {
-    const finish = { finishedAt, code: outcome.code, ok };
+    const finish = {
+      finishedAt,
+      code: outcome.code,
+      ok: ok && worked,
+    };
     run.reserved = !(await withStatusLock(o.statusPath, (acquired) =>
       completeUnderLock(o, run, finish, acquired),
     ));

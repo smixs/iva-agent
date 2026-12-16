@@ -25,7 +25,10 @@ import {
 import { hasInboundAttackSignal, sanitizeInbound } from "#lib/security-gate.ts";
 import { readSettingsState } from "#lib/settings.ts";
 import { injectionWarning } from "#lib/telegram-gate-notice.ts";
-import { JOB_STOP_AT_ENV } from "#lib/schedule-runner.ts";
+import {
+  JOB_STOP_AT_ENV,
+  NO_WORK_SUCCESS_LINE,
+} from "#lib/schedule-runner.ts";
 import { resolveTimeZone } from "../../packages/timezone/index.ts";
 import {
   noticeTranslator,
@@ -1529,7 +1532,7 @@ export async function main(
     staleMs: LOCK_STALE_MS,
   });
   if (lock === null) {
-    console.log("proactive: another run holds the lock, skipped");
+    console.log(`proactive: ${NO_WORK_SUCCESS_LINE}`);
     return 0;
   }
   try {
