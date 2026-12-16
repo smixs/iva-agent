@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { afterEach, beforeEach } from "node:test";
@@ -108,6 +114,39 @@ void test('deterministic counterexample [1, "reminder"]: a locked index keeps co
     releaseFileLock(held);
   }
 });
+
+void test(
+  "a receipt spill failure falls back to the writable index without losing either bot's confirmation",
+  {
+    skip:
+      process.getuid?.() === 0 ? "root bypasses file permission bits" : false,
+  },
+  async (t) => {
+    t.mock.method(console, "warn", () => undefined);
+    const spool = join(dir, "telegram-background.json.receipts");
+    await rememberBackgroundMessage({ ...row, messageId: 1 }, "A");
+    mkdirSync(spool, { recursive: true });
+    chmodSync(spool, 0o500);
+    try {
+      await rememberBackgroundMessage(
+        { ...row, botId: "124", messageId: 1, origin: "reminder" },
+        "",
+      );
+    } finally {
+      chmodSync(spool, 0o700);
+    }
+    assert.equal(backgroundOrigin("123", "777", "1")?.origin, "watch");
+    assert.equal(backgroundOrigin("124", "777", "1")?.origin, "reminder");
+
+    await rememberBackgroundMessage(
+      { ...row, messageId: 2, origin: "brief" },
+      "",
+    );
+    assert.equal(backgroundOrigin("123", "777", "1")?.origin, "watch");
+    assert.equal(backgroundOrigin("124", "777", "1")?.origin, "reminder");
+    assert.equal(backgroundOrigin("123", "777", "2")?.origin, "brief");
+  },
+);
 
 void test("a newer Brief displaces a hint, not the quoted Watch, even with a late writer", async () => {
   await rememberBackgroundMessage(
