@@ -86,10 +86,13 @@ void test("colliding message IDs stay local to the bot and chat across competing
 });
 
 void test('deterministic counterexample [1, "reminder"]: a locked index keeps colliding confirmed receipts', async () => {
-  const held = await acquireFileLock(join(dir, "telegram-background.json.lock"), {
-    timeoutMs: 1000,
-    retryMs: 5,
-  });
+  const held = await acquireFileLock(
+    join(dir, "telegram-background.json.lock"),
+    {
+      timeoutMs: 1000,
+      retryMs: 5,
+    },
+  );
   assert.ok(held);
   try {
     await Promise.all([
