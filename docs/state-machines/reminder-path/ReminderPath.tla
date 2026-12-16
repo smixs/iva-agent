@@ -21,13 +21,14 @@
 \*   LimitTurnEndsWithText  limit-compaction 4 / D5 / I-03: починено в T2385 (50227d34).
 \*            Последний шаг идёт без инструментов с stepLimitNote (packages/iva-core/src/tool-loop.ts:571-577,
 \*            :850-859), turn.completed несёт reason: "step-limit" и outcome (server.ts:685-698).
-\*   OneTextPerFiring  schedules S1 / I-64 (2/10, закрыто в T3519): в текущем коде хозяин
-\*            сливает секундные тики в живую задачу (packages/iva-core/src/server.ts:1852-1888),
-\*            а тик помечает взятое срабатывание в memory.firing сразу за fireDue
-\*            (agent/lib/reminder-tick.ts:523-526). Исторический путь дубля оставлен в этой
-\*            сравнительной модели как ветка SecondTick/SecondText; отрицательный свидетель
-\*            текущей проверки — specs/ScheduleHost-oldcore-twotexts.cfg, позитивная регрессия —
-\*            scripts/reminders/schedule-host-conformance.test.ts.
+\*   OneTextPerFiring  schedules S1 / I-64 (2/10, открыто в ISSUES.md): specs/ScheduleHost.tla,
+\*            ScheduleHost-core-twotexts.cfg; повтор - docs/state-machines/findings/schedules.md, S1.
+\*            croner запускает sched.run на каждом тике без слияния (packages/iva-core/src/server.ts:1347-1359,
+\*            agent/schedules/reminders.ts:22); если процесс стоял дольше 30 минут между взятием
+\*            строки (agent/lib/reminder-tick.ts:383) и запуском хода (:426-429), следующий тик
+\*            закрывает взятое срабатывание (agent/lib/reminder-store.ts:1203-1221) и запускает ход
+\*            повтора рядом с обычным; оба шлют текст (scripts/reminders/fire.ts:595, :740-755).
+\*            eve: тик не начинался, пока прошлый не вернулся (Nitro task.mjs:16-18).
 \* Предел шагов не рисуется в дорожке до T2334: там любой ход и так кончался «Не выполнено».
 \* Вне модели: отказ модели и пустой ответ, отмена /stop, лимит сессии, сторож тишины,
 \* бросок до try (session-turn F11), подключение читателя к уже законченному ходу, доставка в Telegram.
@@ -59,9 +60,8 @@ Init == /\ engine \in Engines
         /\ server = "woke" /\ stream = "none" /\ heard = FALSE /\ chat = "none"
         /\ text = FALSE /\ dup = FALSE
 
-\* Историческая ветка до T3519: процесс стоял дольше 30 минут между взятием срабатывания
-\* и запуском хода; следующий тик закрывал взятое срабатывание и запускал ход повтора (S1).
-\* В сравнительной карте она оставлена как контрпример, а не как допустимый путь текущего кода.
+\* Процесс стоял дольше 30 минут между взятием срабатывания и запуском хода; следующий тик
+\* закрыл взятое срабатывание и запустит ход повтора (S1). Только iva-core сейчас.
 SecondTick == /\ engine = "ivaFixed" /\ server = "woke" /\ ~dup
               /\ dup' = TRUE
               /\ UNCHANGED <<engine, server, stream, heard, chat, text>>

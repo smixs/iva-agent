@@ -726,7 +726,7 @@ before-состоянию.
 - **Повтор.** `sed -n 445,450p packages/iva-core/src/tool-broker.ts; sed -n 516p packages/iva-core/src/server.ts`.
 - **Источник.** ENGINE входы 14–15 «Песочница», остаток входа 17 после X1; **подтверждено Neon** (SM-17, SM-19).
 
-### I-63 (закрыто в T3519, `97485d3e`). Пустой успех тика proactive закрывает провал по сроку — 4
+### I-63. Пустой успех тика proactive закрывает провал по сроку — 4
 
 - **Для Сергея.** Провал зависшего proactive («killed by SIGTERM») пропадает из незакрытых: его
   не видят Brief, doctor и дневной сторож.
@@ -736,15 +736,12 @@ before-состоянию.
   находит `proactive.lock` занятым и выходит 0 (`scripts/proactive/tick.ts:1557-1564`), политика
   `after-failure` пишет успех (`agent/lib/job-facts.ts:258-262`). Nitro сливал срабатывание в
   живую задачу (`node_modules/nitro/dist/runtime/internal/task.mjs:16-18`, вне git).
-- **Повтор.** исторический свидетель `specs/schedule-host-check.sh` →
-  `OK ScheduleHost-oldcore-falseclose: FailureClosedByWork violated`; регрессия текущего кода —
-  `node --test scripts/reminders/schedule-host-conformance.test.ts --test-concurrency=1`.
-  Старый `repro-falseclose.ts` написан свидетелем дефекта и после починки не является позитивной проверкой.
-- **Статус.** закрыто в T3519 (`97485d3e`): хозяин сливает срабатывания в живую задачу, а пустой
-  выход нулём по занятому замку не пишет факт успеха и не двигает `lastSuccessAt`.
+- **Повтор.** `specs/schedule-host-check.sh` → `FINDING ScheduleHost-core-falseclose`;
+  `node docs/state-machines/findings/schedules/repro-falseclose.ts` → «РЕЗУЛЬТАТ: провал A
+  закрыт «успехом» B…».
 - **Источник.** schedules S2; ENGINE вход 16 (вердикт входа); **подтверждено Neon** (SM-29, NEW-10 — в т.ч. `close()` не ждёт запущенные `waitUntil`-задачи, `server.ts:1258-1275`).
 
-### I-64 (закрыто в T3519, `97485d3e`). Тик напоминаний после паузы процесса — два хода на срабатывание — 2
+### I-64. Тик напоминаний после паузы процесса — два хода на срабатывание — 2
 
 - **Для Сергея.** После сна машины дольше 30 минут ровно в окне миллисекунд одно напоминание
   может дать два хода и, редко, два текста.
@@ -753,12 +750,8 @@ before-состоянию.
   запускает и обычный ход, и ход повтора (`reminder-tick.ts:426-428`). Поправка к описи:
   `agent/schedules/reminders.ts:25` — обслуживание раз в минуту, у тика доставки (`:22`)
   сериализации нет.
-- **Повтор.** исторический свидетель `specs/schedule-host-check.sh` →
-  `OK ScheduleHost-oldcore-twotexts: OneTextPerFiring violated`; регрессия текущего кода —
-  `node --test scripts/reminders/schedule-host-conformance.test.ts --test-concurrency=1`.
-  Старый `repro-closelive.ts` написан свидетелем дефекта и после починки не является позитивной проверкой.
-- **Статус.** закрыто в T3519 (`97485d3e`): взятое срабатывание помечается в `memory.firing`
-  сразу за `fireDue`, а хозяин не запускает тики напоминаний поверх друг друга.
+- **Повтор.** `specs/schedule-host-check.sh` → `FINDING ScheduleHost-core-twotexts`;
+  `node docs/state-machines/findings/schedules/repro-closelive.ts`.
 - **Источник.** schedules S1; ENGINE вход 16 (вердикт входа); **подтверждено Neon** (SM-29, NEW-10).
 
 ### I-93. Ход напоминания обрывается по тишине 180 с, пока субагент agy работает — 6
