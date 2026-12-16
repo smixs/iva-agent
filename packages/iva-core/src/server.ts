@@ -512,6 +512,29 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     }
   };
 
+  const resolveTargetTurnId = (
+    rec: StoredSessionRecord,
+    pendingTurnId: string,
+  ): string | undefined => {
+    const inMemory = pendingTurnToTurnId.get(pendingTurnId);
+    if (inMemory !== undefined) return inMemory;
+    for (const ev of rec.events) {
+      if (ev.type !== "turn.started") continue;
+      const data = ev.data as
+        | { readonly turnId?: unknown; readonly pendingTurnIds?: unknown }
+        | undefined;
+      if (
+        typeof data?.turnId === "string" &&
+        Array.isArray(data.pendingTurnIds) &&
+        data.pendingTurnIds.includes(pendingTurnId)
+      ) {
+        recordPendingTurnMapping(pendingTurnId, data.turnId);
+        return data.turnId;
+      }
+    }
+    return undefined;
+  };
+
   const resolveModelForSession = async (
     turnId: string,
     stepIndex: number,
@@ -641,6 +664,74 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     );
   };
 
+  const hasUnfinishedPendingInput = (record: StoredSessionRecord): boolean =>
+    (record.pendingInputs?.length ?? 0) > 0;
+
+  const extractToolCallIdsFromMessage = (message: ModelMessage): string[] => {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) return [];
+    const ids: string[] = [];
+    for (const part of message.content) {
+      if (
+        typeof part === "object" &&
+        part !== null &&
+        (part as { type?: unknown }).type === "tool-call" &&
+        typeof (part as { toolCallId?: unknown }).toolCallId === "string"
+      ) {
+        ids.push((part as { toolCallId: string }).toolCallId);
+      }
+    }
+    return ids;
+  };
+
+  const extractToolResultIdsFromMessage = (message: ModelMessage): string[] => {
+    if (message.role !== "tool" || !Array.isArray(message.content)) return [];
+    const ids: string[] = [];
+    for (const part of message.content) {
+      if (
+        typeof part === "object" &&
+        part !== null &&
+        (part as { type?: unknown }).type === "tool-result" &&
+        typeof (part as { toolCallId?: unknown }).toolCallId === "string"
+      ) {
+        ids.push((part as { toolCallId: string }).toolCallId);
+      }
+    }
+    return ids;
+  };
+
+  /**
+   * Re-place any tool-result message that was separated from its matching assistant
+   * tool-call by intervening user messages, keeping all user text intact in order.
+   */
+  const repairInterleavedToolMessages = (messages: ModelMessage[]): boolean => {
+    let changed = false;
+    for (let i = 0; i < messages.length; i++) {
+      const callIds = extractToolCallIdsFromMessage(messages[i]);
+      if (callIds.length === 0) continue;
+      let insertAt = i + 1;
+      const alreadyMatched = new Set<string>();
+      while (insertAt < messages.length && messages[insertAt]?.role === "tool") {
+        for (const id of extractToolResultIdsFromMessage(messages[insertAt])) {
+          alreadyMatched.add(id);
+        }
+        insertAt += 1;
+      }
+      const missingCallIds = new Set(callIds.filter((id) => !alreadyMatched.has(id)));
+      if (missingCallIds.size === 0) continue;
+      for (let j = insertAt; j < messages.length && missingCallIds.size > 0; j++) {
+        const resultIds = extractToolResultIdsFromMessage(messages[j]);
+        if (resultIds.length === 0) continue;
+        if (!resultIds.every((id) => missingCallIds.has(id))) continue;
+        const [moved] = messages.splice(j, 1);
+        messages.splice(insertAt, 0, moved);
+        for (const id of resultIds) missingCallIds.delete(id);
+        insertAt += 1;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
   const finishInputContinuation = (
     record: StoredSessionRecord,
     batchId: string,
@@ -659,6 +750,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     record: StoredSessionRecord,
     turnId: string,
     calls: readonly PendingToolInputCall[],
+    options?: { readonly onSaveFailure?: () => void },
   ): readonly PendingInputRequest[] => {
     const existing = new Set(
       (record.pendingInputs ?? []).map((item) => item.requestId),
@@ -680,8 +772,16 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       });
     }
     if (created.length === 0) return [];
+    const prevPendingInputs = record.pendingInputs;
     record.pendingInputs = [...(record.pendingInputs ?? []), ...created];
-    sessions.save(record);
+    try {
+      sessions.save(record);
+    } catch (error) {
+      if (prevPendingInputs === undefined) delete record.pendingInputs;
+      else record.pendingInputs = prevPendingInputs;
+      options?.onSaveFailure?.();
+      throw error;
+    }
     emitInputEvent(record, turnId, inputRequestedEvent(created, turnId));
     sessions.save(record);
     return created;
@@ -758,7 +858,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         });
       }
       if (!hasToolResult(record, pending)) {
-        record.messages.push({
+        const toolMsg: ModelMessage = {
           role: "tool",
           content: [
             {
@@ -768,9 +868,22 @@ export async function startIvaServer(options: StartServerOptions = {}) {
               output: { type: "json", value: answerOutput(pending) },
             },
           ],
-        });
+        };
+        const callIdx = record.messages.findIndex((msg) =>
+          extractToolCallIdsFromMessage(msg).includes(pending.callId),
+        );
+        if (callIdx >= 0) {
+          let insertAt = callIdx + 1;
+          while (insertAt < record.messages.length && record.messages[insertAt]?.role === "tool") {
+            insertAt += 1;
+          }
+          record.messages.splice(insertAt, 0, toolMsg);
+        } else {
+          record.messages.push(toolMsg);
+        }
       }
     }
+    repairInterleavedToolMessages(record.messages);
   };
 
   const resolveRecordInputResponses = (
@@ -978,8 +1091,10 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     };
 
     try {
+      repairInterleavedToolMessages(record.messages);
       const msgInsertIndex = record.messages.length;
       let hasUnreadUserInput = false;
+      const pendingTurnIds: string[] = [];
       for (const request of requests) {
         const userMessage = request.userMessage;
         if (userMessage !== null) {
@@ -999,6 +1114,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           record.messages.push(msgObj);
         }
         if (request.pendingTurnId) {
+          pendingTurnIds.push(request.pendingTurnId);
           recordPendingTurnMapping(request.pendingTurnId, turnId);
           sessions.removePendingTurn(record, request.pendingTurnId);
         }
@@ -1007,7 +1123,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       const startEvent: MessageStreamEvent = {
         type: "turn.started",
         timestamp: new Date().toISOString(),
-        data: { turnId, sequence: turnSequence, sessionId: record.id },
+        data: {
+          turnId,
+          sequence: turnSequence,
+          sessionId: record.id,
+          ...(pendingTurnIds.length > 0 ? { pendingTurnIds } : {}),
+        },
       };
       emit(startEvent);
       sessions.save(record);
@@ -1121,8 +1242,14 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         protectedTailStartIndex: !continuation && hasUnreadUserInput ? msgInsertIndex : undefined,
         emit,
         onSaveState: (updatedMessages) => {
+          const prevMessages = record.messages;
           if (updatedMessages !== undefined) record.messages = [...updatedMessages];
-          sessions.save(record);
+          try {
+            sessions.save(record);
+          } catch (error) {
+            record.messages = prevMessages;
+            throw error;
+          }
         },
         isSessionActive: () => {
           const current = sessions.get(record.id);
@@ -1136,10 +1263,21 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           });
         },
       });
+      const prevMessagesAfterLoop = record.messages;
       record.messages = result.messages;
-      sessions.save(record);
       if ((result.inputCalls?.length ?? 0) > 0) {
-        registerPendingInputCalls(record, turnId, result.inputCalls ?? []);
+        registerPendingInputCalls(record, turnId, result.inputCalls ?? [], {
+          onSaveFailure: () => {
+            record.messages = prevMessagesAfterLoop;
+          },
+        });
+      } else {
+        try {
+          sessions.save(record);
+        } catch (error) {
+          record.messages = prevMessagesAfterLoop;
+          throw error;
+        }
       }
       if (hasParkedInput()) {
         emitInputParkedEpilogue(result.steps);
@@ -1329,8 +1467,43 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     return items.splice(0, end);
   };
 
-  const finishSessionQueueItem = (sessionId: string, queue: SessionQueueState): void => {
+  const drainParkedPendingTurns = (record: StoredSessionRecord, queue: SessionQueueState): void => {
+    if (sessions.get(record.id) !== record || record.status === "reset") return;
+    if (hasUnfinishedPendingInput(record)) return;
+    const pending = record.pendingTurns ?? [];
+    if (pending.length === 0) return;
+    const alreadyQueued = new Set(
+      queue.items
+        .filter((item): item is SessionTurnQueueItem => item.kind === "turn" && item.pendingTurnId !== undefined)
+        .map((item) => item.pendingTurnId!),
+    );
+    for (const item of pending) {
+      if (alreadyQueued.has(item.id)) continue;
+      queue.items.push(
+        makeSessionTurnQueueItem(
+          record,
+          item.message,
+          {
+            ...(item.context !== undefined ? { context: item.context } : {}),
+            ...(item.auth !== undefined ? { auth: item.auth } : {}),
+            ...(item.state !== undefined ? { state: item.state } : {}),
+          },
+          item.id,
+        ),
+      );
+    }
+  };
+
+  const finishSessionQueueItem = (
+    sessionId: string,
+    queue: SessionQueueState,
+    drainParked = false,
+  ): void => {
     queue.active = false;
+    if (drainParked) {
+      const rec = sessions.get(sessionId);
+      if (rec) drainParkedPendingTurns(rec, queue);
+    }
     if (queue.items.length === 0) {
       if (sessionQueues.get(sessionId) === queue) sessionQueues.delete(sessionId);
       queue.resolveIdle();
@@ -1364,6 +1537,27 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   function pumpSessionQueue(sessionId: string): void {
     const queue = sessionQueues.get(sessionId);
     if (!queue || queue.active) return;
+    const rec = sessions.get(sessionId);
+    if (rec && hasUnfinishedPendingInput(rec)) {
+      // Never start normal queued user messages while an ask_question input is open:
+      // doing so places a user message between assistant(tool-call) and tool(tool-result).
+      // Run any ready input continuation first; leave normal turns safely parked in
+      // record.pendingTurns until finishInputContinuation clears pendingInputs.
+      const contIdx = queue.items.findIndex((item) => item.kind === "turn" && item.continuation);
+      if (contIdx < 0) {
+        const remainingNonTurns = queue.items.filter((item) => item.kind !== "turn");
+        queue.items.length = 0;
+        queue.items.push(...remainingNonTurns);
+        if (queue.items.length === 0) {
+          if (sessionQueues.get(sessionId) === queue) sessionQueues.delete(sessionId);
+          queue.resolveIdle();
+          return;
+        }
+      } else if (contIdx > 0) {
+        const [contItem] = queue.items.splice(contIdx, 1);
+        queue.items.unshift(contItem);
+      }
+    }
     const maxBatchTokens = sessionTailBudgets.get(sessionId) ?? 20_000;
     const batch = takeSessionQueueBatch(queue.items, maxBatchTokens);
     if (batch.length === 0) {
@@ -1384,11 +1578,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       return;
     }
     const turns = batch.filter((item): item is SessionTurnQueueItem => item.kind === "turn");
+    const isContinuationBatch = turns[0]?.continuation === true;
     void runQueuedSessionTurnBatch(turns)
       .catch((err: unknown) => {
         console.error(`[iva-core] background turn failed for ${sessionId}:`, err);
       })
-      .finally(() => finishSessionQueueItem(sessionId, queue));
+      .finally(() => finishSessionQueueItem(sessionId, queue, isContinuationBatch));
   }
 
   const enqueueSessionCompactOp = (
@@ -1479,12 +1674,15 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     if (opts.turnPolicy === undefined || opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
       sessions.cancelTurn(record.id);
     }
-    scheduleSessionTurn(record, userMessage, opts, pending?.id);
+    if (!hasUnfinishedPendingInput(record)) {
+      scheduleSessionTurn(record, userMessage, opts, pending?.id);
+    }
     return pending?.id;
   };
 
   const resumePendingTurns = (): void => {
     for (const record of sessions.listPendingSessions()) {
+      if (hasUnfinishedPendingInput(record)) continue;
       const pending = [...(record.pendingTurns ?? [])];
       if (pending.length === 0) continue;
       console.log(
@@ -2029,26 +2227,26 @@ export async function startIvaServer(options: StartServerOptions = {}) {
 
           const isSessionBoundary = (t: string) =>
             t === "session.waiting" || t === "session.completed" || t === "session.failed";
-          const isTerminalSessionEvent = (t: string) =>
-            t === "session.completed" || t === "session.failed";
           const readEventTurnId = (ev: MessageStreamEvent): string | undefined => {
             const data = ev.data as { readonly turnId?: unknown } | undefined;
             return typeof data?.turnId === "string" ? data.turnId : undefined;
           };
           const shouldForwardEvent = (ev: MessageStreamEvent): boolean => {
             if (!pendingTurnId) return true;
-            if (isTerminalSessionEvent(ev.type)) return true;
-            const targetTurnId = pendingTurnToTurnId.get(pendingTurnId);
-            if (!targetTurnId) return false;
             const evTurnId = readEventTurnId(ev);
+            // Only an un-scoped session.completed (from /new reset) terminates a queued turn's stream;
+            // a prior turn's session.failed carries that earlier turnId and must never close our turn.
+            if (ev.type === "session.completed" && evTurnId === undefined) return true;
+            const targetTurnId = resolveTargetTurnId(rec, pendingTurnId);
+            if (!targetTurnId) return false;
             return evTurnId === undefined || evTurnId === targetTurnId;
           };
           const shouldCloseOnEvent = (ev: MessageStreamEvent): boolean => {
             if (!isSessionBoundary(ev.type)) return false;
             if (!pendingTurnId) return true;
-            if (isTerminalSessionEvent(ev.type)) return true;
-            const targetTurnId = pendingTurnToTurnId.get(pendingTurnId);
             const evTurnId = readEventTurnId(ev);
+            if (ev.type === "session.completed" && evTurnId === undefined) return true;
+            const targetTurnId = resolveTargetTurnId(rec, pendingTurnId);
             return targetTurnId !== undefined && evTurnId === targetTurnId;
           };
 
@@ -2196,8 +2394,8 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     server.listen(port, host, () => {
       const addr = server.address();
       if (addr && typeof addr === "object") actualPort = addr.port;
-      resumePendingTurns();
       resumePendingInputs();
+      resumePendingTurns();
       resolveListen();
     });
   });

@@ -318,6 +318,7 @@ export interface ChannelEventMap {
     readonly turnId: string;
     readonly sequence?: number;
     readonly sessionId?: string;
+    readonly pendingTurnIds?: readonly string[];
   };
   readonly "turn.completed": {
     readonly turnId: string;

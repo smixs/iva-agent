@@ -201,14 +201,23 @@ test("F1 F3: terminal model failure gives turn.failed + session.failed without s
       JSON.stringify(types(first)),
     );
     assert.deepEqual(types(first).slice(-2), ["turn.failed", "session.failed"]);
-    // F3: после session.failed та же сессия принимает и исполняет следующий ход.
+    // F3: после session.failed та же сессия принимает и исполняет следующий ход;
+    // F9 (fixed): поток второго send несёт только события turn_1, а оба хода видны в snapshot.
     const again = await created.session.send("turn 2");
     const second = await drain(again);
-    const failedAt = types(second).indexOf("session.failed");
-    const startedAfter = types(second).lastIndexOf("turn.started");
+    assert.deepEqual(types(second), [
+      "turn.started",
+      "step.started",
+      "turn.failed",
+      "session.failed",
+    ]);
+    assert.equal(data(second[0]).turnId, "turn_1");
+    const snap = await snapshot(fx, created.response.sessionId);
+    const failedAt = types(snap.events).indexOf("session.failed");
+    const startedAfter = types(snap.events).lastIndexOf("turn.started");
     assert.ok(
       failedAt >= 0 && startedAfter > failedAt,
-      JSON.stringify(types(second)),
+      JSON.stringify(types(snap.events)),
     );
   } finally {
     await fx.close();
@@ -231,7 +240,7 @@ test("F6 F7 F8: no session.started, no message.received, turn_0 carries sequence
   }
 });
 
-test("F9: the stream of the second send replays the first turn", async () => {
+test("F9 (fixed): the stream of the second send carries only turn_1 without replaying turn_0", async () => {
   const fx = await startFixture({ mode: "stop" });
   try {
     const created = await fx.client.sessions.create({ message: "turn 1" });
@@ -239,8 +248,8 @@ test("F9: the stream of the second send replays the first turn", async () => {
     const second = await created.session.send("turn 2");
     const evs = await drain(second);
     const turnIds = new Set(evs.map((e) => data(e).turnId).filter(Boolean));
-    assert.deepEqual([...turnIds].sort(), ["turn_0", "turn_1"]);
-    assert.equal(types(evs).filter((t) => t === "session.waiting").length, 2);
+    assert.deepEqual([...turnIds], ["turn_1"]);
+    assert.equal(types(evs).filter((t) => t === "session.waiting").length, 1);
   } finally {
     await fx.close();
   }
