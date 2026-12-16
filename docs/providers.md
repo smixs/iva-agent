@@ -134,6 +134,8 @@ Transcription runs on Deepgram `nova-3` with `language=multi`: Russian, Uzbek an
 | **parallel**             | starter credits    | not required |
 | **brave**                | ~$5/mo credit      | required     |
 
+To use [DeepSeek Search](https://api-docs.deepseek.com/guides/search/), set `SEARCH_PROVIDER=deepseek` and put your [DeepSeek API key](https://platform.deepseek.com/api_keys) in `DEEPSEEK_API_KEY`. You can keep your current chat model. Iva uses the summaries from the search results and skips full page downloads.
+
 Pick one, set `SEARCH_PROVIDER` and its key. No key means no web search — Iva says so instead of guessing. DuckDuckGo scraping was removed on purpose: server IPs get captchas, and a search tool that randomly hits a wall is worse than none.
 
 Optional hybrid memory search adds one more key (Jina or DeepInfra embeddings) — covered in [memory.md](memory.md).

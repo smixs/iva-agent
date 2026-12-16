@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import fc from "fast-check";
 
 // Ответ поискового провайдера — такой же недоверенный web-ввод, как страница.
 // Тул читает глобальный fetch в рантайме, поэтому провайдер подменяется на время
@@ -63,13 +64,13 @@ async function search(
     logs.push(args.map(String).join(" "));
   };
   try {
-    const value = (await webSearchTool.execute(
+    const value = await webSearchTool.execute(
       { query },
       {
         ...ctx,
         abortSignal: ctx.abortSignal ?? new AbortController().signal,
       },
-    ));
+    );
     return { value, logs };
   } finally {
     globalThis.fetch = originalFetch;
@@ -183,9 +184,9 @@ async function searchRaw(
     logs.push(args.map(String).join(" "));
   };
   try {
-    const value = (await webSearchTool.execute({ query: "курс доллара" }, {
+    const value = await webSearchTool.execute({ query: "курс доллара" }, {
       abortSignal: new AbortController().signal,
-    } as ToolContext));
+    } as ToolContext);
     return { value, logs };
   } finally {
     globalThis.fetch = originalFetch;
@@ -278,7 +279,7 @@ test("отмена хода доезжает до запроса к провай
     controller.abort();
     assert.equal(seen?.aborted, true, "отмена хода дошла до запроса");
     assert.equal(seen?.reason, controller.signal.reason);
-    const value = (await execution);
+    const value = await execution;
     assert.match(value.error ?? "", /сеть/);
   } finally {
     globalThis.fetch = originalFetch;
@@ -305,10 +306,56 @@ test("запрос к провайдеру ограничен 120 секунда
       abortSignal: turn.signal,
     } as ToolContext);
     deadline.abort(timeout);
-    const value = (await execution);
+    const value = await execution;
     assert.match(value.error ?? "", /сеть: Search timed out/u);
     assert.equal(turn.signal.aborted, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("DeepSeek: запрос, отказ ключа и выдача после восстановления", async (t) => {
+  const env = process.env;
+  process.env = {
+    ...env,
+    SEARCH_PROVIDER: "deepseek",
+    DEEPSEEK_API_KEY: "test-key",
+  };
+  t.after(() => {
+    process.env = env;
+  });
+  const query = "курс доллара";
+  const run = async (): Promise<SearchResult> =>
+    webSearchTool.execute({ query, count: 1 }, {
+      abortSignal: new AbortController().signal,
+    } as ToolContext);
+  let status = 401;
+  let payload: unknown;
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.deepseek.com/v1/tools/search");
+    assert.equal(init.method, "POST");
+    assert.equal(
+      new Headers(init.headers).get("Authorization"),
+      "Bearer test-key",
+    );
+    assert.ok(typeof init.body === "string");
+    assert.deepEqual(JSON.parse(init.body), { query, count: 1 });
+    return Promise.resolve(Response.json(payload ?? {}, { status }));
+  });
+  assert.match((await run()).error ?? "", /DEEPSEEK_API_KEY/);
+  status = 200;
+  const hit = { title: "Курс", url: "https://example.org/", snippet: "Кратко" };
+  payload = { results: [{ ...hit, summary: "Подробно" }] };
+  assert.deepEqual((await run()).results, [{ ...hit, snippet: "Подробно" }]);
+  await fc.assert(
+    fc.asyncProperty(fc.jsonValue(), async (summary) => {
+      payload = {
+        results: [null, { ...hit, summary }, { ...hit, title: "Второй" }],
+      };
+      const result = await run();
+      assert.equal(result.results?.length, 1);
+      if (typeof summary !== "string" || !summary)
+        assert.deepEqual(result.results, [hit]);
+    }),
+  );
 });
