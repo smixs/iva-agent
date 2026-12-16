@@ -19,6 +19,7 @@ const EXPECTED_IGNORES = [
   "data/",
   ".scratch/",
   ".worktrees/",
+  ".wrangler/",
   ".claude/",
   "**/wt/",
   "**/.workflow-data/",

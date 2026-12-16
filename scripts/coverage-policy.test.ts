@@ -67,6 +67,10 @@ const BLIND_SPOT: ReadonlyArray<{
     path: "scripts/cli/plugin-cli-trust.ts",
     why: "прицеп plugin CLI; trust-юниты в его тестах",
   },
+  {
+    path: "scripts/outbound-plugin-e2e.ts",
+    why: "ручной стендовый прогон outbound-плагинов под внешний черновик tg-emoji-guard",
+  },
 ];
 
 const EXPECTED_COVERAGE_COMMAND =

@@ -220,9 +220,17 @@ export function normalizeGrepRegex(
     trimmedFlags.length > 0 &&
     !/^(?:none|null|undefined)$/iu.test(trimmedFlags)
   ) {
-    const cleaned = trimmedFlags.replace(/^-+/u, "");
-    for (const ch of cleaned) {
-      if (VALID_GREP_FLAGS.has(ch)) flagSet.add(ch);
+    if (trimmedFlags.startsWith("-")) {
+      const cleaned = trimmedFlags.replace(/^-+/u, "");
+      for (const ch of cleaned) {
+        if (VALID_GREP_FLAGS.has(ch)) flagSet.add(ch);
+      }
+    } else if (/^[gimsuy]+$/u.test(trimmedFlags)) {
+      for (const ch of trimmedFlags) {
+        if (VALID_GREP_FLAGS.has(ch)) flagSet.add(ch);
+      }
+    } else {
+      return { pattern, flags: trimmedFlags };
     }
   }
 
