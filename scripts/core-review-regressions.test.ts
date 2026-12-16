@@ -463,6 +463,47 @@ test("Дефекты #1–#11: все исправления подтвержд�
       assert.equal(fx.getPrompts().length, 0, "Restart must not replay already-settled message");
     });
 
+    await t.test("a transient beginTurn write failure preserves the accepted turn order", async (t) => {
+      const record = fx.fresh("normal");
+      let failed = false;
+      const realRename = renameSync;
+      const filename = join(fx.sessionsDir, `${record.id}.json`);
+      const mockRename = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+        if (!failed && to === filename) {
+          const staged = JSON.parse(readFileSync(from, "utf8")) as StoredSessionRecord;
+          if (staged.status === "running") {
+            assert.equal(fx.disk(record).pendingTurns?.[0]?.message, "first accepted message");
+            failed = true;
+            throw Object.assign(new Error("synthetic session write error"), { code: "EIO" });
+          }
+        }
+        realRename(from, to);
+      });
+      syncBuiltinESMExports();
+
+      try {
+        const first = await fx.post(record, "first accepted message", "/send", { turnPolicy: "queue" });
+        assert.equal(first.code, 200);
+        assert.equal(failed, true, "the first turn start must hit the injected write failure");
+        const second = await fx.post(record, "second accepted message", "/send", { turnPolicy: "queue" });
+        assert.equal(second.code, 200);
+        await fx.idle(record, 1);
+        await waitFor(
+          () => !record.pendingTurns?.length && record.status === "idle",
+          "accepted turns to settle without restarting",
+          1_500,
+        );
+
+        const disk = fx.disk(record);
+        assert.equal(disk.pendingTurns, undefined);
+        const users = disk.messages.filter((m) => m.role === "user").map((m) => m.content);
+        assert.deepEqual(users, ["first accepted message", "second accepted message"]);
+      } finally {
+        mockRename.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+
     await t.test("#6: POST /eve/v1/session/:id/send соблюдает turnPolicy: queue", async () => {
       const r = fx.fresh("hold");
       fx.hold();

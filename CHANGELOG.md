@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Очередь сообщений сохраняет порядок при кратком сбое записи**. Ива ещё раз сохраняет начало хода до обработки следующего сообщения. The session queue makes one more attempt to save the start of a turn before moving to the next message.
+
 ## [0.5.18] - 2026-12-16
 
 - 💬 **Уточнения в Telegram сохраняют порядок**. Если Ива задала вопрос, другие сообщения в очереди дождутся вашего ответа. Ответить можно кнопкой или текстом. When Iva asks a question, you can tap a button or type your answer. Iva then picks up the messages waiting in the queue.
