@@ -30,6 +30,7 @@ import { listTurnFailures } from "./lib/turn-failures.ts";
 import { runReminderFire } from "./reminders/fire.ts";
 import { outcomeForDouble } from "./fixtures/turn-outcome.test-fixture.ts";
 import { classifyExternalMcpTool } from "../agent/lib/owner-action-auth.ts";
+import { normalizeGrepRegex } from "../agent/tools/grep.ts";
 import reminderProgressTool from "../agent/tools/reminder_progress.ts";
 import {
   readReminderProgress,
@@ -43,6 +44,7 @@ import {
   list as listReminders,
   readReminderPreflights,
   reminderPreflight,
+  remove as removeReminder,
   writeReminderPreflight,
 } from "../agent/lib/reminder-store.ts";
 
@@ -694,4 +696,33 @@ test("ADR-0035 regressions: third-party MCP read tools (domain_verb like account
   // telegram-userbot strict table remains untouched
   assert.equal(classifyExternalMcpTool("telegram-userbot", "mystery_balance", {}).kind, "write");
   assert.equal(classifyExternalMcpTool("telegram-userbot", "mystery_list", {}).kind, "write");
+});
+
+test("ADR-0035 polish: normalizeGrepRegex handles (?i) and CLI/None flags, and removing a reminder sweeps its preflight sidecar", async (t) => {
+  assert.deepEqual(normalizeGrepRegex("(?i)u-plast|андрей", undefined), {
+    pattern: "u-plast|андрей",
+    flags: "i",
+  });
+  assert.deepEqual(normalizeGrepRegex("foo", "None"), { pattern: "foo", flags: "" });
+  assert.deepEqual(normalizeGrepRegex("foo", "-o"), { pattern: "foo", flags: "" });
+  assert.deepEqual(normalizeGrepRegex("(?m)^foo", "-i"), { pattern: "^foo", flags: "im" });
+
+  const dir = mkdtempSync(join(tmpdir(), "iva-adr35-sweep-"));
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = dir;
+  t.after(() => {
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  await addReminder({ id: "r-keep", text: "keep", schedule: { kind: "at", atMs: Date.now() + 60_000 } });
+  await addReminder({ id: "r-drop", text: "drop", schedule: { kind: "at", atMs: Date.now() + 60_000 } });
+  await writeReminderPreflight("r-keep", { command: "/bin/true" }, dir);
+  await writeReminderPreflight("r-drop", { command: "/bin/true" }, dir);
+  assert.ok(reminderPreflight({ id: "r-drop" }, dir));
+
+  await removeReminder("r-drop");
+  assert.equal(reminderPreflight({ id: "r-drop" }, dir), null);
+  assert.ok(reminderPreflight({ id: "r-keep" }, dir));
 });

@@ -8,7 +8,7 @@ description: "Личный Telegram владельца (userbot): читать �
 Доступ к **личному Telegram-аккаунту владельца** (Telethon, MTProto) — отдельный аккаунт-человек,
 НЕ бот, через которого ты сейчас общаешься. Всё делается ТОБОЙ прямо в этом чате: настройку ты
 проводишь сам (через `bash`-тул на хосте), а работу — через MCP-тулы
-`connection__telegram-userbot__<tool>` (ищи их через `connection_search`).
+`connection__telegram-userbot__<tool>` (ищи через `connection_search`, вызывай через `connection_call` или `codemode`).
 **Пользователь только пишет в чат — терминал он не трогает.**
 
 ## ⚠️ Сначала — предупреди и получи согласие
@@ -69,7 +69,7 @@ description: "Личный Telegram владельца (userbot): читать �
 
 ## Шаг 4. Работа с аккаунтом
 
-Ходовые тулы (полный список — `connection_search`):
+Ходовые тулы (полный список — `connection_search`, вызов — `connection_call` или `codemode`):
 
 - Чтение: `get_chats`, `get_dialogs_json`, `get_history`, `list_messages`, `get_messages`.
 - Поиск: `search_messages` (внутри чата), `search_global`, `resolve_username`.

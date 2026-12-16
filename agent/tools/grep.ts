@@ -192,6 +192,43 @@ async function findMatches(
   return result(matches, false, bound);
 }
 
+const LEADING_PCRE_FLAGS_RE = /^\(\?([imsu]+)\)/u;
+const VALID_GREP_FLAGS = new Set(["i", "m", "s", "u"]);
+
+/**
+ * Normalize common model regex habits before passing to JS `RegExp`:
+ * - lifts leading PCRE inline flags like `(?i)` into JS `flags`;
+ * - ignores placeholder `"None"`/`"null"` and unknown CLI flags like `"-o"` while keeping valid JS flags (`i`,`m`,`s`,`u`).
+ */
+export function normalizeGrepRegex(
+  rawPattern: string,
+  rawFlags?: string,
+): { readonly pattern: string; readonly flags: string } {
+  let pattern = rawPattern;
+  const flagSet = new Set<string>();
+
+  const pcreMatch = LEADING_PCRE_FLAGS_RE.exec(pattern);
+  if (pcreMatch) {
+    for (const ch of pcreMatch[1]) {
+      if (VALID_GREP_FLAGS.has(ch)) flagSet.add(ch);
+    }
+    pattern = pattern.slice(pcreMatch[0].length);
+  }
+
+  const trimmedFlags = (rawFlags ?? "").trim();
+  if (
+    trimmedFlags.length > 0 &&
+    !/^(?:none|null|undefined)$/iu.test(trimmedFlags)
+  ) {
+    const cleaned = trimmedFlags.replace(/^-+/u, "");
+    for (const ch of cleaned) {
+      if (VALID_GREP_FLAGS.has(ch)) flagSet.add(ch);
+    }
+  }
+
+  return { pattern, flags: [...flagSet].sort().join("") };
+}
+
 export default defineTool({
   description:
     "Regex-поиск по файлам хоста. path — абсолютный или от корня vault файл либо " +
@@ -204,20 +241,21 @@ export default defineTool({
     glob: z.string().optional().describe("Glob-фильтр, напр. **/*.ts"),
     flags: z.string().optional().describe("Напр. 'i' или 'm'"),
   }),
-  async execute({ pattern, path, glob, flags }, { abortSignal }) {
+  async execute({ pattern: rawPattern, path, glob, flags: rawFlags }, { abortSignal }) {
     const root = resolveVaultToolRoot(path);
     const bound = walkBound(abortSignal);
     let worker: Worker | undefined;
     try {
+      const { pattern, flags } = normalizeGrepRegex(rawPattern, rawFlags);
       // Validation only: malformed model input returns text in this turn.
-      new RegExp(pattern, flags ?? "");
+      new RegExp(pattern, flags);
       if (abortSignal?.aborted) {
         bound.truncated = true;
         return result([], false, bound);
       }
       worker = new Worker(MATCH_SOURCE, {
         eval: true,
-        workerData: { pattern, flags: flags ?? "", matchTimeMs: MATCH_TIME_MS },
+        workerData: { pattern, flags, matchTimeMs: MATCH_TIME_MS },
       });
       worker.on("error", () => {});
       return await Promise.race([

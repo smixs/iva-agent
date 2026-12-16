@@ -240,6 +240,29 @@ export async function writeReminderPreflight(
   });
 }
 
+async function sweepReminderPreflights(
+  keepIds: ReadonlySet<string>,
+  directory: string,
+): Promise<void> {
+  const preflightFile = reminderPreflightFile(directory);
+  const raw = loadReminderPreflights(directory);
+  if (raw === null || Object.keys(raw).length === 0) return;
+  const kept = Object.fromEntries(
+    Object.entries(raw).filter(([id]) => keepIds.has(id)),
+  );
+  if (Object.keys(kept).length === Object.keys(raw).length) return;
+  await mutate(preflightFile, async () => {
+    const current = loadReminderPreflights(directory);
+    if (current === null) return;
+    const next = Object.fromEntries(
+      Object.entries(current).filter(([id]) => keepIds.has(id)),
+    );
+    if (Object.keys(next).length !== Object.keys(current).length) {
+      await saveJsonAtomic(preflightFile, next, { mode: 0o600 });
+    }
+  });
+}
+
 /** Максимум повторных попыток для брошенного срабатывания напоминания до записи провала. */
 export const ABANDONED_RETRY_LIMIT = 3;
 
@@ -486,7 +509,11 @@ async function sweepReminderData(
       });
     }
   }
-  if (isReminderFile(file)) await sweepReminderProgress(ids, dirname(file));
+  if (isReminderFile(file)) {
+    const dir = dirname(file);
+    await sweepReminderProgress(ids, dir);
+    await sweepReminderPreflights(ids, dir);
+  }
 }
 
 export interface Reminder {

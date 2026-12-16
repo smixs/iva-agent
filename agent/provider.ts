@@ -352,15 +352,28 @@ async function codexRequestHeaders(
 }
 
 const CODEX_TURN_STATE_LIMIT = 256;
-const codexTurnStateBySession = new Map<string, string>();
+const CODEX_TURN_STATE_TTL_MS = 30 * 60_000;
+const codexTurnStateBySession = new Map<
+  string,
+  { readonly token: string; readonly savedAtMs: number }
+>();
 
-function rememberCodexTurnState(sessionKey: string | null, response: Response): void {
+function rememberCodexTurnState(
+  sessionKey: string | null,
+  response: Response,
+  nowMs = Date.now(),
+): void {
   if (!sessionKey) return;
+  if (response.status >= 400) {
+    // Drop stale sticky routing token on any HTTP error so retries re-route cleanly.
+    codexTurnStateBySession.delete(sessionKey);
+    return;
+  }
   const turnState = response.headers.get("x-codex-turn-state")?.trim();
   if (!turnState) return;
   // Move key to the end (LRU eviction above CODEX_TURN_STATE_LIMIT).
   codexTurnStateBySession.delete(sessionKey);
-  codexTurnStateBySession.set(sessionKey, turnState);
+  codexTurnStateBySession.set(sessionKey, { token: turnState, savedAtMs: nowMs });
   if (codexTurnStateBySession.size > CODEX_TURN_STATE_LIMIT) {
     const oldest = codexTurnStateBySession.keys().next().value;
     if (oldest !== undefined) codexTurnStateBySession.delete(oldest);
@@ -376,11 +389,17 @@ function rememberCodexTurnState(sessionKey: string | null, response: Response): 
 export function applyCodexCacheRoutingHeaders(
   headers: Headers,
   sessionKey: string | null,
+  nowMs = Date.now(),
 ): void {
   if (!sessionKey) return;
   headers.set("session_id", sessionKey);
-  const turnState = codexTurnStateBySession.get(sessionKey);
-  if (turnState) headers.set("x-codex-turn-state", turnState);
+  const entry = codexTurnStateBySession.get(sessionKey);
+  if (!entry) return;
+  if (nowMs - entry.savedAtMs > CODEX_TURN_STATE_TTL_MS) {
+    codexTurnStateBySession.delete(sessionKey);
+    return;
+  }
+  headers.set("x-codex-turn-state", entry.token);
 }
 
 /** Сброс таблицы sticky turn-state (для тестов). */

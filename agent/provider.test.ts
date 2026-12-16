@@ -1197,6 +1197,27 @@ void test("codexFetch sends session_id header from prompt_cache_key and echoes x
   applyCodexCacheRoutingHeaders(probe, "iva_sess_cache_1");
   assert.equal(probe.get("session_id"), "iva_sess_cache_1");
   assert.equal(probe.get("x-codex-turn-state"), "sticky-token-abc");
+
+  // Expired sticky token (>30 min) is dropped automatically while session_id remains.
+  const expiredProbe = new Headers();
+  applyCodexCacheRoutingHeaders(expiredProbe, "iva_sess_cache_1", Date.now() + 31 * 60_000);
+  assert.equal(expiredProbe.get("session_id"), "iva_sess_cache_1");
+  assert.equal(expiredProbe.get("x-codex-turn-state"), null);
+
+  // HTTP >= 400 clears any stored sticky token for that session.
+  await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body,
+  });
+  globalThis.fetch = () => Promise.resolve(new Response("bad", { status: 400 }));
+  await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body,
+  });
+  const afterErr = new Headers();
+  applyCodexCacheRoutingHeaders(afterErr, "iva_sess_cache_1");
+  assert.equal(afterErr.get("session_id"), "iva_sess_cache_1");
+  assert.equal(afterErr.get("x-codex-turn-state"), null);
 });
 
 void test("codex sends every function tool with strict:false and leaves provider tools alone", async () => {
