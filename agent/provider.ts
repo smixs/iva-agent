@@ -351,9 +351,47 @@ async function codexRequestHeaders(
   return headers;
 }
 
+const CODEX_TURN_STATE_LIMIT = 256;
+const codexTurnStateBySession = new Map<string, string>();
+
+function rememberCodexTurnState(sessionKey: string | null, response: Response): void {
+  if (!sessionKey) return;
+  const turnState = response.headers.get("x-codex-turn-state")?.trim();
+  if (!turnState) return;
+  // Move key to the end (LRU eviction above CODEX_TURN_STATE_LIMIT).
+  codexTurnStateBySession.delete(sessionKey);
+  codexTurnStateBySession.set(sessionKey, turnState);
+  if (codexTurnStateBySession.size > CODEX_TURN_STATE_LIMIT) {
+    const oldest = codexTurnStateBySession.keys().next().value;
+    if (oldest !== undefined) codexTurnStateBySession.delete(oldest);
+  }
+}
+
+/**
+ * Приклеить заголовки кэш-роутинга Codex-бэкенда (`session_id` + sticky `x-codex-turn-state`).
+ * Проверено 2026-12-16 на `gpt-6.3-astra`: без HTTP-заголовка `session_id` бэкенд
+ * `chatgpt.com/backend-api/codex/responses` всегда возвращает `cached_tokens: 0` даже при
+ * `prompt_cache_key` в JSON-теле; с `session_id` + `x-codex-turn-state` кэш работает (~99%).
+ */
+export function applyCodexCacheRoutingHeaders(
+  headers: Headers,
+  sessionKey: string | null,
+): void {
+  if (!sessionKey) return;
+  headers.set("session_id", sessionKey);
+  const turnState = codexTurnStateBySession.get(sessionKey);
+  if (turnState) headers.set("x-codex-turn-state", turnState);
+}
+
+/** Сброс таблицы sticky turn-state (для тестов). */
+export function clearCodexTurnStateCache(): void {
+  codexTurnStateBySession.clear();
+}
+
 export const codexFetch: typeof fetch = async (input, init) => {
   let headers = await codexRequestHeaders(init);
   let body = init?.body;
+  let cacheSessionKey: string | null = null;
   if (
     typeof body === "string" &&
     String((input as Request).url ?? input).endsWith("/responses")
@@ -361,6 +399,9 @@ export const codexFetch: typeof fetch = async (input, init) => {
     try {
       const j: unknown = JSON.parse(body);
       if (!isRecord(j)) throw new TypeError("Responses body is not an object");
+      if (typeof j.prompt_cache_key === "string" && j.prompt_cache_key.trim().length > 0) {
+        cacheSessionKey = j.prompt_cache_key.trim();
+      }
       j.store = false;
       delete j.previous_response_id;
       // eve 0.47+ инжектит это поле для моделей openai/*, приватный бэкенд подписки его не понимает
@@ -384,18 +425,22 @@ export const codexFetch: typeof fetch = async (input, init) => {
       /* не JSON — не трогаем */
     }
   }
+  applyCodexCacheRoutingHeaders(headers, cacheSessionKey);
   const response = await fetch(input, { ...init, headers, body });
+  rememberCodexTurnState(cacheSessionKey, response);
   if (typeof body !== "string" || !(await isCodexAuthFailure(response)))
     return response;
 
   try {
     await forceRefreshAccessToken();
     headers = await codexRequestHeaders(init);
+    applyCodexCacheRoutingHeaders(headers, cacheSessionKey);
   } catch (cause) {
     throw codexAuthExpiredError(cause);
   }
 
   const retry = await fetch(input, { ...init, headers, body });
+  rememberCodexTurnState(cacheSessionKey, retry);
   if (retry.status === 401) throw codexAuthExpiredError();
   return retry;
 };

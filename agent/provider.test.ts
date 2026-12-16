@@ -1126,7 +1126,78 @@ void test("property: withoutLookaroundPatterns drops exactly the lookaround patt
 });
 
 // --- Codex: инструменты уходят с strict:false, иначе Responses включает строгий режим сам --
-const { codexProviderOptions } = await import("./provider.ts");
+const {
+  applyCodexCacheRoutingHeaders,
+  clearCodexTurnStateCache,
+  codexProviderOptions,
+} = await import("./provider.ts");
+
+void test("codexFetch sends session_id header from prompt_cache_key and echoes x-codex-turn-state across steps", async (t) => {
+  clearCodexTurnStateCache();
+  const dir = mkdtempSync(join(tmpdir(), "iva-codex-cache-hdr-"));
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = dir;
+  const payload = Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+  ).toString("base64url");
+  writeFileSync(
+    join(dir, "codex-auth.json"),
+    JSON.stringify({
+      access_token: `hdr.${payload}.sig`,
+      refresh_token: "rt",
+      accountId: "acc-test",
+      planType: "pro",
+    }),
+  );
+  const seenHeaders: Array<{ sessionId: string | null; turnState: string | null }> = [];
+  const origFetch = globalThis.fetch;
+  let callNum = 0;
+  globalThis.fetch = (_input, init) => {
+    callNum += 1;
+    const h = new Headers(init?.headers);
+    seenHeaders.push({
+      sessionId: h.get("session_id"),
+      turnState: h.get("x-codex-turn-state"),
+    });
+    return Promise.resolve(
+      new Response("{}", {
+        status: 200,
+        headers: callNum === 1 ? { "x-codex-turn-state": "sticky-token-abc" } : {},
+      }),
+    );
+  };
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    clearCodexTurnStateCache();
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const body = JSON.stringify({
+    model: "gpt-6.3-astra",
+    prompt_cache_key: "iva_sess_cache_1",
+    input: [],
+  });
+  await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body,
+  });
+  await codexFetch("https://chatgpt.com/backend-api/codex/responses", {
+    method: "POST",
+    body,
+  });
+
+  assert.deepEqual(seenHeaders, [
+    { sessionId: "iva_sess_cache_1", turnState: null },
+    { sessionId: "iva_sess_cache_1", turnState: "sticky-token-abc" },
+  ]);
+
+  const probe = new Headers();
+  applyCodexCacheRoutingHeaders(probe, "iva_sess_cache_1");
+  assert.equal(probe.get("session_id"), "iva_sess_cache_1");
+  assert.equal(probe.get("x-codex-turn-state"), "sticky-token-abc");
+});
 
 void test("codex sends every function tool with strict:false and leaves provider tools alone", async () => {
   const out = await codexProviderOptions().transformParams?.({
