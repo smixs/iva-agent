@@ -27,7 +27,7 @@
 | F8  | `turnId = turn_<sequence>`                            | `TurnIdIsSequence`                                                        | 2      | `SessionTurn-find-F8-turn-id.cfg`                                   |
 | F9  | поток `send()` несёт только свой ход                  | `StreamOnlyItsTurn`                                                       | 3      | `SessionTurn-find-F9-stream-replay.cfg`                             |
 | F10 | ответ на отмену — `accepted` или `no_active_turn`     | `CancelAnswerUnderstood`                                                  | 5      | `SessionTurn-find-F10-cancel-answer.cfg`                            |
-| F11 | каждый начатый ход кончается границей `session.*`     | `BoundaryEndsEveryTurn`, `NoHangAfterBoundary`, `StreamEndsAtOwnBoundary` | 4      | `SessionTurn-find-F11-start-throws.cfg`, `-hang.cfg`, `-stream.cfg` |
+| F11 | каждый начатый ход кончается границей `session.*`     | `BoundaryEndsEveryTurn`, `NoHangAfterBoundary`, `StreamEndsAtOwnBoundary` | 4      | исправлена: `SessionTurn.cfg` (`StartThrows = TRUE`), мутанты `-mut-start-throws*.cfg` |
 | F12 | после сброса запись сессии не возвращается            | `NoFileAfterReset`                                                        | 2      | вернули в T2439; мутант `SessionTurn-mut-save-after-reset.cfg`      |
 
 F1–F10 и F12 уже названы в `docs/state-machines/ENGINE.md` (вход 1, 2, 5, P2); модель их
@@ -252,7 +252,16 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 **Воспроизвести.** `ONLY=SessionTurn-find-F10-cancel-answer sh specs/session-turn-check.sh`;
 тест «F10».
 
-## F11. Бросок до `try` оставляет ход без конца (новая)
+## F11. Бросок до `try` оставляет ход без конца — исправлена
+
+**Исправлено.** Весь путь подготовки внутри `executeSessionTurn` (`packages/iva-core/src/server.ts`) —
+запись сообщения и `sessions.save`, `turn.started`, динамические скиллы, `resolveTurnInstructions`,
+выдача гранта и `turnStepPolicy` — обёрнут в общий `try/catch` хода, а `runSessionTurn` в `finally`
+всегда отзывает грант и зовёт `sessions.endTurn`; `sessions.beginTurn` откатывает `activeTurns`/`status`
+при сбое записи. Любой бросок в подготовке кончается `turn.failed`/`turn.cancelled` и границей `session.*`.
+`SessionTurn.cfg` проверяет `StartThrows = TRUE`; откат ловят мутанты
+`SessionTurn-mut-start-throws.cfg`, `-hang.cfg` и `-stream.cfg`; на живом сервере держит позитивный тест
+«F11 (fixed)» в `docs/state-machines/findings/session-turn.repro.test.ts`. Ниже — находка до правки.
 
 **Обещание eve.** Каждый исход хода кончается границей `session.*`
 (`harness/emission.ts:166-240`, `harness/cancelled-turn-emission.ts:25`); класс T2334.
@@ -290,9 +299,9 @@ eve на последнем шаге дал бы `reason: "step-limit"`.
 чтения), поэтому вероятность мала: полный диск, ошибка в новой инструкции или плагине. Вред
 велик: ход висит молча.
 
-**Воспроизвести.** `ONLY=SessionTurn-find-F11-start-throws sh specs/session-turn-check.sh`,
-`ONLY=SessionTurn-find-F11-start-throws-hang sh specs/session-turn-check.sh`,
-`ONLY=SessionTurn-find-F11-start-throws-stream sh specs/session-turn-check.sh`; тест «F11».
+**Воспроизвести (до правки).** `ONLY=SessionTurn-mut-start-throws sh specs/session-turn-check.sh`,
+`ONLY=SessionTurn-mut-start-throws-hang sh specs/session-turn-check.sh`,
+`ONLY=SessionTurn-mut-start-throws-stream sh specs/session-turn-check.sh`.
 
 ## F12. Файл-призрак после сброса посреди хода
 

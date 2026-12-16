@@ -924,28 +924,6 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     if (!first) throw new Error("session turn batch is empty");
     const continuation = first.continuation;
 
-    const msgInsertIndex = record.messages.length;
-    for (const request of requests) {
-      const userMessage = request.userMessage;
-      if (userMessage !== null) {
-        const msgObj: ModelMessage =
-          typeof userMessage === "string"
-            ? {
-                role: "user",
-                content: [
-                  ...(request.opts.context ?? []),
-                  userMessage,
-                ]
-                  .filter(Boolean)
-                  .join("\n\n"),
-              }
-            : userMessage;
-        record.messages.push(msgObj);
-      }
-      if (request.pendingTurnId) sessions.removePendingTurn(record, request.pendingTurnId);
-    }
-    sessions.save(record);
-
     const hookCtx: HookContext = {
       session: { id: record.id, turn: { id: turnId }, auth: record.auth ?? undefined },
       channel: { kind: record.channelKind },
@@ -953,108 +931,6 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     };
 
     const emit = (event: MessageStreamEvent) => deliverEvent(record, event, hookCtx, turnId);
-
-    const startEvent: MessageStreamEvent = {
-      type: "turn.started",
-      timestamp: new Date().toISOString(),
-      data: { turnId, sequence: turnSequence, sessionId: record.id },
-    };
-    emit(startEvent);
-    // The turn goes on once the previous turn's events and its own turn.started were handled.
-    await deliveries.get(record.id);
-
-    // Resolve dynamic skills on turn.started
-    const skills = new Map(app.staticSkills);
-    for (const dyn of app.dynamicSkills) {
-      const fn = dyn.events["turn.started"];
-      if (!fn) continue;
-      const added = await Promise.resolve(fn(startEvent, hookCtx)).catch(() => null);
-      if (added && typeof added === "object") {
-        for (const [k, v] of Object.entries(added as Record<string, unknown>)) {
-          const skill = normalizeSkillDefinition(k, v);
-          if (skill) skills.set(k, skill);
-        }
-      }
-    }
-
-    // Resolve dynamic instructions on turn.started
-    const { systemParts: instructionParts, userMessages: instructionUserMessages } =
-      await resolveTurnInstructions(app, startEvent, hookCtx);
-    if (!continuation && instructionUserMessages.length > 0) {
-      record.messages.splice(msgInsertIndex, 0, ...instructionUserMessages);
-      sessions.save(record);
-    }
-    if (skills.size > 0) {
-      const catalog = [...skills.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, s]) => `- ${name}: ${s.description}`)
-        .join("\n");
-      instructionParts.push(`## Available skills (call load_skill before applying)\n${catalog}`);
-    }
-    const systemPrompt = instructionParts.join("\n\n");
-
-    const grant = broker.issueGrant({
-      sessionId: record.id,
-      turnId,
-      auth: record.auth,
-      channelKind: record.channelKind,
-      abortController,
-      skills,
-      emit,
-      onAskQuestion: async ({ prompt, options, input, callId }) => {
-        registerPendingInputCalls(record, turnId, [
-          {
-            requestId: `q_${callId}`,
-            callId,
-            toolName: "ask_question",
-            prompt,
-            ...(options !== undefined ? { options } : {}),
-            input,
-            stepIndex: 0,
-          },
-        ]);
-        // ACP runs its own inner agent loop around MCP tools. The only safe way to
-        // stop that loop at the question is to end this model call; the parked
-        // record above carries the question and the continuation reconstructs the
-        // tool call when the owner answers. User cancellation uses the same signal,
-        // so the parked record — not the abort reason — is the discriminator below.
-        abortController.abort(new Error("the turn is parked for owner input"));
-        const abortReason = (): Error => {
-          const reason: unknown = abortController.signal.reason;
-          return reason instanceof Error
-            ? reason
-            : new Error(typeof reason === "string" ? reason : "the turn was aborted");
-        };
-        await new Promise<never>((_, reject) => {
-          if (abortController.signal.aborted) {
-            reject(abortReason());
-            return;
-          }
-          abortController.signal.addEventListener(
-            "abort",
-            () => reject(abortReason()),
-            { once: true },
-          );
-        });
-      },
-    });
-    setBrokerToken(grant.token);
-
-    const turnKind =
-      [record.auth?.current?.attributes?.iva_turn, record.auth?.initiator?.attributes?.iva_turn].find(
-        (value): value is string => typeof value === "string" && value.length > 0,
-      ) ?? "chat";
-    const legacyCeiling = app.agentConfig.limits?.maxStepsPerTurn;
-    const fallbackStepPolicy =
-      legacyCeiling !== undefined ? legacyTurnStepPolicy(legacyCeiling) : defaultTurnStepPolicy(turnKind);
-    const configuredStepPolicy = app.agentConfig.limits?.turnStepPolicy;
-    const stepPolicy = sanitizeTurnStepPolicy(
-      typeof configuredStepPolicy === "function" ? await configuredStepPolicy(hookCtx) : configuredStepPolicy,
-      fallbackStepPolicy,
-    );
-
-    const resolveStepModel = (stepIndex: number): Promise<ToolLoopStepModel> =>
-      resolveModelForSession(turnId, stepIndex, hookCtx);
 
     const hasParkedInput = (): boolean =>
       (record.pendingInputs ?? []).some(
@@ -1082,6 +958,130 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     };
 
     try {
+      const msgInsertIndex = record.messages.length;
+      for (const request of requests) {
+        const userMessage = request.userMessage;
+        if (userMessage !== null) {
+          const msgObj: ModelMessage =
+            typeof userMessage === "string"
+              ? {
+                  role: "user",
+                  content: [
+                    ...(request.opts.context ?? []),
+                    userMessage,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n"),
+                }
+              : userMessage;
+          record.messages.push(msgObj);
+        }
+        if (request.pendingTurnId) sessions.removePendingTurn(record, request.pendingTurnId);
+      }
+
+      const startEvent: MessageStreamEvent = {
+        type: "turn.started",
+        timestamp: new Date().toISOString(),
+        data: { turnId, sequence: turnSequence, sessionId: record.id },
+      };
+      emit(startEvent);
+      sessions.save(record);
+      // The turn goes on once the previous turn's events and its own turn.started were handled.
+      await deliveries.get(record.id);
+
+      // Resolve dynamic skills on turn.started
+      const skills = new Map(app.staticSkills);
+      for (const dyn of app.dynamicSkills) {
+        const fn = dyn.events["turn.started"];
+        if (!fn) continue;
+        const added = await Promise.resolve(fn(startEvent, hookCtx)).catch(() => null);
+        if (added && typeof added === "object") {
+          for (const [k, v] of Object.entries(added as Record<string, unknown>)) {
+            const skill = normalizeSkillDefinition(k, v);
+            if (skill) skills.set(k, skill);
+          }
+        }
+      }
+
+      // Resolve dynamic instructions on turn.started
+      const { systemParts: instructionParts, userMessages: instructionUserMessages } =
+        await resolveTurnInstructions(app, startEvent, hookCtx);
+      if (!continuation && instructionUserMessages.length > 0) {
+        record.messages.splice(msgInsertIndex, 0, ...instructionUserMessages);
+        sessions.save(record);
+      }
+      if (skills.size > 0) {
+        const catalog = [...skills.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, s]) => `- ${name}: ${s.description}`)
+          .join("\n");
+        instructionParts.push(`## Available skills (call load_skill before applying)\n${catalog}`);
+      }
+      const systemPrompt = instructionParts.join("\n\n");
+
+      const grant = broker.issueGrant({
+        sessionId: record.id,
+        turnId,
+        auth: record.auth,
+        channelKind: record.channelKind,
+        abortController,
+        skills,
+        emit,
+        onAskQuestion: async ({ prompt, options, input, callId }) => {
+          registerPendingInputCalls(record, turnId, [
+            {
+              requestId: `q_${callId}`,
+              callId,
+              toolName: "ask_question",
+              prompt,
+              ...(options !== undefined ? { options } : {}),
+              input,
+              stepIndex: 0,
+            },
+          ]);
+          // ACP runs its own inner agent loop around MCP tools. The only safe way to
+          // stop that loop at the question is to end this model call; the parked
+          // record above carries the question and the continuation reconstructs the
+          // tool call when the owner answers. User cancellation uses the same signal,
+          // so the parked record — not the abort reason — is the discriminator below.
+          abortController.abort(new Error("the turn is parked for owner input"));
+          const abortReason = (): Error => {
+            const reason: unknown = abortController.signal.reason;
+            return reason instanceof Error
+              ? reason
+              : new Error(typeof reason === "string" ? reason : "the turn was aborted");
+          };
+          await new Promise<never>((_, reject) => {
+            if (abortController.signal.aborted) {
+              reject(abortReason());
+              return;
+            }
+            abortController.signal.addEventListener(
+              "abort",
+              () => reject(abortReason()),
+              { once: true },
+            );
+          });
+        },
+      });
+      setBrokerToken(grant.token);
+
+      const turnKind =
+        [record.auth?.current?.attributes?.iva_turn, record.auth?.initiator?.attributes?.iva_turn].find(
+          (value): value is string => typeof value === "string" && value.length > 0,
+        ) ?? "chat";
+      const legacyCeiling = app.agentConfig.limits?.maxStepsPerTurn;
+      const fallbackStepPolicy =
+        legacyCeiling !== undefined ? legacyTurnStepPolicy(legacyCeiling) : defaultTurnStepPolicy(turnKind);
+      const configuredStepPolicy = app.agentConfig.limits?.turnStepPolicy;
+      const stepPolicy = sanitizeTurnStepPolicy(
+        typeof configuredStepPolicy === "function" ? await configuredStepPolicy(hookCtx) : configuredStepPolicy,
+        fallbackStepPolicy,
+      );
+
+      const resolveStepModel = (stepIndex: number): Promise<ToolLoopStepModel> =>
+        resolveModelForSession(turnId, stepIndex, hookCtx);
+
       const result = await runToolLoop({
         sessionId: record.id,
         turnId,

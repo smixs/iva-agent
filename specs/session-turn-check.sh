@@ -48,6 +48,10 @@ check SessionTurn-mut-runaway-no-reason RunawayNamed
 # Вернули в T2439 (I-78, F12/I-08): откат правки — код до неё.
 check SessionTurn-mut-reset-race QueuedTurnEndsVisibly
 check SessionTurn-mut-save-after-reset NoFileAfterReset
+# Вернули правкой F11: бросок в подготовке хода ловится try хода и закрывается границей session.*.
+check SessionTurn-mut-start-throws BoundaryEndsEveryTurn
+check SessionTurn-mut-start-throws-hang NoHangAfterBoundary
+check SessionTurn-mut-start-throws-stream StreamEndsAtOwnBoundary
 # Находки: обещание eve нарушено на текущем коде (docs/state-machines/findings/session-turn.md).
 check SessionTurn-find-F1-step-failed StepFailedFirst
 check SessionTurn-find-F3-failed-final FailedSessionIsFinal
@@ -56,7 +60,4 @@ check SessionTurn-find-F7-message-received MessageReceivedAfterStart
 check SessionTurn-find-F8-turn-id TurnIdIsSequence
 check SessionTurn-find-F9-stream-replay StreamOnlyItsTurn
 check SessionTurn-find-F10-cancel-answer CancelAnswerUnderstood
-check SessionTurn-find-F11-start-throws BoundaryEndsEveryTurn
-check SessionTurn-find-F11-start-throws-hang NoHangAfterBoundary
-check SessionTurn-find-F11-start-throws-stream StreamEndsAtOwnBoundary
 exit "$failed"

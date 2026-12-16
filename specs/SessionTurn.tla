@@ -48,10 +48,10 @@ CONSTANTS N, MaxSteps, MaxCancels, StartThrows, AllowRestart, AllowReset, Fix, M
 
 AllFixes == {"stepFailed", "terminalFailed",
              "sessionStarted", "messageReceived", "seqFromZero", "streamIndex",
-             "cancelAnswer", "tryCoversStart", "deferReset"}
+             "cancelAnswer", "deferReset"}
 Mutants == {"none", "noQueue", "cancelNoBoundary", "closeOnTurnEvent", "noReplayClose",
             "noColdIdle", "noTurnIdCheck", "noAbortCheck", "recoverableFails",
-            "runawayDangling", "runawayNoReason", "resetRace"}
+            "runawayDangling", "runawayNoReason", "resetRace", "startThrowsUncaught"}
 ASSUME /\ N \in 1..3 /\ MaxSteps \in 1..3 /\ MaxCancels \in 0..3
        /\ {StartThrows, AllowRestart, AllowReset} \subseteq BOOLEAN
        /\ Fix \subseteq AllFixes /\ Mutant \in Mutants
@@ -248,8 +248,9 @@ PrepDone(t) ==
 
 PrepThrow(t) ==
   /\ StartThrows /\ phase[t] = "prep"
-  /\ IF "tryCoversStart" \in Fix
-       THEN IF aborted[t] THEN EndCancelled(t) ELSE EndFailed(t, "fatal")
+  /\ IF Mutant # "startThrowsUncaught"
+       THEN IF aborted[t] THEN EndCancelled(t)
+            ELSE \E k \in {"recoverable", "fatal"} : EndFailed(t, k)
        ELSE /\ phase' = [phase EXCEPT ![t] = "stuck"]
             /\ running' = running \ {t}
             /\ queue' = queue

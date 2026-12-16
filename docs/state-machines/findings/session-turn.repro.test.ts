@@ -11,7 +11,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -26,6 +25,7 @@ type FixtureOptions = {
   mode: "stop" | "fatal" | "slow";
   maxSteps?: number;
   throwingInstruction?: boolean;
+  throwingStepPolicy?: boolean;
 };
 type Ev = { type: string; data?: Record<string, unknown> };
 
@@ -89,7 +89,13 @@ const model = {
     return { stream: textStream("answer " + n) };
   },
 };
-export default { model, limits: { maxStepsPerTurn: ${String(opts.maxSteps ?? 10)} } };
+export default {
+  model,
+  limits: {
+    maxStepsPerTurn: ${String(opts.maxSteps ?? 10)},
+    ${opts.throwingStepPolicy ? `turnStepPolicy: () => { throw Object.assign(new Error("bad policy"), { statusCode: 400 }); },` : ""}
+  },
+};
 `,
   );
   // Канал как у Telegram: свой роут приёма и сброса, обработчик session.waiting.
@@ -148,6 +154,7 @@ export default eveChannel({
     base,
     bearer,
     dataDir,
+    srv,
     client: new Client({ host: base, auth: { bearer } }),
     close: async () => {
       await srv.close();
@@ -264,16 +271,11 @@ test("F10: cancel of a live turn answers cancelling, not accepted", async () => 
   }
 });
 
-test("F11: a synchronous throw on turn.started leaves the turn without an end, status running, the stream open until the next turn closes it", async () => {
+test("F11 (fixed): a synchronous throw during turn prep ends the turn with turn.failed and a session.* boundary, returns status to idle, and closes the stream on its own boundary", async () => {
   const fx = await startFixture({ mode: "stop", throwingInstruction: true });
   try {
     const created = await fx.client.sessions.create({ message: "hi" });
     const sessionId = created.response.sessionId;
-    await sleep(300);
-    const snap = await snapshot(fx, sessionId);
-    assert.deepEqual(types(snap.events), ["turn.started"]);
-    assert.equal(snap.status, "running");
-    // Поток ждёт границу, которой не будет: status running (server.ts:1070-1077, :1094-1106).
     const seen: Ev[] = [];
     const reading = (async () => {
       for await (const ev of created.response) seen.push(ev);
@@ -283,27 +285,59 @@ test("F11: a synchronous throw on turn.started leaves the turn without an end, s
       reading,
       sleep(1_000).then(() => "still open"),
     ]);
-    assert.equal(raced, "still open");
-    // Контрпример 3: второй ход той же сессии закрывает поток первого своей границей.
-    await created.session.send("turn 2");
-    assert.equal(await reading, "closed");
-    const last = seen.at(-1);
-    assert.equal(last?.type, "session.waiting");
-    assert.equal(data(last).turnId, "turn_1");
+    assert.equal(raced, "closed", "stream must close on turn_0's own boundary");
+    assert.deepEqual(types(seen), ["turn.started", "turn.failed", "session.waiting"]);
+    assert.equal(data(seen[1]).turnId, "turn_0");
+    assert.equal(data(seen[1]).message, "boom");
+    assert.equal(data(seen[2]).turnId, "turn_0");
+
+    const snap = await snapshot(fx, sessionId);
+    assert.deepEqual(types(snap.events), ["turn.started", "turn.failed", "session.waiting"]);
+    assert.equal(snap.status, "idle");
+
+    // The next turn on the same session still succeeds cleanly.
+    const nextStream = await created.session.send("turn 2");
+    const nextEvents = await drain(nextStream);
+    const turn1Events = nextEvents.filter((e) => data(e).turnId === "turn_1");
     assert.ok(
-      !seen.some(
-        (e) =>
-          e.type.startsWith("turn.") &&
-          e.type !== "turn.started" &&
-          data(e).turnId === "turn_0",
-      ),
+      turn1Events.some((e) => e.type === "turn.completed") &&
+        turn1Events.some((e) => e.type === "session.waiting"),
+      JSON.stringify(turn1Events),
     );
   } finally {
     await fx.close();
   }
 });
 
-test("F12: reset in the middle of a channel turn leaves a session file with status reset", async () => {
+test("F11 (fixed): a terminal throw in turnStepPolicy after broker.issueGrant revokes the grant and emits turn.failed + session.failed", async () => {
+  const fx = await startFixture({ mode: "stop", throwingStepPolicy: true });
+  try {
+    const issuedTokens: string[] = [];
+    const origIssue = fx.srv.broker.issueGrant.bind(fx.srv.broker);
+    fx.srv.broker.issueGrant = (input) => {
+      const grant = origIssue(input);
+      issuedTokens.push(grant.token);
+      return grant;
+    };
+    const created = await fx.client.sessions.create({ message: "hi" });
+    const seen = await drain(created.response);
+    assert.deepEqual(types(seen), ["turn.started", "turn.failed", "session.failed"]);
+    assert.equal(data(seen[1]).turnId, "turn_0");
+    assert.equal(data(seen[2]).turnId, "turn_0");
+    assert.equal(issuedTokens.length, 1);
+    assert.equal(
+      fx.srv.broker.verifyGrant(issuedTokens[0]),
+      null,
+      "broker grant must be revoked when prep throws after issueGrant",
+    );
+    const snap = await snapshot(fx, created.response.sessionId);
+    assert.equal(snap.status, "idle");
+  } finally {
+    await fx.close();
+  }
+});
+
+test("F12 (fixed): reset in the middle of a channel turn does not leave a ghost session file", async () => {
   const fx = await startFixture({ mode: "slow" });
   try {
     const post = (path: string, body: object) =>
@@ -316,16 +350,11 @@ test("F12: reset in the middle of a channel turn leaves a session file with stat
       );
     const { sessionId } = await post("/repro/send", { message: "slow" });
     await sleep(100);
-    // sessions.ts:243-259 удаляет файл сразу; отменённый ход кончается turn.cancelled +
-    // session.waiting, и обработчик канала сохраняет запись снова (server.ts:408).
+    // sessions.save skips reset records, so turn.cancelled / session.waiting never resurrect the file.
     assert.equal((await post("/repro/reset", {})).status, "reset");
     const file = join(fx.dataDir, "sessions", `${sessionId}.json`);
     await sleep(300);
-    assert.ok(existsSync(file), "ghost file expected");
-    const stored = JSON.parse(readFileSync(file, "utf8")) as {
-      status: string;
-    };
-    assert.equal(stored.status, "reset");
+    assert.ok(!existsSync(file), "reset session must not leave a ghost file");
   } finally {
     await fx.close();
   }
