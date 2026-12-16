@@ -389,6 +389,46 @@ test("Дефекты #1–#11: все исправления подтвержд�
         "Subsequent duplicate update_id after durable acceptance must deduplicate",
       );
       assert.equal(fx.getPrompts().length, 1);
+
+      // Failed steer/cancel when disk is offline must NOT cancel the live turn (kills M06).
+      const busy = fx.fresh("hold");
+      fx.hold();
+      await fx.post(busy, "stay alive");
+      await waitFor(() => fx.isEntered(), "busy turn entered model before offline steer");
+      fx.blockSessionsDir();
+      const failedSteer = await fx.post(busy, "interrupt while offline", "/send", {
+        turnPolicy: "steer",
+      });
+      fx.restoreSessionsDir();
+      assert.equal(failedSteer.code, 500, "Steer while sessions dir offline must return 500");
+      fx.release();
+      await fx.idle(busy, 1);
+      assert.deepEqual(
+        fx.ends(busy),
+        ["turn.completed"],
+        "Failed steer on disk error must not cancel the active turn",
+      );
+
+      // Failed sessions.create must not leak an unpersisted session into SessionManager cache (kills M08).
+      const probeManager = new SessionManager(fx.sessionsDir);
+      fx.blockSessionsDir();
+      let createdLeaked = false;
+      try {
+        probeManager.create({ channelKind: "http", continuationToken: "tok-offline" });
+        createdLeaked = true;
+      } catch {
+        // expected ENOENT
+      } finally {
+        fx.restoreSessionsDir();
+      }
+      assert.equal(createdLeaked, false, "SessionManager.create must throw when disk write fails");
+      assert.equal(
+        probeManager.resolveByToken("tok-offline"),
+        null,
+        "Failed create must not leave continuation mapping",
+      );
+      const cacheMap = (probeManager as unknown as { cache: Map<string, StoredSessionRecord> }).cache;
+      assert.equal(cacheMap.size, 0, "Failed create must not leak an unpersisted record into RAM cache");
     });
 
     await t.test("#3: проваленный enqueuePendingTurn откатывает память и не даёт дубль после перезапуска", async () => {
@@ -445,7 +485,8 @@ test("Дефекты #1–#11: все исправления подтвержд�
       assert.equal(a.message, "reply-1");
       assert.equal(b.message, "reply-2");
 
-      // Also verify queued follow-up sent while an earlier turn is still active.
+      // Also verify queued follow-up sent while an earlier turn is still active:
+      // secondHandle must stream ONLY its own turn's events and never leak turn_0 (kills M11).
       const busy = fx.fresh("hold");
       fx.hold();
       const sBusy = fx.client.sessions.attach(busy.id);
@@ -453,9 +494,85 @@ test("Дефекты #1–#11: все исправления подтвержд�
       await waitFor(() => fx.isEntered(), "busy turn active");
       const secondHandle = await sBusy.send("second-queued", { turnPolicy: "queue" });
       fx.release();
-      const [firstRes, secondRes] = await Promise.all([firstHandle.result(), secondHandle.result()]);
+      const secondStreamEvents: Array<{ type: string; turnId?: string }> = [];
+      const [firstRes] = await Promise.all([
+        firstHandle.result(),
+        (async () => {
+          for await (const ev of secondHandle) {
+            const turnId = (ev.data as { turnId?: string } | undefined)?.turnId;
+            secondStreamEvents.push({ type: ev.type, turnId });
+          }
+        })(),
+      ]);
       assert.equal(firstRes.message, "reply-1");
-      assert.equal(secondRes.message, "reply-2");
+      assert.ok(secondStreamEvents.length > 0, "secondHandle must receive events for turn_1");
+      assert.ok(
+        secondStreamEvents.every((ev) => ev.turnId === undefined || ev.turnId === "turn_1"),
+        `secondHandle leaked events from another turn: ${JSON.stringify(secondStreamEvents)}`,
+      );
+      const secondRes = await (await sBusy.send("third-turn")).result();
+      assert.equal(secondRes.message, "reply-3");
+
+      // Sessions with >= 400 stored events trim older events and advance eventOffset (kills M12).
+      const longRec = fx.fresh("distinct");
+      for (let idx = 0; idx < 400; idx++) {
+        longRec.events.push({
+          type: "action.partial",
+          timestamp: new Date().toISOString(),
+          data: { sessionId: longRec.id, turnId: "turn_old", label: `old-${String(idx)}` },
+        });
+      }
+      fx.getServer().sessions.save(longRec);
+      const longAttached = fx.client.sessions.attach(longRec.id);
+      const after400 = await (await longAttached.send("after-400")).result();
+      await fx.idle(longRec, 1);
+      assert.equal(after400.message, "reply-1", "Trimming past MAX_STORED_EVENTS must keep fromEventIndex aligned");
+
+      // Legacy server without fromEventIndex/pendingTurnId: Client.result() takes latest terminal outcome (kills M10).
+      const legacyClient = new Client({
+        host: "http://legacy.local",
+        fetch: (input) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          if (url.endsWith("/send")) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ sessionId: "legacy-s", status: "accepted" }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }
+          const ndjson = [
+            JSON.stringify({
+              type: "turn.completed",
+              timestamp: new Date().toISOString(),
+              data: { turnId: "turn_0", outcome: { kind: "text", text: "old-answer" } },
+            }),
+            JSON.stringify({
+              type: "turn.completed",
+              timestamp: new Date().toISOString(),
+              data: { turnId: "turn_1", outcome: { kind: "text", text: "new-answer" } },
+            }),
+            JSON.stringify({
+              type: "session.waiting",
+              timestamp: new Date().toISOString(),
+              data: { sessionId: "legacy-s", turnId: "turn_1" },
+            }),
+          ].join("\n");
+          return Promise.resolve(
+            new Response(ndjson, {
+              status: 200,
+              headers: { "content-type": "application/x-ndjson" },
+            }),
+          );
+        },
+      });
+      const legacyRes = await (await legacyClient.sessions.attach("legacy-s").send("B")).result();
+      assert.equal(legacyRes.message, "new-answer", "Client.result() must use the latest terminal outcome");
     });
 
     await t.test("#5: результат инструмента шага 0 сохраняется до сбоя шага 1, повтор не дублирует действие", async () => {
@@ -564,6 +681,57 @@ test("Дефекты #1–#11: все исправления подтвержд�
           JSON.stringify(fx.getPrompts()).includes("y".repeat(3_800)),
           "Remainder split into the next turn must also reach the model",
         );
+      }
+
+      // Case C: single huge unread message over existing history triggers pre-step compaction;
+      // protectedTailStartIndex must keep the unread message verbatim (kills M01 & M04).
+      {
+        const r = fx.fresh("single-big-unread");
+        for (let i = 0; i < 6; i++) {
+          r.messages.push({
+            role: i % 2 ? "assistant" : "user",
+            content: "H".repeat(3_700),
+          });
+        }
+        fx.getServer().sessions.save(r);
+        const key = "SINGLE-UNREAD-MUST-NOT-CLIP";
+        await fx.post(r, "a".repeat(12_000) + key + "b".repeat(12_000));
+        await fx.idle(r, 1);
+        assert.ok(
+          JSON.stringify(fx.getPrompts()[0]).includes(key),
+          "Single oversized unread message over prior history must reach the model verbatim",
+        );
+        assert.ok(
+          !JSON.stringify(fx.getSummaryInputs()).includes(key),
+          "Unread message must never enter compaction older transcript",
+        );
+        assert.equal(fx.getSummaries(), 1, "Prior history must still be compacted before step 0");
+      }
+
+      // Case D: single unread message > compaction threshold (8,200 tok) over prior history (5,500 tok):
+      // compaction must still shrink the older history instead of aborting (kills M02).
+      {
+        const r = fx.fresh("single-over-threshold");
+        for (let i = 0; i < 6; i++) {
+          r.messages.push({
+            role: i % 2 ? "assistant" : "user",
+            content: "P".repeat(3_700),
+          });
+        }
+        fx.getServer().sessions.save(r);
+        const key = "OVER-THRESHOLD-UNREAD-VERBATIM";
+        await fx.post(r, "m".repeat(16_400) + key + "n".repeat(16_400));
+        await fx.idle(r, 1);
+        const sent = fx.getPrompts()[0];
+        assert.ok(
+          JSON.stringify(sent).includes(key),
+          "Over-threshold unread message must still reach the model verbatim",
+        );
+        assert.ok(
+          !JSON.stringify(sent).includes("P".repeat(3_700)),
+          "Compaction must retain compacted older prefix instead of aborting and overflowing context",
+        );
+        assert.ok(fx.getSummaries() >= 1);
       }
     });
 
