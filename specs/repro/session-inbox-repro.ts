@@ -324,8 +324,8 @@ const holds: Case[] = [
         });
         const positions = ["m1", "m2", "m3"].map((m) => firstPos.get(m));
         const ordered = positions.every((p) => p !== undefined) &&
-          positions[0]! < positions[1]! &&
-          positions[1]! < positions[2]!;
+          positions[0] < positions[1] &&
+          positions[1] < positions[2];
         const started = count(app, "turn.started");
         return maxActive === 1 && ordered && started <= 3
           ? `модель вызывалась по одному (max ${String(maxActive)}), первые позиции m1/m2/m3 ${JSON.stringify(positions)}, ходов ${String(started)}`
