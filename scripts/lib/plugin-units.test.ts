@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/PluginUnitScope.tla (Continuity, CrossInstallSafety, NoWrongRoots, OneListener, UnknownPreserved, UnloadedRemovable)
 // Юниты плагина: тела, план и reconcile против фейкового systemctl. Живых юнитов здесь
 // нет и быть не может — фейк ведёт своё состояние (`enabled`/`active`) ровно как
 // `systemctl --user`, и все проверки идут по файлам в каталоге юнитов и по вызовам.

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/PluginSkillNotice.tla (NoSilentAdd), specs/PluginMode.tla
 // `iva plugin` against a temp installation home and a local bare repository standing
 // in for the remote. Nothing here is mocked out of the interesting path: the command
 // runs real git, writes the real store and the real plugins.json, and the assertions

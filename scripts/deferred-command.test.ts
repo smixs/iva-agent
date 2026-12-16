@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/DeferredRestart.tla (AtMostOnce, DurableAll, InputAvailable, OnlyIdle)
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";

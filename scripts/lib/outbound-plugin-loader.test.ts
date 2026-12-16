@@ -17,6 +17,7 @@ test("OutboundText loader: loadOutboundPluginMounts loads enabled plugins and is
     mkdirSync(join(dataDir, "custom"), { recursive: true });
     mkdirSync(join(tmp, "plugins/good/sh.iva/dist"), { recursive: true });
     mkdirSync(join(tmp, "plugins/broken/sh.iva/dist"), { recursive: true });
+    mkdirSync(join(tmp, "plugins/disabled/sh.iva/dist"), { recursive: true });
 
     // Point agent/lib inside the fixture root via symlinks to real agent/lib modules
     const agentDir = join(tmp, "agent");
@@ -47,6 +48,16 @@ test("OutboundText loader: loadOutboundPluginMounts loads enabled plugins and is
             digest: "",
             installedAt: "2026-01-01T00:00:00.000Z",
           },
+          {
+            name: "disabled",
+            enabled: false,
+            trusted: true,
+            source: "test://disabled",
+            ref: "",
+            sha: "",
+            digest: "",
+            installedAt: "2026-01-01T00:00:00.000Z",
+          },
         ],
       }),
     );
@@ -57,6 +68,10 @@ test("OutboundText loader: loadOutboundPluginMounts loads enabled plugins and is
     writeFileSync(
       join(tmp, "plugins/broken/sh.iva/dist/index.mjs"),
       `throw new Error("broken plugin init");\n`,
+    );
+    writeFileSync(
+      join(tmp, "plugins/disabled/sh.iva/dist/index.mjs"),
+      `globalThis.__disabledLoaded = true; export default { outboundText: (text) => text + " [disabled]" };\n`,
     );
 
     const loaderUrl = pathToFileURL(
@@ -80,7 +95,7 @@ test("OutboundText loader: loadOutboundPluginMounts loads enabled plugins and is
         await loadOutboundPluginMounts(${JSON.stringify(tmp)});
         await loadOutboundPluginMounts(${JSON.stringify(tmp)});
         const res = await transformOutboundText("hello");
-        console.log(JSON.stringify({ res }));
+        console.log(JSON.stringify({ res, disabledLoaded: Boolean(globalThis.__disabledLoaded) }));
       `,
       ],
       {
@@ -91,8 +106,10 @@ test("OutboundText loader: loadOutboundPluginMounts loads enabled plugins and is
     );
     const parsed = JSON.parse(out.trim().split("\n").at(-1) ?? "{}") as {
       res?: string;
+      disabledLoaded?: boolean;
     };
     assert.equal(parsed.res, "hello [loaded]");
+    assert.equal(parsed.disabledLoaded, false, "disabled plugin module must not be imported");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

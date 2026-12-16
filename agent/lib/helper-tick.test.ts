@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node owns registration. */
+// TLA+ conformance: specs/HelperRun.tla (BoundedEnd, OutcomeOnce, StopOnce, OutcomeJustified, OutcomeMatches, RestartDelivered, PartialKept, WorkMeasured, SnapshotFolded, RunningBounded)
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs, {

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/require-await -- Async doubles preserve external I/O boundaries. */
+// TLA+ conformance: specs/ReminderSilence.tla (AnswerKept, DeadlineWins, ErrorEndsTurn, LiveWorkProtected, NoRawTextOnAbort, NoSilenceAbort, OwnerCanStop)
 // Обратные тесты REMINDER-SILENCE-L5 (T2455, D4849, слова W1078/W1079, случай 09:13 r-e53a1d):
 // P1: ход напоминания с ожиданием 240 с (и дольше) без событий в потоке не обрывается и доводит итог.
 // P2 (D4849): сторожа тишины нет; сбой или зависание видны по закрытию потока или ошибке agy — ход

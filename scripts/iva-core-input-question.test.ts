@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node owns test registrations. */
+// TLA+ conformance: specs/InputQuestion.tla, docs/state-machines/question-buttons/QuestionButtons.tla, docs/state-machines/input-question/InputQuestionChart.tla (view of InputQuestion)
 // T2572 P1–P3: ask_question виден модели, вопрос паркует ход, кнопка/reply/обычный текст
 // закрывают именно его и продолжение получает ответ как tool-result того же вызова.
 import "./lib/ts-esm-hooks.ts";

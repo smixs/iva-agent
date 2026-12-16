@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/RestartRecovery.tla (OneNoticePerTurn, OnlyOwnerTap, OneNewTurn, NoticeEventually), specs/ChatRecord.tla
 // R284: после перезапуска Ива не предлагает «Повторить» ход, на который уже ответила.
 // Путь с c1 09.12.2026 (specs/ChatRecord.tla, NoRetryOfClosedTurn): ход владельца по
 // нажатию кнопки ответил и закрыл запись чата; через час ход напоминания (настоящий

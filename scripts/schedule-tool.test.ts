@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node owns registrations. */
+// TLA+ conformance: specs/ScheduleTool.tla (FiringFactKept, IdentityKept, OncePerRequest, OneRunning, WithinDeadline)
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";

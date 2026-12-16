@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/GroupAndAssignments.tla (AtMostOneOwnerNotice, DoneAssignmentNotifiedOwner)
 // Интеграционные тесты T911 (шаг 4/6: общая группа и поручения между ботами):
 //   п.2 — в группе без @ каждый бот сам решает ответить или промолчать (`<!-- iva:none -->`
 //         без отправки сообщения; лимита и счётчика кругов ботов нет);

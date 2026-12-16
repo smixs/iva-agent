@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/BirthdayDelivery.tla (AckSurvivesRestart, BothReadersAgree, FailedSendCannotSuppress, IntentIsNotAck, PartialOnlyDelivered)
 // PR382: контракт источника, полный промпт и подтверждение доставки на настоящем тике.
 import "../fixtures/no-host-anthropic.ts";
 import assert from "node:assert/strict";

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/require-await -- Async test doubles exercise the production Promise boundary. */
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/WatchLiveDialog.tla, specs/WatchLiveRecovery.tla, specs/WatchReceiptGap.tla
 import "../fixtures/no-host-anthropic.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

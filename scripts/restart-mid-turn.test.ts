@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/RestartRecovery.tla (ClosedStaysClosed, GenerationAdvances, NewTurnKept, QueueDrains)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";

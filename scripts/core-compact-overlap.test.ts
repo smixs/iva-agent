@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node owns test registrations. */
+// TLA+ conformance: docs/state-machines/compact/CompactNow.tla (SingleCompactionPerSession, EveryOlderMessageSummarized, PriorCheckpointWhole)
 // I-20 / SingleCompactionPerSession: реальный путь POST /eve/v1/session/:id/compact
 // (compactSessionNow) не может идти одновременно с фоновой свёрткой той же сессии.
 // Модель: specs/AcpCompactionRotation.tla; finding cfg — compact-overlap.

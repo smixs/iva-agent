@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/TraceStitch.tla (NoMixedEve)
 // `iva trace` against a temp installation and a fixture journal written from the contract
 // (docs/trace.md), not from the writer: the CLI is the journal's second reader, and a test
 // that generated its input with the writer would only prove the two agree with themselves.

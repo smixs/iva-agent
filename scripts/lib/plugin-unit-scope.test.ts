@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node owns tests. */
+// TLA+ conformance: specs/PluginUnitScope.tla (Continuity, CrossInstallSafety, NoWrongRoots, OneListener, UnknownPreserved, UnloadedRemovable)
 import test from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";

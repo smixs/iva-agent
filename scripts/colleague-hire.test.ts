@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/ColleagueHireLock.tla (SingleHireWriter, CompleteNotOverwritten)
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
 import {

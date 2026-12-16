@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registration promises. */
+// TLA+ conformance: specs/GwsLogin.tla (SingleLogin, ConfirmedChange, NoOldToken)
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

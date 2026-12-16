@@ -2,7 +2,8 @@
 // Предел шагов хода (CONTEXT.md Ceiling; T2913): мягкий порог не обрывает ход,
 // модель получает coyote time с инструментами, а ход кончает только страховочная
 // защита от зацикливания — итогом без инструментов и reason "runaway-protection".
-// Модель: specs/SessionTurn.tla, инварианты NoDanglingToolCalls, CeilingDoesNotCut, RunawayNamed.
+// Модель: specs/SessionTurn.tla, specs/TurnStepCeiling.tla
+// Инварианты: NoDanglingToolCalls, CeilingDoesNotCut, CoyoteWarned, OwnerStopCancels, RunawayNamed.
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
 import {
@@ -54,7 +55,15 @@ const model = {
     const callNo = globalThis.__stepLimitCalls.length;
     const quick = texts.some((t) => t.includes("quick question"));
     const forever = texts.some((t) => t.includes("loop forever"));
-    const useTool = tools > 0 && !quick && (forever || callNo <= 4);
+    const slowLoop = texts.some((t) => t.includes("slow loop"));
+    if (slowLoop && callNo >= 3) {
+      await new Promise((resolve, reject) => {
+        if (o.abortSignal?.aborted) return reject(o.abortSignal.reason ?? new Error("aborted"));
+        const onAbort = () => reject(o.abortSignal?.reason ?? new Error("aborted"));
+        o.abortSignal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    const useTool = tools > 0 && !quick && (forever || slowLoop || callNo <= 4);
     const parts = useTool
       ? [{ type: "tool-call", toolCallId: "call-" + callNo, toolName: "noop", input: "{}" }, finish("tool-calls")]
       : [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "summary " + callNo },
@@ -225,6 +234,40 @@ test("a looping model ends through runaway protection with a tool-free summary a
     assert.equal(data(done).steps, 6);
     assert.equal(data(done).reason, "runaway-protection");
     assert.equal(data(done).finishReason, "stop");
+    assert.equal(evs.at(-1)?.type, "session.waiting");
+  } finally {
+    await fx.close();
+  }
+});
+
+test("TurnStepCeiling OwnerStopCancels: cancelling a looping turn ends cancelled, not step-limit or runaway-protection", async () => {
+  const fx = await startFixture({
+    turnSteps: { ceilings: { chat: 2 }, coyoteSteps: 2, runawayMarginSteps: 2 },
+  });
+  try {
+    const created = await fx.client.sessions.create({
+      message: "slow loop",
+    });
+    const evs: MessageStreamEvent[] = [];
+    let cancelled = false;
+    let stepsDone = 0;
+    for await (const ev of created.response) {
+      evs.push(ev);
+      if (ev.type === "step.completed") {
+        stepsDone += 1;
+        if (!cancelled && stepsDone >= 2) {
+          cancelled = true;
+          await created.session.cancel();
+        }
+      }
+    }
+    const cancelEv = evs.find((e) => e.type === "turn.cancelled");
+    assert.ok(cancelEv, `expected turn.cancelled, got ${evs.map((e) => e.type).join(", ")}`);
+    assert.equal(
+      evs.some((e) => e.type === "turn.completed"),
+      false,
+      "cancelled turn must not finish as completed/runaway-protection",
+    );
     assert.equal(evs.at(-1)?.type, "session.waiting");
   } finally {
     await fx.close();

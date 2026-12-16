@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/ModelWindow.tla (MenuSavesClaudeWindow)
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 /* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/require-await -- Node owns test registration; the async request double preserves the wizard boundary. */

@@ -1,4 +1,5 @@
 import "../fixtures/no-host-anthropic.ts";
+// TLA+ conformance: specs/NightProgress.tla (AttemptsBounded, CoreConsumedAfterCommit, PortionsAppliedOnce, PublishedProgressConsumed, SameResult, SavedNeverAsked, TransientPreservesAttempts, EventuallySettled), specs/NightWriter.tla (FileNeverPartial, ReadyOnlyAfterCommit, HumanEditWins, NoSecondCall, QueueDrains)
 // Настоящий процесс ночи (scripts/memory/night.ts) против двойника модели: локальный
 // OpenAI-совместимый сервер отвечает потоком текста и считает запросы. Vault
 // под git во временной папке. Утверждаются файлы vault, история git, stderr и код выхода.

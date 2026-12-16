@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/FirstInstall.tla (CompletedBeforeUpdate, CompletedClearsMarker, RefusedOccupied, SafeDestination, SetupOwnsLock, VersionedUsesUpdater)
 import assert from "node:assert/strict";
 import {
   execFileSync,

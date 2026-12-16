@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node test registrations. */
 /* eslint-disable @typescript-eslint/require-await -- Async SDK boundary doubles. */
+// TLA+ conformance: specs/GoalCheck.tla (ClaimOnlyActive, ContentTold, DayCountBounded, DetachedChangesNothing, FailureCount, OneLiveCheck, OneUntoldPerGoal, OnlyOwnerActs, OwnerNextKept, OwnerPlace, RemovedMeansSilent, RowsBounded, SilentBranches, StoreLinks, UntoldKept, VerdictOwnCheck)
 import "../../scripts/fixtures/no-host-anthropic.ts";
 import "../../scripts/lib/ts-esm-hooks.ts";
 import test from "node:test";

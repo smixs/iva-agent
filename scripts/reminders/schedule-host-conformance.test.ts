@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/ScheduleHost.tla, docs/state-machines/reminder-path/ReminderPath.tla, docs/state-machines/findings/schedules/chart/ScheduleHostChart.tla (view of ScheduleHost)
 // Соответствие ScheduleHost/ReminderPath находкам S1 и S2 на исполняемом пути кода:
 // тик напоминания и ребёнок fire.ts дают одно срабатывание = один ход = один текст;
 // пустой прогон proactive, нашедший замок занятым, не закрывает провал прошлого прогона.

@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/BrainBackup.tla (DefaultStillBacksUp, NoRemoteWhenOff), specs/BrainOversize.tla
 // Brain настоящим процессом: коммит незакоммиченного, граф ссылок, Alert о длинном CORE
 // через шов Notice (без чата — строкой в журнал) и бэкап: remote, приватный remote через
 // авторизованный gh, отказ с Alert без gh и при неудачном push.

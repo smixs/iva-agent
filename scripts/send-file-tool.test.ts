@@ -1,3 +1,4 @@
+// TLA+ conformance: specs/SendFileFallback.tla (FallbackRequiresPhotoRejection)
 import "./fixtures/no-host-env.ts";
 import assert from "node:assert/strict";
 import {

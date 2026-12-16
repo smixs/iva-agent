@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
+// TLA+ conformance: specs/VaultCommit.tla (ForeignKept, OursStored), specs/CardWriteQueue.tla (MutualExclusion, NoWriteLoss, EventuallyDone)
 // Память под git: одна успешная правка = один локальный коммит затронутых путей vault.
 // Проверяем поведение через публичный шов: инструменты (write_card, write_file) и сам
 // commitVaultWrite; состояние читаем из настоящего репозитория git.

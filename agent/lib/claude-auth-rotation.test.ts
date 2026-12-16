@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- node:test owns registrations. */
+// TLA+ conformance: specs/Claude401Rotation.tla (CallsAtMostTwo, CancelAcknowledgedClean, CancelStopsCalls, NoUseAfterCancel, OneFinalAlert, RepeatIsSafe, SuccessIsSilent, WaitingIsClean)
 import "../../scripts/fixtures/no-host-anthropic.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";

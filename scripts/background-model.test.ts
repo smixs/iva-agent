@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node owns test registrations. */
+// TLA+ conformance: specs/ModelWindow.tla (HelperFitsModel)
 import "./fixtures/no-host-anthropic.ts";
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";

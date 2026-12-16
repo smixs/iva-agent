@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/require-await -- Model doubles implement the SDK Promise interface. */
+// TLA+ conformance: specs/CompactionTranscript.tla (CheckpointAnnotations, EveryOlderMessageSummarized, PriorCheckpointWhole)
 // Граница с eve: проход свёртки перед шагом не теряет вопросы пользователя.
 // Хвост держится только пока умещается рядом с головой пересказа; всё, что не
 // умещается, уходит в старшую часть — и пересказчик её видит. Приёмка T90
