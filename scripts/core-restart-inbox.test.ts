@@ -317,7 +317,7 @@ test("P1: message accepted behind active turn survives SIGKILL and runs once aft
   }
 });
 
-test("P1 FIFO: multiple messages accepted behind active turn survive restart in order", async () => {
+test("P1 FIFO: multiple messages accepted behind active turn survive restart in order in one coalesced turn", async () => {
   const appDir = makeFixtureApp(5000, 20);
   let proc: ServerProc | null = null;
   try {
@@ -334,11 +334,11 @@ test("P1 FIFO: multiple messages accepted behind active turn survive restart in 
 
     proc = await startChildServer(appDir);
     await waitUntil(
-      "m2 and m3 completed after restart",
+      "coalesced m2 and m3 turn completed after restart",
       () =>
-        readNdjson<LoggedEvent>(join(appDir, "events.log")).filter(
+        readNdjson<LoggedEvent>(join(appDir, "events.log")).some(
           (e) => e.type === "turn.completed",
-        ).length >= 2,
+        ),
       5000,
     );
     await wait(150);
@@ -349,8 +349,15 @@ test("P1 FIFO: multiple messages accepted behind active turn survive restart in 
       .map((e) => e.message ?? e.text ?? "");
     const afterResume = readSession(appDir, sessionId);
 
-    assert.deepEqual(calls, [["m1"], ["m1", "m2"], ["m1", "m2", "m3"]]);
-    assert.deepEqual(replies, ["reply:m2", "reply:m3"]);
+    assert.deepEqual(calls, [["m1"], ["m1", "m2", "m3"]]);
+    assert.deepEqual(replies, ["reply:m3"]);
+    assert.equal(
+      readNdjson<LoggedEvent>(join(appDir, "events.log")).filter(
+        (e) => e.type === "turn.completed",
+      ).length,
+      1,
+      "m2 and m3 complete as one coalesced turn",
+    );
     assert.equal(afterResume.pendingTurns, undefined);
   } finally {
     await proc?.killHard();

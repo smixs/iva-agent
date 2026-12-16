@@ -229,11 +229,11 @@ const cases: Case[] = [
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await send(base, "m2", "queue");
         await send(base, "m3", "queue");
-        await until("three turns", () => count(app, "turn.completed") >= 3);
+        await until("second model call", () => calls(app).length >= 2);
         const c = calls(app);
         const second = c[1] ?? [];
-        return c.length === 3 && second.includes("m2") && !second.includes("m3")
-          ? `ходов ${String(count(app, "turn.started"))}; второй вызов модели видел ${JSON.stringify(second)} — без m3`
+        return second.includes("m2") && !second.includes("m3")
+          ? `второй вызов модели видел ${JSON.stringify(second)} — без m3`
           : null;
       } finally {
         child.kill("SIGKILL");
@@ -252,7 +252,7 @@ const cases: Case[] = [
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await send(base, "m2", "steer"); // abort хода 1, m2 встаёт в цепочку
         await send(base, "m3", "steer"); // ход 1 ещё идёт: abort снова ему, m3 — за m2
-        await until("turns settled", () => count(app, "turn.completed") >= 2);
+        await until("next turn completed", () => count(app, "turn.completed") >= 1);
         const ev = events(app);
         const firstCall = calls(app)[0] ?? [];
         const t2 = ev.find((e) => e.type === "turn.completed");
@@ -279,7 +279,10 @@ const cases: Case[] = [
         await send(base, "m1");
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await send(base, "m2");
-        await until("two turns", () => count(app, "turn.completed") >= 2);
+        await until(
+          "first turn completed or cancelled",
+          () => count(app, "turn.completed") >= 1 || count(app, "turn.cancelled") >= 1,
+        );
         const ev = events(app);
         return !ev.some((e) => e.type === "turn.cancelled") &&
           ev[1]?.type === "turn.completed"
@@ -299,7 +302,7 @@ const holds: Case[] = [
   {
     id: "H1",
     title:
-      "ходы по одному и по порядку, каждое сообщение — в одном ходе (OneAtATime, FifoOrder, NoDoubleTurn)",
+      "ходы по одному и по порядку, без повторного хода сообщения (OneAtATime, FifoOrder, NoDoubleTurn)",
     async run() {
       const app = makeApp({ delayMs: 300 });
       const { child, base } = await serve(app);
@@ -308,16 +311,24 @@ const holds: Case[] = [
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await send(base, "m2", "queue");
         await send(base, "m3", "queue");
-        await until("three turns", () => count(app, "turn.completed") >= 3);
-        const maxActive = Math.max(...lines<number>(join(app, "active.log")));
-        const lastOf = calls(app).map((c) => c[c.length - 1]);
-        const once = ["m1", "m2", "m3"].every(
-          (m) => lastOf.filter((x) => x === m).length === 1,
+        await until("m3 reached the model", () =>
+          calls(app).some((call) => call.includes("m3")),
         );
-        return maxActive === 1 &&
-          JSON.stringify(lastOf) === JSON.stringify(["m1", "m2", "m3"]) &&
-          once
-          ? `модель вызывалась по одному (max ${String(maxActive)}), последние сообщения вызовов ${JSON.stringify(lastOf)}`
+        await sleep(400);
+        const maxActive = Math.max(...lines<number>(join(app, "active.log")));
+        const firstPos = new Map<string, number>();
+        calls(app).forEach((call, turnIndex) => {
+          call.forEach((message, messageIndex) => {
+            if (!firstPos.has(message)) firstPos.set(message, turnIndex * 100 + messageIndex);
+          });
+        });
+        const positions = ["m1", "m2", "m3"].map((m) => firstPos.get(m));
+        const ordered = positions.every((p) => p !== undefined) &&
+          positions[0] < positions[1] &&
+          positions[1] < positions[2];
+        const started = count(app, "turn.started");
+        return maxActive === 1 && ordered && started <= 3
+          ? `модель вызывалась по одному (max ${String(maxActive)}), первые позиции m1/m2/m3 ${JSON.stringify(positions)}, ходов ${String(started)}`
           : null;
       } finally {
         child.kill("SIGKILL");
