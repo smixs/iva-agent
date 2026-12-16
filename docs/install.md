@@ -54,7 +54,7 @@ The first question is your language — English or Russian — before anything t
 
 ## Setup wizard
 
-Five steps. Each key comes with a direct link to where it lives, and each is validated live — a bad key is rejected on the spot, not discovered at runtime. Enter keeps the current value, so re-running the wizard (`iva config`) changes only what you want.
+Five steps. The wizard links to each provider’s key page. It saves web search keys, including DeepSeek keys, without testing them against the provider. Enter keeps the current value, so re-running the wizard (`iva config`) changes only what you want.
 
 1. **Provider and model.** Ollama Cloud, OpenCode Go, an OpenAI (ChatGPT) subscription, OpenRouter or your own OpenAI-compatible endpoint ([comparison](providers.md)); the key (or the subscription sign-in) is checked, then you pick a model.
 2. **Voice, search, hybrid memory.** Deepgram key (free starter credit) — Enter skips it, voice notes stay untranscribed until you add the key in `/menu` → 🎤 Voice; recognition language `multi` auto-detects ru/uz/en. The same step picks a web-search provider — Tavily, Exa, Parallel, Brave or DeepSeek; Enter skips and search stays off — and offers optional hybrid memory with an embedding key.
