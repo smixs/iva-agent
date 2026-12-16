@@ -1,6 +1,8 @@
 // A small reply index, not a second delivery journal. Only Telegram's confirmed
 // chunks enter it; losing the index must never turn a send into a retry.
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { dataDir } from "./data-dir.ts";
@@ -26,10 +28,24 @@ const receipt = z.object({
 });
 const index = z.array(receipt).max(BACKGROUND_RECEIPTS);
 type Receipt = z.infer<typeof receipt>;
+type SpooledReceipt = { name: string; row: Receipt };
 
 const file = () => join(dataDir(), "telegram-background.json");
+const spoolDir = (path: string) => `${path}.receipts`;
 
-function read(path: string): Receipt[] {
+const receiptKey = (row: Receipt) =>
+  JSON.stringify([
+    row.botId,
+    row.chatId,
+    row.messageId,
+    row.origin,
+    row.sessionId,
+    row.turnId,
+    row.sentAt,
+    row.preview ?? null,
+  ]);
+
+function readMain(path: string): Receipt[] {
   try {
     return index.parse(JSON.parse(readFileSync(path, "utf8")));
   } catch (error) {
@@ -39,28 +55,142 @@ function read(path: string): Receipt[] {
   }
 }
 
+function readSpool(path: string): SpooledReceipt[] {
+  let names: string[];
+  try {
+    names = readdirSync(spoolDir(path)).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      console.warn("telegram: cannot read background receipt spill");
+    return [];
+  }
+  const rows: SpooledReceipt[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const parsed = receipt.safeParse(
+        JSON.parse(readFileSync(join(spoolDir(path), name), "utf8")),
+      );
+      if (parsed.success) rows.push({ name, row: parsed.data });
+      else console.warn("telegram: cannot read background receipt spill");
+    } catch {
+      console.warn("telegram: cannot read background receipt spill");
+    }
+  }
+  return rows;
+}
+
+function mergeRows(mainRows: Receipt[], spilledRows: Receipt[]): Receipt[] {
+  const rows: Receipt[] = [];
+  const seen = new Set<string>();
+  for (const row of [...mainRows, ...spilledRows]) {
+    const key = receiptKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push(row);
+  }
+  return rows.slice(-BACKGROUND_RECEIPTS);
+}
+
+function read(path: string): Receipt[] {
+  return mergeRows(
+    readMain(path),
+    readSpool(path).map(({ row }) => row),
+  );
+}
+
+const sleep = (ms: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+async function writeSpooledReceipt(
+  path: string,
+  entry: Receipt,
+): Promise<void> {
+  const name = `${entry.sentAt}-${process.pid}-${randomUUID()}.json`;
+  const target = join(spoolDir(path), name);
+  let failure: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await writeFileAtomic(target, JSON.stringify(entry), { mode: 0o600 });
+      return;
+    } catch (error) {
+      failure = error;
+      if (attempt < 2) await sleep(25 * (attempt + 1));
+    }
+  }
+  throw failure;
+}
+
+async function removeSpooledReceipts(
+  path: string,
+  spooled: SpooledReceipt[],
+): Promise<void> {
+  for (const { name } of spooled)
+    await rm(join(spoolDir(path), name), { force: true }).catch(
+      () => undefined,
+    );
+}
+
+async function compactReceipts(
+  path: string,
+  extraRows: Receipt[] = [],
+): Promise<void> {
+  const lock = await acquireFileLock(`${path}.lock`, { timeoutMs: 500 });
+  if (!lock) throw new Error("busy");
+  try {
+    const spooled = readSpool(path);
+    const rows = mergeRows(readMain(path), [
+      ...spooled.map(({ row }) => row),
+      ...extraRows,
+    ]);
+    await writeFileAtomic(path, JSON.stringify(rows), { mode: 0o600 });
+    await removeSpooledReceipts(path, spooled);
+  } finally {
+    releaseFileLock(lock);
+  }
+}
+
 export async function rememberBackgroundMessage(
   row: Omit<Receipt, "sentAt" | "preview">,
   text: string,
 ): Promise<void> {
+  const path = file();
+  let entry: Receipt;
   try {
-    const path = file();
-    const entry = receipt.parse({
+    entry = receipt.parse({
       ...row,
       sentAt: Date.now(),
       preview:
         row.origin === "watch" ? text.slice(0, PREVIEW_CHARS) : undefined,
     });
-    const lock = await acquireFileLock(`${path}.lock`, { timeoutMs: 500 });
-    if (!lock) throw new Error("busy");
-    try {
-      const rows = [...read(path), entry].slice(-BACKGROUND_RECEIPTS);
-      await writeFileAtomic(path, JSON.stringify(rows), { mode: 0o600 });
-    } finally {
-      releaseFileLock(lock);
-    }
   } catch {
     console.warn("telegram: background message sent but reply index not saved");
+    return;
+  }
+
+  try {
+    await writeSpooledReceipt(path, entry);
+  } catch {
+    try {
+      await compactReceipts(path, [entry]);
+    } catch {
+      console.warn("telegram: background message sent but reply index not saved");
+      return;
+    }
+    console.warn(
+      "telegram: background receipt spill unavailable; receipt kept in index",
+    );
+    return;
+  }
+
+  try {
+    await compactReceipts(path);
+  } catch {
+    console.warn(
+      "telegram: background reply index not compacted; receipt kept",
+    );
   }
 }
 

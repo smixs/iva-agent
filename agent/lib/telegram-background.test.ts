@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { afterEach, beforeEach } from "node:test";
 import fc from "fast-check";
+import { acquireFileLock, releaseFileLock } from "./fs-atomic.ts";
 import {
   BACKGROUND_RECEIPTS,
   backgroundOrigin,
@@ -84,6 +91,63 @@ void test("colliding message IDs stay local to the bot and chat across competing
   );
 });
 
+void test('deterministic counterexample [1, "reminder"]: a locked index keeps colliding confirmed receipts', async () => {
+  const held = await acquireFileLock(
+    join(dir, "telegram-background.json.lock"),
+    {
+      timeoutMs: 1000,
+      retryMs: 5,
+    },
+  );
+  assert.ok(held);
+  try {
+    await Promise.all([
+      rememberBackgroundMessage({ ...row, messageId: 1 }, "watch"),
+      rememberBackgroundMessage(
+        { ...row, botId: "124", messageId: 1, origin: "reminder" },
+        "",
+      ),
+    ]);
+    assert.equal(backgroundOrigin("123", "777", "1")?.origin, "watch");
+    assert.equal(backgroundOrigin("124", "777", "1")?.origin, "reminder");
+  } finally {
+    releaseFileLock(held);
+  }
+});
+
+void test(
+  "a receipt spill failure falls back to the writable index without losing either bot's confirmation",
+  {
+    skip:
+      process.getuid?.() === 0 ? "root bypasses file permission bits" : false,
+  },
+  async (t) => {
+    t.mock.method(console, "warn", () => undefined);
+    const spool = join(dir, "telegram-background.json.receipts");
+    await rememberBackgroundMessage({ ...row, messageId: 1 }, "A");
+    mkdirSync(spool, { recursive: true });
+    chmodSync(spool, 0o500);
+    try {
+      await rememberBackgroundMessage(
+        { ...row, botId: "124", messageId: 1, origin: "reminder" },
+        "",
+      );
+    } finally {
+      chmodSync(spool, 0o700);
+    }
+    assert.equal(backgroundOrigin("123", "777", "1")?.origin, "watch");
+    assert.equal(backgroundOrigin("124", "777", "1")?.origin, "reminder");
+
+    await rememberBackgroundMessage(
+      { ...row, messageId: 2, origin: "brief" },
+      "",
+    );
+    assert.equal(backgroundOrigin("123", "777", "1")?.origin, "watch");
+    assert.equal(backgroundOrigin("124", "777", "1")?.origin, "reminder");
+    assert.equal(backgroundOrigin("123", "777", "2")?.origin, "brief");
+  },
+);
+
 void test("a newer Brief displaces a hint, not the quoted Watch, even with a late writer", async () => {
   await rememberBackgroundMessage(
     { ...row, origin: "brief", messageId: 2 },
@@ -94,14 +158,15 @@ void test("a newer Brief displaces a hint, not the quoted Watch, even with a lat
   assert.equal(backgroundOrigin("123", "777", "1")?.origin, "watch");
 });
 
-void test("an unreadable index cannot fail the delivery or manufacture context", async (t) => {
+void test("an unreadable index neither manufactures context nor drops a confirmed receipt", async (t) => {
   const path = join(dir, "telegram-background.json");
   const warn = t.mock.method(console, "warn", () => undefined);
   writeFileSync(path, "broken");
   assert.equal(recentWatch("123", "777"), null);
+  assert.equal(backgroundOrigin("123", "777", "1"), undefined);
   rmSync(path);
   mkdirSync(path);
   await rememberBackgroundMessage({ ...row, messageId: 1 }, "text");
   assert.ok(warn.mock.callCount() > 0);
-  assert.equal(backgroundOrigin("123", "777", "1"), undefined);
+  assert.equal(backgroundOrigin("123", "777", "1")?.origin, "watch");
 });
