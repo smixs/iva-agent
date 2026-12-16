@@ -92,6 +92,8 @@ export interface ToolExecutionContext {
 
 export type ToolExecutor = (ctx: ToolExecutionContext) => Promise<unknown>;
 
+type BrokerTodoItem = { id: string; text: string; status: string };
+
 export interface TurnBrokerGrant {
   readonly token: string;
   readonly sessionId: string;
@@ -108,9 +110,8 @@ export interface TurnBrokerGrant {
     readonly input: Record<string, unknown>;
     readonly callId: string;
   }) => Promise<unknown>;
-  readonly todos: Array<{ id: string; text: string; status: string }>;
+  readonly todos: BrokerTodoItem[];
   executedToolCalls: number;
-  readonly expiresAt: number;
 }
 
 const COMPACT_DESCRIPTIONS: Readonly<Record<string, string>> = {
@@ -373,6 +374,7 @@ export class ToolBroker {
   readonly tools = new Map<string, ToolDefinition>();
   readonly mcpServers = new Map<string, ConnectedMcpServer>();
   private readonly grants = new Map<string, TurnBrokerGrant>();
+  private readonly sessionTodos = new Map<string, BrokerTodoItem[]>();
   private readonly spillDir: string;
   private readonly mcpToolExecutor?: McpToolExecutor;
   private readonly toolExecutor?: ToolExecutor;
@@ -403,15 +405,19 @@ export class ToolBroker {
   }
 
   issueGrant(
-    input: Omit<TurnBrokerGrant, "token" | "todos" | "executedToolCalls" | "expiresAt"> & { readonly ttlMs?: number },
+    input: Omit<TurnBrokerGrant, "token" | "todos" | "executedToolCalls">,
   ): TurnBrokerGrant {
     const token = randomBytes(24).toString("base64url");
+    let todos = this.sessionTodos.get(input.sessionId);
+    if (!todos) {
+      todos = [];
+      this.sessionTodos.set(input.sessionId, todos);
+    }
     const grant: TurnBrokerGrant = {
       ...input,
       token,
-      todos: [],
+      todos,
       executedToolCalls: 0,
-      expiresAt: Date.now() + (input.ttlMs ?? 30 * 60_000),
     };
     this.grants.set(token, grant);
     return grant;
@@ -427,12 +433,7 @@ export class ToolBroker {
 
   verifyGrant(token: string | null | undefined): TurnBrokerGrant | null {
     if (!token) return null;
-    const now = Date.now();
     for (const [key, grant] of this.grants.entries()) {
-      if (grant.expiresAt < now) {
-        this.grants.delete(key);
-        continue;
-      }
       const a = Buffer.from(key);
       const b = Buffer.from(token);
       if (a.length === b.length && timingSafeEqual(a, b)) {
