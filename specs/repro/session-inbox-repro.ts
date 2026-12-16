@@ -229,11 +229,11 @@ const cases: Case[] = [
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await send(base, "m2", "queue");
         await send(base, "m3", "queue");
-        await until("three turns", () => count(app, "turn.completed") >= 3);
+        await until("second model call", () => calls(app).length >= 2);
         const c = calls(app);
         const second = c[1] ?? [];
-        return c.length === 3 && second.includes("m2") && !second.includes("m3")
-          ? `ходов ${String(count(app, "turn.started"))}; второй вызов модели видел ${JSON.stringify(second)} — без m3`
+        return second.includes("m2") && !second.includes("m3")
+          ? `второй вызов модели видел ${JSON.stringify(second)} — без m3`
           : null;
       } finally {
         child.kill("SIGKILL");
@@ -252,7 +252,7 @@ const cases: Case[] = [
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await send(base, "m2", "steer"); // abort хода 1, m2 встаёт в цепочку
         await send(base, "m3", "steer"); // ход 1 ещё идёт: abort снова ему, m3 — за m2
-        await until("turns settled", () => count(app, "turn.completed") >= 2);
+        await until("next turn completed", () => count(app, "turn.completed") >= 1);
         const ev = events(app);
         const firstCall = calls(app)[0] ?? [];
         const t2 = ev.find((e) => e.type === "turn.completed");
@@ -279,7 +279,10 @@ const cases: Case[] = [
         await send(base, "m1");
         await until("turn 1 started", () => count(app, "turn.started") >= 1);
         await send(base, "m2");
-        await until("two turns", () => count(app, "turn.completed") >= 2);
+        await until(
+          "first turn completed or cancelled",
+          () => count(app, "turn.completed") >= 1 || count(app, "turn.cancelled") >= 1,
+        );
         const ev = events(app);
         return !ev.some((e) => e.type === "turn.cancelled") &&
           ev[1]?.type === "turn.completed"

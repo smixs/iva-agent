@@ -876,17 +876,17 @@ export async function startIvaServer(options: StartServerOptions = {}) {
 
   const runSessionTurn = async (
     record: StoredSessionRecord,
-    userMessage: string | ModelMessage | null,
-    opts: SessionSendOptions = {},
-    pendingTurnId?: string,
-    continuation = false,
-    inputBatchId?: string,
+    requests: readonly SessionTurnQueueItem[],
   ): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
-    if (opts.auth) {
-      record.auth = normalizeSessionAuth(opts.auth);
-    }
-    if (opts.state && typeof opts.state === "object") {
-      record.channelState = { ...record.channelState, ...(opts.state as Record<string, unknown>) };
+    const first = requests[0];
+    if (!first) throw new Error("session turn batch is empty");
+    for (const request of requests) {
+      if (request.opts.auth) {
+        record.auth = normalizeSessionAuth(request.opts.auth);
+      }
+      if (request.opts.state && typeof request.opts.state === "object") {
+        record.channelState = { ...record.channelState, ...(request.opts.state as Record<string, unknown>) };
+      }
     }
     const abortController = new AbortController();
     let brokerToken = "";
@@ -896,52 +896,52 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     try {
       return await executeSessionTurn(
         record,
-        userMessage,
-        opts,
-        pendingTurnId,
+        requests,
         abortController,
         turnId,
         (tok) => {
           brokerToken = tok;
         },
-        continuation,
       );
     } finally {
       if (brokerToken) broker.revokeGrant(brokerToken);
       sessions.endTurn(record.id, turnId);
-      if (inputBatchId !== undefined) finishInputContinuation(record, inputBatchId);
+      if (first.inputBatchId !== undefined) finishInputContinuation(record, first.inputBatchId);
     }
   };
 
   const executeSessionTurn = async (
     record: StoredSessionRecord,
-    userMessage: string | ModelMessage | null,
-    opts: SessionSendOptions,
-    pendingTurnId: string | undefined,
+    requests: readonly SessionTurnQueueItem[],
     abortController: AbortController,
     turnId: string,
     setBrokerToken: (token: string) => void,
-    continuation = false,
   ): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
     const turnSequence = record.turnSeq;
+    const first = requests[0];
+    if (!first) throw new Error("session turn batch is empty");
+    const continuation = first.continuation;
 
     const msgInsertIndex = record.messages.length;
-    if (userMessage !== null) {
-      const msgObj: ModelMessage =
-        typeof userMessage === "string"
-          ? {
-              role: "user",
-              content: [
-                ...(opts.context ?? []),
-                userMessage,
-              ]
-                .filter(Boolean)
-                .join("\n\n"),
-            }
-          : userMessage;
-      record.messages.push(msgObj);
+    for (const request of requests) {
+      const userMessage = request.userMessage;
+      if (userMessage !== null) {
+        const msgObj: ModelMessage =
+          typeof userMessage === "string"
+            ? {
+                role: "user",
+                content: [
+                  ...(request.opts.context ?? []),
+                  userMessage,
+                ]
+                  .filter(Boolean)
+                  .join("\n\n"),
+              }
+            : userMessage;
+        record.messages.push(msgObj);
+      }
+      if (request.pendingTurnId) sessions.removePendingTurn(record, request.pendingTurnId);
     }
-    if (pendingTurnId) sessions.removePendingTurn(record, pendingTurnId);
     sessions.save(record);
 
     const hookCtx: HookContext = {
@@ -1221,27 +1221,169 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     return { sessionId: record.id, turnId };
   };
 
-  const sessionQueues = new Map<string, Promise<unknown>>();
+  interface SessionTurnQueueItem {
+    readonly kind: "turn";
+    readonly record: StoredSessionRecord;
+    readonly userMessage: string | ModelMessage | null;
+    readonly opts: SessionSendOptions;
+    readonly pendingTurnId?: string;
+    readonly continuation: boolean;
+    readonly inputBatchId?: string;
+  }
+
+  interface SessionCompactQueueItem {
+    readonly kind: "compact";
+    readonly run: () => Promise<CompactSessionResult>;
+    readonly resolve: (result: CompactSessionResult) => void;
+    readonly reject: (error: unknown) => void;
+  }
+
+  type SessionQueueItem = SessionTurnQueueItem | SessionCompactQueueItem;
+
+  interface SessionQueueState {
+    active: boolean;
+    readonly items: SessionQueueItem[];
+    readonly idle: Promise<void>;
+    readonly resolveIdle: () => void;
+  }
+
+  const createSessionQueueState = (): SessionQueueState => {
+    let resolveIdle!: () => void;
+    const idle = new Promise<void>((resolve) => {
+      resolveIdle = resolve;
+    });
+    return { active: false, items: [], idle, resolveIdle };
+  };
+
+  const sessionQueues = new Map<string, SessionQueueState>();
   const streamClosers = new Map<string, Set<() => void>>();
   const closeSessionStreams = (sessionId: string): void => {
     const closers = streamClosers.get(sessionId);
     if (!closers) return;
     for (const finish of [...closers]) finish();
   };
-  const enqueueSessionOp = <T>(
+
+  const canCoalesceSessionTurn = (item: SessionQueueItem): item is SessionTurnQueueItem =>
+    item.kind === "turn" && item.userMessage !== null && !item.continuation;
+
+  const takeSessionQueueBatch = (items: SessionQueueItem[]): SessionQueueItem[] => {
+    const first = items[0];
+    if (!first) return [];
+    if (!canCoalesceSessionTurn(first)) return items.splice(0, 1);
+    let end = 1;
+    while (end < items.length && canCoalesceSessionTurn(items[end])) end += 1;
+    return items.splice(0, end);
+  };
+
+  const finishSessionQueueItem = (sessionId: string, queue: SessionQueueState): void => {
+    queue.active = false;
+    if (queue.items.length === 0) {
+      if (sessionQueues.get(sessionId) === queue) sessionQueues.delete(sessionId);
+      queue.resolveIdle();
+      return;
+    }
+    pumpSessionQueue(sessionId);
+  };
+
+  const runQueuedSessionTurnBatch = async (
+    batch: readonly SessionTurnQueueItem[],
+  ): Promise<void> => {
+    const first = batch[0];
+    if (!first) return;
+    const record = first.record;
+    // eve пропускал /new по порядку с ходами (execution/parked-delivery-wait.ts:113-115):
+    // ход, ждавший за сброшенной сессией, не идёт, а кончается session.completed (I-78).
+    if (sessions.get(record.id) !== record) {
+      console.warn(`[iva-core] queued turn dropped: session ${record.id} was reset`);
+      const hookCtx: HookContext = {
+        session: { id: record.id, turn: { id: "" }, auth: record.auth ?? undefined },
+        channel: { kind: record.channelKind },
+        getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
+      };
+      const data = { sessionId: record.id };
+      deliverEvent(record, { type: "session.completed", timestamp: new Date().toISOString(), data }, hookCtx, "");
+      return;
+    }
+    await runSessionTurn(record, batch);
+  };
+
+  function pumpSessionQueue(sessionId: string): void {
+    const queue = sessionQueues.get(sessionId);
+    if (!queue || queue.active) return;
+    const batch = takeSessionQueueBatch(queue.items);
+    if (batch.length === 0) {
+      if (sessionQueues.get(sessionId) === queue) sessionQueues.delete(sessionId);
+      queue.resolveIdle();
+      return;
+    }
+    queue.active = true;
+    const first = batch[0];
+    if (first?.kind === "compact") {
+      const result = Promise.resolve().then(() => first.run());
+      void result
+        .then(
+          (value) => first.resolve(value),
+          (error: unknown) => first.reject(error),
+        )
+        .finally(() => finishSessionQueueItem(sessionId, queue));
+      return;
+    }
+    const turns = batch.filter((item): item is SessionTurnQueueItem => item.kind === "turn");
+    void runQueuedSessionTurnBatch(turns)
+      .catch((err: unknown) => {
+        console.error(`[iva-core] background turn failed for ${sessionId}:`, err);
+      })
+      .finally(() => finishSessionQueueItem(sessionId, queue));
+  }
+
+  const enqueueSessionCompactOp = (
     sessionId: string,
-    fn: () => Promise<T>,
-  ): Promise<T> => {
-    const prev = sessionQueues.get(sessionId);
-    const next = prev ? prev.catch(() => undefined).then(fn) : fn();
-    const tail = next.catch(() => undefined);
-    sessionQueues.set(sessionId, tail);
-    void tail.finally(() => {
-      if (sessionQueues.get(sessionId) === tail) {
-        sessionQueues.delete(sessionId);
-      }
+    run: () => Promise<CompactSessionResult>,
+  ): Promise<CompactSessionResult> => {
+    let resolvePromise!: (result: CompactSessionResult) => void;
+    let rejectPromise!: (error: unknown) => void;
+    const resultPromise = new Promise<CompactSessionResult>((resolvePromiseArg, rejectPromiseArg) => {
+      resolvePromise = resolvePromiseArg;
+      rejectPromise = rejectPromiseArg;
     });
-    return next;
+    let queue = sessionQueues.get(sessionId);
+    if (!queue) {
+      queue = createSessionQueueState();
+      sessionQueues.set(sessionId, queue);
+    }
+    queue.items.push({ kind: "compact", run, resolve: resolvePromise, reject: rejectPromise });
+    pumpSessionQueue(sessionId);
+    return resultPromise;
+  };
+
+  const makeSessionTurnQueueItem = (
+    record: StoredSessionRecord,
+    userMessage: string | ModelMessage | null,
+    opts: SessionSendOptions = {},
+    pendingTurnId?: string,
+    continuation = false,
+    inputBatchId?: string,
+  ): SessionTurnQueueItem => ({
+    kind: "turn",
+    record,
+    userMessage,
+    opts,
+    ...(pendingTurnId !== undefined ? { pendingTurnId } : {}),
+    continuation,
+    ...(inputBatchId !== undefined ? { inputBatchId } : {}),
+  });
+
+  const enqueueSessionTurnItems = (items: readonly SessionTurnQueueItem[]): void => {
+    const first = items[0];
+    if (!first) return;
+    const sessionId = first.record.id;
+    let queue = sessionQueues.get(sessionId);
+    if (!queue) {
+      queue = createSessionQueueState();
+      sessionQueues.set(sessionId, queue);
+    }
+    queue.items.push(...items);
+    pumpSessionQueue(sessionId);
   };
 
   const scheduleSessionTurn = (
@@ -1252,24 +1394,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     continuation = false,
     inputBatchId?: string,
   ): void => {
-    void enqueueSessionOp(record.id, () => {
-      // eve пропускал /new по порядку с ходами (execution/parked-delivery-wait.ts:113-115):
-      // ход, ждавший за сброшенной сессией, не идёт, а кончается session.completed (I-78).
-      if (sessions.get(record.id) !== record) {
-        console.warn(`[iva-core] queued turn dropped: session ${record.id} was reset`);
-        const hookCtx: HookContext = {
-          session: { id: record.id, turn: { id: "" }, auth: record.auth ?? undefined },
-          channel: { kind: record.channelKind },
-          getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
-        };
-        const data = { sessionId: record.id };
-        deliverEvent(record, { type: "session.completed", timestamp: new Date().toISOString(), data }, hookCtx, "");
-        return Promise.resolve();
-      }
-      return runSessionTurn(record, userMessage, opts, pendingTurnId, continuation, inputBatchId).catch((err) => {
-        console.error(`[iva-core] background turn failed for ${record.id}:`, err);
-      });
-    });
+    enqueueSessionTurnItems([
+      makeSessionTurnQueueItem(record, userMessage, opts, pendingTurnId, continuation, inputBatchId),
+    ]);
   };
 
   const enqueueSessionTurn = (
@@ -1284,7 +1411,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     ) {
       return;
     }
-    if (opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
+    if (opts.turnPolicy === undefined || opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
       sessions.cancelTurn(record.id);
     }
     let pendingTurnId: string | undefined;
@@ -1310,18 +1437,20 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       console.log(
         `[iva-core] resumed ${String(pending.length)} pending turn(s) for session ${record.id} after restart`,
       );
-      for (const item of pending) {
-        scheduleSessionTurn(
-          record,
-          item.message,
-          {
-            ...(item.context !== undefined ? { context: item.context } : {}),
-            ...(item.auth !== undefined ? { auth: item.auth } : {}),
-            ...(item.state !== undefined ? { state: item.state } : {}),
-          },
-          item.id,
-        );
-      }
+      enqueueSessionTurnItems(
+        pending.map((item) =>
+          makeSessionTurnQueueItem(
+            record,
+            item.message,
+            {
+              ...(item.context !== undefined ? { context: item.context } : {}),
+              ...(item.auth !== undefined ? { auth: item.auth } : {}),
+              ...(item.state !== undefined ? { state: item.state } : {}),
+            },
+            item.id,
+          ),
+        ),
+      );
     }
   };
 
@@ -1358,7 +1487,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     const existing = sessions.get(sessionId);
     if (!existing) return Promise.resolve({ status: "no_active_session" });
 
-    return enqueueSessionOp(sessionId, async (): Promise<CompactSessionResult> => {
+    return enqueueSessionCompactOp(sessionId, async (): Promise<CompactSessionResult> => {
       const record = sessions.get(sessionId);
       if (!record || record.status === "reset") {
         return { status: "no_active_session" };
@@ -1768,7 +1897,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             });
             const pending = sessionQueues.get(rec.id);
             if (pending) {
-              void pending.finally(() => {
+              void pending.idle.finally(() => {
                 if (!closed && rec.status !== "running" && !sessionQueues.has(rec.id)) {
                   finish();
                 }
