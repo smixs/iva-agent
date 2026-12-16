@@ -11,14 +11,18 @@
 \*                  :37-43, вне git), а задача eve живёт, пока не уладятся все waitUntil
 \*                  (eve/packages/eve/src/internal/nitro/routes/schedule-task.ts:58-62,
 \*                  eve/packages/eve/src/channel/schedule.ts:99-105).
-\* Host = "core" — iva-core на 75548b70 (код тот же, что на c3835f97): croner на каждое
-\*                  расписание, run() на каждом срабатывании, waitUntil — void
-\*                  (packages/iva-core/src/server.ts:1176-1193).
+\* Host = "core" — iva-core после T3519: croner держит по расписанию одну живую задачу,
+\*                  пока не уладятся run() и все waitUntil, а новое срабатывание сливается
+\*                  в неё (packages/iva-core/src/server.ts:1852-1888).
+\* Host = "oldCore" — iva-core на 75548b70 (код тот же, что на c3835f97): croner звал
+\*                  run() на каждом срабатывании и бросал waitUntil. Оставлен как сломанный
+\*                  исторический вариант находок S1/S2.
 \*
-\* Ссылки iva-core и Ивы ниже — на 75548b70. Открыть: git show 75548b70:<путь> | sed -n '<строки>p'.
+\* Ссылки iva-core и Ивы ниже — на b314e83a, кроме явно названных исторических строк oldCore.
 \*
 \* ---- дорожка job: действие -> код ----
-\*   Fire      server.ts:1180-1186 (core: run() всегда); eve — task.mjs:52-58 зовёт runTask,
+\*   Fire      server.ts:1859-1886: срабатывание при живой задаче сливается в неё;
+\*             eve — task.mjs:52-58 зовёт runTask,
 \*             task.mjs:16-18 отдаёт живой промис вместо нового запуска (пропуск срабатывания).
 \*             InFlight — запуски, чей промис runScheduledJob ещё не уладился: в eve это и
 \*             есть живая задача (schedule-task.ts:60-62 ждёт waitUntil).
@@ -27,44 +31,46 @@
 \*             agent/lib/job-state.ts:103 (now - since >= timeoutMs). У proactive timeoutMs =
 \*             период cron = 30 мин (agent/lib/schedule-table.ts:33, :36): на следующей границе
 \*             исход решают миллисекунды задержек, модель берёт оба; через две границы — истёк.
-\*   Lock      scripts/proactive/tick.ts:1557-1564: замок proactive.lock с ожиданием 1 с
+\*   Lock      scripts/proactive/tick.ts:1530-1537: замок proactive.lock с ожиданием 1 с
 \*             (:94); занят — «another run holds the lock, skipped», выход 0. Замок протухает
 \*             через 40 мин (:89) только по mtime (agent/lib/fs-atomic.ts:635, :655): на
 \*             следующей границе (30 мин) замок упавшего ещё «занят», через две — свободен.
-\*   Finish    tick.ts:1619 (finally снимает замок), выход 0 или 1 до границы (IVA_JOB_STOP_AT
-\*             за 90 с до SIGTERM, tick.ts:1630-1635).
+\*   Finish    tick.ts:1591-1593 (finally снимает замок), выход 0 или 1 до границы (IVA_JOB_STOP_AT
+\*             за 90 с до SIGTERM, tick.ts:1498-1506).
 \*   Hang      ребёнок застрял и держит замок за границей срока.
-\*   Kill      schedule-runner.ts:568-583: SIGTERM группе через timeoutMs от спавна; у tick.ts
+\*   Kill      schedule-runner.ts:574-590: SIGTERM группе через timeoutMs от спавна; у tick.ts
 \*             обработчика SIGTERM нет — выход сразу, замок остаётся до протухания. Таймер
 \*             cron этой границы срабатывает раньше: его срок — граница, у killTimer — граница
 \*             плюс допуск и спавн прошлого запуска (Node зовёт таймеры по сроку).
-\*   Fact      schedule-runner.ts:614-645 recordJobFact -> agent/lib/job-facts.ts:250-264:
-\*             провал пишется всегда, успех — только если последний факт провал
+\*   Fact      schedule-runner.ts:611-670 recordJobFact -> agent/lib/job-facts.ts:250-264:
+\*             провал пишется всегда; успех без работы (ребёнок нашёл замок занятым) фактом
+\*             не становится (:641-646), успех работы — только если последний факт провал
 \*             (factOnSuccess "after-failure", proactive.ts:33). «Последний» — по finishedAt
 \*             (job-facts.ts:323-341); модель берёт порядок записи.
-\*   Complete  schedule-runner.ts:674-720: бронь снимается, только если своя (:700-705).
+\*   Complete  schedule-runner.ts:700-760: бронь снимается, только если своя (:700-705).
 \*   Advance   граница получаса.
 \* Вне дорожки job (есть в JobRun.tla): смерть и перезапуск процесса Ивы, отказ записи факта
 \* и статуса, замок статуса, пробуждение агента, сторож. Вне (есть в Proactive.tla): кража
 \* протухшего замка, сердцебиение, файл data/proactive.json.
 \*
 \* ---- дорожка tick: действие -> код ----
-\*   TickStart  server.ts:1180-1186 (core: тик каждую секунду, REMINDER_TICK_CRON,
-\*              schedule-table.ts:28); eve — задача жива, пока runReminderTick с dispatchOnly
+\*   TickStart  server.ts:1859-1886 (тик REMINDER_TICK_CRON, schedule-table.ts:28, сливается
+\*              в живую задачу расписания); eve — задача жива, пока runReminderTick с dispatchOnly
 \*              не вернулся (reminders.ts:22 кладёт его в waitUntil), следующие секунды
 \*              сливаются в неё. late — nowMs тика (agent/lib/reminder-tick.ts:124) уже за
 \*              окном жизни срабатывания: RUN_STALE_MS = 30 мин (agent/lib/run-status.ts:446),
 \*              agent/lib/reminder-store.ts:1290.
 \*   Due        reminder-tick.ts:383 -> reminder-store.ts:1019-1050 fireDue: взятие строки
 \*              под замком таблицы одним переходом (firedAt = nowMs, :1036).
-\*   Close      reminder-tick.ts:406-408 -> reminder-store.ts:1203-1222 closeAbandoned:
+\*   Close      reminder-tick.ts:544-547 -> reminder-store.ts:1203-1222 closeAbandoned:
 \*              открытое срабатывание за окном, чьего ребёнка нет в memory.firing, получает
-\*              REMINDER_ABANDONED.
-\*   List       reminder-tick.ts:409: await list(file) — чтение таблицы.
-\*   Dispatch   reminder-tick.ts:409 фильтр pendingAbandonedRetries (:359-365, по
-\*              memory.firing) и синхронно :426-428: fireRow (метка :224) для взятых строк,
-\*              retryAbandoned (метка :303) для ждущих повтора. Фильтр идёт раньше меток
-\*              этого же тика.
+\*              REMINDER_ABANDONED. Метка взятых строк ставится сразу за fireDue
+\*              (reminder-tick.ts:523-526), до ожиданий уборки и закрытия.
+\*   List       reminder-tick.ts:548: await list(file) — чтение таблицы.
+\*   Dispatch   reminder-tick.ts:548-549 фильтр pendingAbandonedRetries (:359-365, по
+\*              memory.firing) и синхронно :573-575: fireRow (:259-277) для взятых строк,
+\*              retryAbandoned (:348-407) для ждущих повтора. Взятая строка уже помечена
+\*              сразу за fireDue; метка живёт до конца хода.
 \*   KidSend    обычный ребёнок scripts/reminders/fire.ts:587 шлёт без проверки строки;
 \*              ребёнок повтора перед отправкой перечитывает строку (fire.ts:718-737,
 \*              stillPending) и уходит, если исход уже есть.
@@ -80,14 +86,14 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-  Host,      \* "eve" | "core"
+  Host,      \* "eve" | "core" | "oldCore"
   Lane,      \* "job" | "tick"
   Fault,     \* "none" или сломанный вариант кода (см. NoGuard и действия)
   MaxSlot,   \* последняя граница получаса (job)
   MaxRuns,   \* запусков proactive всего (job)
   MaxTicks   \* тиков напоминаний всего (tick)
 
-ASSUME Host \in {"eve", "core"}
+ASSUME Host \in {"eve", "core", "oldCore"}
 ASSUME Lane \in {"job", "tick"}
 \* nowait     — eve без schedule-task.ts:60-62: задача кончается, когда run() вернулся;
 \* nocoalesce — Nitro без task.mjs:16-18: живая задача не мешает новой;
@@ -96,8 +102,9 @@ ASSUME Lane \in {"job", "tick"}
 ASSUME Fault \in {"none", "nowait", "nocoalesce", "nolock", "splitclaim"}
 ASSUME MaxRuns >= MaxSlot + 1
 
-\* Хозяин зовёт run() на каждом срабатывании cron, жив прошлый запуск этого имени или нет.
-NoGuard == Host = "core" \/ Fault \in {"nowait", "nocoalesce"}
+\* Сломанный/исторический хозяин зовёт run() на каждом срабатывании cron, жив прошлый запуск
+\* этого имени или нет. Текущий core, как eve, сливает срабатывание в живую задачу.
+NoGuard == Host = "oldCore" \/ Fault \in {"nowait", "nocoalesce"}
 
 Runs == 1..MaxRuns
 Ticks == 1..MaxTicks
@@ -212,10 +219,13 @@ Fact(r) ==
   /\ IF ~ok[r]
        THEN /\ last' = [run |-> r, ok |-> FALSE]
             /\ UNCHANGED falseClose
-       ELSE IF ~last.ok
+       ELSE IF worked[r] /\ ~last.ok
               THEN /\ last' = [run |-> r, ok |-> TRUE]
-                   /\ falseClose' = (falseClose \/ ~worked[r])
-              ELSE UNCHANGED <<last, falseClose>>
+                   /\ UNCHANGED falseClose
+              ELSE IF Host = "oldCore" /\ ~last.ok
+                     THEN /\ last' = [run |-> r, ok |-> TRUE]
+                          /\ falseClose' = (falseClose \/ ~worked[r])
+                     ELSE UNCHANGED <<last, falseClose>>
   /\ st' = [st EXCEPT ![r] = "recorded"]
   /\ UNCHANGED <<slot, fired, nruns, start, ok, worked, res, resSince, lockBy, lockSince>>
 
@@ -282,6 +292,9 @@ Take(t) ==
   /\ status' = "fired" /\ firing' = t /\ delivered' = FALSE /\ abandoned' = FALSE
   /\ expired' = FALSE
   /\ claimed' = [claimed EXCEPT ![t] = TRUE] /\ claims' = claims + 1
+  \* В текущем коде memory.firing помечается тем же продолжением тика сразу за fireDue;
+  \* в oldCore метка появлялась только при запуске ребёнка в Dispatch.
+  /\ marked' = (marked \/ Host # "oldCore")
 
 Due(t) ==
   /\ TickFrame
@@ -289,23 +302,25 @@ Due(t) ==
   /\ IF Fault = "splitclaim"
        THEN /\ seen' = [seen EXCEPT ![t] = CanClaim]
             /\ pc' = [pc EXCEPT ![t] = "claim"]
-            /\ UNCHANGED <<status, firing, delivered, abandoned, expired, claimed, claims>>
+            /\ UNCHANGED <<status, firing, delivered, abandoned, expired, claimed, claims,
+                           marked>>
        ELSE /\ IF CanClaim
                  THEN Take(t)
                  ELSE UNCHANGED <<status, firing, delivered, abandoned, expired, claimed,
-                                  claims>>
+                                  claims, marked>>
             /\ pc' = [pc EXCEPT ![t] = "close"]
             /\ UNCHANGED seen
-  /\ UNCHANGED <<nticks, late, snap, marked, nkids, kid, texts>>
+  /\ UNCHANGED <<nticks, late, snap, nkids, kid, texts>>
 
 Claim(t) ==
   /\ TickFrame
   /\ pc[t] = "claim"
   /\ IF seen[t]
        THEN Take(t)
-       ELSE UNCHANGED <<status, firing, delivered, abandoned, expired, claimed, claims>>
+       ELSE UNCHANGED <<status, firing, delivered, abandoned, expired, claimed, claims,
+                        marked>>
   /\ pc' = [pc EXCEPT ![t] = "close"]
-  /\ UNCHANGED <<nticks, late, seen, snap, marked, nkids, kid, texts>>
+  /\ UNCHANGED <<nticks, late, seen, snap, nkids, kid, texts>>
 
 Close(t) ==
   /\ TickFrame

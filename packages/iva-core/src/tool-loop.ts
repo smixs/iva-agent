@@ -52,17 +52,22 @@ export function getActiveBrokerEnv(): ActiveBrokerEnv | undefined {
   return activeBrokerStorage.getStore();
 }
 
-function applyPendingBackgroundCheckpoint(
+export function applyPendingBackgroundCheckpoint(
   messages: ModelMessage[],
   compaction: SessionCompactionState,
   systemTokens: number,
-  onSaveState?: () => void,
+  onSaveState?: (messages?: ModelMessage[]) => void,
+  maxCompactedCount?: number,
 ): ModelMessage[] {
+  const limit =
+    maxCompactedCount === undefined
+      ? messages.length - 1
+      : Math.min(messages.length - 1, Math.max(0, maxCompactedCount));
   if (
     !compaction.pendingSummary ||
     !compaction.pendingCompactedCount ||
     compaction.pendingCompactedCount <= 0 ||
-    compaction.pendingCompactedCount >= messages.length
+    compaction.pendingCompactedCount > limit
   ) {
     return messages;
   }
@@ -86,7 +91,7 @@ function applyPendingBackgroundCheckpoint(
   );
   compaction.lastKnownPromptMessageCount = nextMessages.length;
   compaction.lastKnownSystemTokens = systemTokens;
-  onSaveState?.();
+  onSaveState?.(nextMessages);
   return nextMessages;
 }
 
@@ -152,8 +157,10 @@ export interface RunToolLoopInput {
   /** New soft-ceiling policy. When absent, maxSteps keeps the legacy hard-ceiling seam of tests and embedders. */
   readonly stepPolicy?: TurnStepPolicy;
   readonly maxSteps?: number;
+  /** First message index of unread user input for this turn; compaction must never summarize or clip it before step 0. */
+  readonly protectedTailStartIndex?: number;
   readonly emit: (event: MessageStreamEvent) => void;
-  readonly onSaveState?: () => void;
+  readonly onSaveState?: (messages?: ModelMessage[]) => void;
   readonly isSessionActive?: () => boolean;
   readonly onProgress?: (label: string, phase: "started" | "completed" | "failed") => void;
 }
@@ -596,6 +603,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   const hardSteps = runawayStepOf(stepPolicy);
 
   let messages = [...input.messages];
+  let protectedTailStartIndex = input.protectedTailStartIndex;
   let finalText = "";
   let finishReason = "stop";
   let steps = 0;
@@ -605,7 +613,20 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
   let lastStepCacheReadTokens = 0;
 
   const systemTokens = Math.ceil(input.systemPrompt.length / 4);
-  messages = applyPendingBackgroundCheckpoint(messages, compaction, systemTokens, onSaveState);
+  const beforeInitialApplyLen = messages.length;
+  messages = applyPendingBackgroundCheckpoint(
+    messages,
+    compaction,
+    systemTokens,
+    onSaveState,
+    protectedTailStartIndex,
+  );
+  if (protectedTailStartIndex !== undefined && messages.length !== beforeInitialApplyLen) {
+    protectedTailStartIndex = Math.max(
+      0,
+      protectedTailStartIndex - (beforeInitialApplyLen - messages.length),
+    );
+  }
 
   for (let stepIndex = 0; stepIndex < hardSteps; stepIndex++) {
     if (grant.abortController.signal.aborted) {
@@ -638,21 +659,37 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       Math.min(20_000, Math.floor(messageBudgetThreshold * 0.25)),
     );
 
-    // Never launch a second concurrent compaction for the same session:
-    // if manual /compact arrives while a background compaction is in flight,
-    // wait for the in-flight pass to settle (respecting abortSignal) and apply it.
-    if (
-      compaction.manualRequested === true &&
-      (compaction.backgroundInFlight === true || activeBackgroundCompactions.has(sessionId))
-    ) {
+    const hasPriorAssistantTurn = messages.some((m) => m.role === "assistant");
+    const bgInFlight =
+      compaction.backgroundInFlight === true || activeBackgroundCompactions.has(sessionId);
+    const needsPreStepCompaction =
+      (hasPriorAssistantTurn || compaction.manualRequested === true) &&
+      shouldCompact(messages, compactCfg);
+
+    // Never launch a second concurrent compaction for the same session, and never send
+    // an over-threshold prompt while a background compaction is in flight: wait for the
+    // in-flight pass to settle (respecting abortSignal) and apply its checkpoint first.
+    if ((compaction.manualRequested === true || needsPreStepCompaction) && bgInFlight) {
       await waitForInFlightBackgroundCompaction(sessionId, grant.abortController.signal);
       if (grant.abortController.signal.aborted) {
         return { messages, finalText, steps, finishReason: "cancelled", cancelled: true };
       }
-      messages = applyPendingBackgroundCheckpoint(messages, compaction, systemTokens, onSaveState);
+      const beforeWaitApplyLen = messages.length;
+      messages = applyPendingBackgroundCheckpoint(
+        messages,
+        compaction,
+        systemTokens,
+        onSaveState,
+        protectedTailStartIndex,
+      );
+      if (protectedTailStartIndex !== undefined && messages.length !== beforeWaitApplyLen) {
+        protectedTailStartIndex = Math.max(
+          0,
+          protectedTailStartIndex - (beforeWaitApplyLen - messages.length),
+        );
+      }
     }
 
-    const hasPriorAssistantTurn = messages.some((m) => m.role === "assistant");
     const bgActive =
       compaction.backgroundInFlight === true || activeBackgroundCompactions.has(sessionId);
     if (
@@ -680,6 +717,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           model: stepModel.compactionModel ?? stepModel.model,
           abortSignal: grant.abortController.signal,
           tailBudgetTokens: scaledTailBudget,
+          protectedTailStartIndex: steps === 0 ? protectedTailStartIndex : undefined,
           threshold: contextThreshold,
           lastKnownInputTokens: compaction.lastKnownInputTokens,
           lastKnownPromptMessageCount: compaction.lastKnownPromptMessageCount,
@@ -716,7 +754,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         );
         compaction.lastKnownPromptMessageCount = messages.length;
         compaction.lastKnownSystemTokens = systemTokens;
-        onSaveState?.();
+        onSaveState?.(messages);
         emit({
           type: "compaction.completed",
           timestamp: new Date().toISOString(),
@@ -923,6 +961,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     }
 
     steps += 1;
+    protectedTailStartIndex = undefined;
     lastStepInputTokens = stepUsage.inputTokens;
     lastStepCacheReadTokens = stepUsage.cacheReadTokens;
     if (responseMessages.length > 0) {
@@ -943,7 +982,9 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           : estimatedNow;
     compaction.lastKnownPromptMessageCount = messages.length;
     compaction.lastKnownSystemTokens = systemTokens;
-    onSaveState?.();
+    // Persist the completed step's assistant/tool messages immediately so a failure
+    // on a subsequent step cannot erase already-executed tool effects from history.
+    onSaveState?.(messages);
 
     emit({
       type: "step.completed",

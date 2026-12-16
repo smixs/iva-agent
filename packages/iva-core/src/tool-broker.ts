@@ -900,7 +900,7 @@ export class ToolBroker {
         const found = grant.todos.find((t) => t.id === args.id);
         if (found) found.status = "done";
       }
-      return { items: grant.todos };
+      return { items: grant.todos.map((item) => ({ ...item })) };
     }
 
     if (toolName === "connection_search") {

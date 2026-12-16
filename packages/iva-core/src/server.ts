@@ -57,6 +57,7 @@ import { ToolBroker } from "./tool-broker.ts";
 import { resolveTelegramInputResponses } from "./telegram.ts";
 import { defaultTurnStepPolicy, legacyTurnStepPolicy, sanitizeTurnStepPolicy } from "./step-ceiling.ts";
 import {
+  applyPendingBackgroundCheckpoint,
   buildModelFailurePayload,
   classifyModelCallError,
   runToolLoop,
@@ -501,11 +502,27 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     });
   };
 
+  const sessionTailBudgets = new Map<string, number>();
+  const pendingTurnToTurnId = new Map<string, string>();
+  const recordPendingTurnMapping = (pendingTurnId: string, turnId: string): void => {
+    pendingTurnToTurnId.set(pendingTurnId, turnId);
+    if (pendingTurnToTurnId.size > 2_000) {
+      const oldest = pendingTurnToTurnId.keys().next().value;
+      if (oldest !== undefined) pendingTurnToTurnId.delete(oldest);
+    }
+  };
+
   const resolveModelForSession = async (
     turnId: string,
     stepIndex: number,
     hookCtx: HookContext,
   ): Promise<ToolLoopStepModel> => {
+    const rememberTailBudget = (compactionThresholdTokens: number): void => {
+      const systemTokens = Math.ceil(app.staticInstructions.join("\n\n").length / 4);
+      const messageBudgetThreshold = Math.max(8_000, compactionThresholdTokens - systemTokens);
+      const tailBudget = Math.max(500, Math.min(20_000, Math.floor(messageBudgetThreshold * 0.25)));
+      if (hookCtx.session.id) sessionTailBudgets.set(hookCtx.session.id, tailBudget);
+    };
     const m = app.agentConfig.model;
     const compactionModel = app.agentConfig.compaction?.model;
     if (m && typeof m === "object" && (m as DynamicResolver).__eveKind === "dynamic") {
@@ -522,10 +539,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         const windowTokens = resolved.modelContextWindowTokens ?? 200_000;
         const rawPct = resolved.modelCompactionThresholdPercent ?? 80;
         const ratio = rawPct > 1 ? rawPct / 100 : rawPct;
+        const compactionThresholdTokens = Math.min(300_000, Math.floor(windowTokens * ratio));
+        rememberTailBudget(compactionThresholdTokens);
         return {
           model: resolved.model,
           contextWindowTokens: windowTokens,
-          compactionThresholdTokens: Math.min(300_000, Math.floor(windowTokens * ratio)),
+          compactionThresholdTokens,
           providerModelId: typeof resolved.model === "object" && resolved.model !== null && "modelId" in resolved.model
             ? String((resolved.model as { modelId?: string }).modelId ?? "")
             : undefined,
@@ -533,6 +552,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         };
       }
     }
+    rememberTailBudget(160_000);
     return {
       model: m as LanguageModel,
       contextWindowTokens: 200_000,
@@ -959,9 +979,11 @@ export async function startIvaServer(options: StartServerOptions = {}) {
 
     try {
       const msgInsertIndex = record.messages.length;
+      let hasUnreadUserInput = false;
       for (const request of requests) {
         const userMessage = request.userMessage;
         if (userMessage !== null) {
+          hasUnreadUserInput = true;
           const msgObj: ModelMessage =
             typeof userMessage === "string"
               ? {
@@ -976,7 +998,10 @@ export async function startIvaServer(options: StartServerOptions = {}) {
               : userMessage;
           record.messages.push(msgObj);
         }
-        if (request.pendingTurnId) sessions.removePendingTurn(record, request.pendingTurnId);
+        if (request.pendingTurnId) {
+          recordPendingTurnMapping(request.pendingTurnId, turnId);
+          sessions.removePendingTurn(record, request.pendingTurnId);
+        }
       }
 
       const startEvent: MessageStreamEvent = {
@@ -1093,8 +1118,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         compaction: record.compaction,
         resolveStepModel,
         stepPolicy,
+        protectedTailStartIndex: !continuation && hasUnreadUserInput ? msgInsertIndex : undefined,
         emit,
-        onSaveState: () => sessions.save(record),
+        onSaveState: (updatedMessages) => {
+          if (updatedMessages !== undefined) record.messages = [...updatedMessages];
+          sessions.save(record);
+        },
         isSessionActive: () => {
           const current = sessions.get(record.id);
           return current === record && current.status !== "reset";
@@ -1270,12 +1299,33 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   const canCoalesceSessionTurn = (item: SessionQueueItem): item is SessionTurnQueueItem =>
     item.kind === "turn" && item.userMessage !== null && !item.continuation;
 
-  const takeSessionQueueBatch = (items: SessionQueueItem[]): SessionQueueItem[] => {
+  const estimateQueueItemTokens = (item: SessionTurnQueueItem): number => {
+    if (item.userMessage === null) return 0;
+    const msgObj: ModelMessage =
+      typeof item.userMessage === "string"
+        ? {
+            role: "user",
+            content: [...(item.opts.context ?? []), item.userMessage].filter(Boolean).join("\n\n"),
+          }
+        : item.userMessage;
+    return estimateTokens([msgObj]);
+  };
+
+  const takeSessionQueueBatch = (
+    items: SessionQueueItem[],
+    maxBatchTokens: number,
+  ): SessionQueueItem[] => {
     const first = items[0];
     if (!first) return [];
     if (!canCoalesceSessionTurn(first)) return items.splice(0, 1);
+    let batchTokens = estimateQueueItemTokens(first);
     let end = 1;
-    while (end < items.length && canCoalesceSessionTurn(items[end])) end += 1;
+    while (end < items.length && canCoalesceSessionTurn(items[end])) {
+      const nextTokens = estimateQueueItemTokens(items[end] as SessionTurnQueueItem);
+      if (batchTokens + nextTokens > maxBatchTokens) break;
+      batchTokens += nextTokens;
+      end += 1;
+    }
     return items.splice(0, end);
   };
 
@@ -1314,7 +1364,8 @@ export async function startIvaServer(options: StartServerOptions = {}) {
   function pumpSessionQueue(sessionId: string): void {
     const queue = sessionQueues.get(sessionId);
     if (!queue || queue.active) return;
-    const batch = takeSessionQueueBatch(queue.items);
+    const maxBatchTokens = sessionTailBudgets.get(sessionId) ?? 20_000;
+    const batch = takeSessionQueueBatch(queue.items, maxBatchTokens);
     if (batch.length === 0) {
       if (sessionQueues.get(sessionId) === queue) sessionQueues.delete(sessionId);
       queue.resolveIdle();
@@ -1407,31 +1458,29 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     record: StoredSessionRecord,
     userMessage: string | ModelMessage,
     opts: SessionSendOptions = {},
-  ): void => {
+  ): string | undefined => {
     const freeformAnswer = freeformAnswerForMessage(record, userMessage);
     if (
       freeformAnswer !== null &&
       acceptInputResponses(record, [freeformAnswer], opts.auth)
     ) {
-      return;
+      return undefined;
     }
+    // Persist the incoming turn durably before acknowledging or cancelling any active work,
+    // so a disk write failure rejects the request cleanly instead of dropping the message.
+    const pending = sessions.enqueuePendingTurn(record, {
+      message: userMessage,
+      ...(opts.context !== undefined ? { context: opts.context } : {}),
+      ...(opts.auth !== undefined ? { auth: opts.auth } : {}),
+      ...(opts.state && typeof opts.state === "object"
+        ? { state: opts.state as Record<string, unknown> }
+        : {}),
+    });
     if (opts.turnPolicy === undefined || opts.turnPolicy === "cancel" || opts.turnPolicy === "steer") {
       sessions.cancelTurn(record.id);
     }
-    let pendingTurnId: string | undefined;
-    // I-11: сообщение, принятое за идущим ходом или /compact, пишется в запись сессии до accepted.
-    if (sessionQueues.has(record.id)) {
-      const pending = sessions.enqueuePendingTurn(record, {
-        message: userMessage,
-        ...(opts.context !== undefined ? { context: opts.context } : {}),
-        ...(opts.auth !== undefined ? { auth: opts.auth } : {}),
-        ...(opts.state && typeof opts.state === "object"
-          ? { state: opts.state as Record<string, unknown> }
-          : {}),
-      });
-      pendingTurnId = pending?.id;
-    }
-    scheduleSessionTurn(record, userMessage, opts, pendingTurnId);
+    scheduleSessionTurn(record, userMessage, opts, pending?.id);
+    return pending?.id;
   };
 
   const resumePendingTurns = (): void => {
@@ -1497,170 +1546,242 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         return { status: "no_active_session" };
       }
 
-      const recordIsActive = (): boolean => {
-        const current = sessions.get(sessionId);
-        return current === record && current?.status !== "reset";
-      };
-      while (
-        record.compaction.backgroundInFlight === true ||
-        hasInFlightBackgroundCompaction(record.id)
-      ) {
-        await waitForInFlightBackgroundCompaction(record.id);
+      const compactAbort = new AbortController();
+      sessions.beginCompaction(record.id, compactAbort);
+      try {
+        const recordIsActive = (): boolean => {
+          const current = sessions.get(sessionId);
+          return current === record && current?.status !== "reset";
+        };
+        const initialBeforeTokens = measureContextTokensBeforeCompaction(
+          record.messages,
+          record.compaction,
+        );
+        while (
+          record.compaction.backgroundInFlight === true ||
+          hasInFlightBackgroundCompaction(record.id)
+        ) {
+          await waitForInFlightBackgroundCompaction(record.id, compactAbort.signal);
+          if (compactAbort.signal.aborted) {
+            return {
+              status: "failed",
+              sessionId: record.id,
+              beforeTokens: initialBeforeTokens,
+              error: "Compaction cancelled by user",
+            };
+          }
+          if (!recordIsActive()) {
+            return { status: "no_active_session" };
+          }
+          if (
+            record.compaction.backgroundInFlight === true &&
+            !hasInFlightBackgroundCompaction(record.id)
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        }
         if (!recordIsActive()) {
           return { status: "no_active_session" };
         }
+
+        const hookCtx: HookContext = {
+          session: { id: record.id, turn: { id: "" }, auth: record.auth ?? undefined },
+          channel: { kind: record.channelKind },
+          getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
+        };
+        const emit = (event: MessageStreamEvent) => deliverEvent(record, event, hookCtx, "");
+
+        const beforeTokens = measureContextTokensBeforeCompaction(
+          record.messages,
+          record.compaction,
+        );
+        const systemTokens =
+          record.compaction.lastKnownSystemTokens ??
+          Math.ceil(app.staticInstructions.join("\n\n").length / 4);
+
+        // If background compaction already produced a ready checkpoint for the current
+        // history, apply it directly instead of running a redundant second summarizer pass.
+        const pendingSummary = record.compaction.pendingSummary;
+        const pendingCompactedCount = record.compaction.pendingCompactedCount;
         if (
-          record.compaction.backgroundInFlight === true &&
-          !hasInFlightBackgroundCompaction(record.id)
+          pendingSummary &&
+          pendingCompactedCount &&
+          pendingCompactedCount > 0 &&
+          pendingCompactedCount < record.messages.length
         ) {
-          await new Promise((resolve) => setTimeout(resolve, 10));
+          const prevMessages = record.messages;
+          const nextMessages = applyPendingBackgroundCheckpoint(
+            record.messages,
+            record.compaction,
+            systemTokens,
+          );
+          if (nextMessages !== prevMessages) {
+            const afterTokens = measureContextTokensAfterCompaction(
+              prevMessages,
+              nextMessages,
+              beforeTokens,
+              systemTokens,
+            );
+            record.messages = nextMessages;
+            record.compaction.lastKnownInputTokens = afterTokens;
+            record.compaction.lastKnownPromptMessageCount = record.messages.length;
+            sessions.save(record);
+            const retainedMessageCount = Math.max(0, record.messages.length - 2);
+            emit({
+              type: "compaction.completed",
+              timestamp: new Date().toISOString(),
+              data: {
+                sessionId: record.id,
+                mode: "manual",
+                compactedMessageCount: pendingCompactedCount,
+                retainedMessageCount,
+                usedFallback: false,
+                compactionEpoch: record.compaction.compactionEpoch,
+                summary: pendingSummary,
+              },
+            });
+            return {
+              status: "compacted",
+              sessionId: record.id,
+              beforeTokens,
+              afterTokens,
+              compactedMessageCount: pendingCompactedCount,
+              retainedMessageCount,
+            };
+          }
         }
-      }
-      if (!recordIsActive()) {
-        return { status: "no_active_session" };
-      }
 
-      const beforeTokens = measureContextTokensBeforeCompaction(
-        record.messages,
-        record.compaction,
-      );
-      const estBefore = estimateTokens(record.messages);
-      if (
-        record.messages.length === 0 ||
-        (record.messages.length === 1 && estBefore < 1_000) ||
-        (record.messages.length === 2 && estBefore < 500) ||
-        isSingleCheckpointHistory(record.messages)
-      ) {
-        record.compaction.manualRequested = false;
-        sessions.save(record);
-        return {
-          status: "nothing_to_compact",
-          sessionId: record.id,
-          beforeTokens,
-          afterTokens: beforeTokens,
-        };
-      }
+        const estBefore = estimateTokens(record.messages);
+        if (
+          record.messages.length === 0 ||
+          (record.messages.length === 1 && estBefore < 1_000) ||
+          (record.messages.length === 2 && estBefore < 500) ||
+          isSingleCheckpointHistory(record.messages)
+        ) {
+          record.compaction.manualRequested = false;
+          sessions.save(record);
+          return {
+            status: "nothing_to_compact",
+            sessionId: record.id,
+            beforeTokens,
+            afterTokens: beforeTokens,
+          };
+        }
 
-      const hookCtx: HookContext = {
-        session: { id: record.id, turn: { id: "" }, auth: record.auth ?? undefined },
-        channel: { kind: record.channelKind },
-        getSandbox: () => Promise.reject(new Error("Sandbox not initialized")),
-      };
-      const emit = (event: MessageStreamEvent) => deliverEvent(record, event, hookCtx, "");
+        let stepModel: ToolLoopStepModel;
+        try {
+          stepModel = await resolveModelForSession("", 0, hookCtx);
+        } catch (err) {
+          return {
+            status: "failed",
+            sessionId: record.id,
+            beforeTokens,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
 
-      let stepModel: ToolLoopStepModel;
-      try {
-        stepModel = await resolveModelForSession("", 0, hookCtx);
-      } catch (err) {
-        return {
-          status: "failed",
-          sessionId: record.id,
-          beforeTokens,
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-
-      emit({
-        type: "compaction.requested",
-        timestamp: new Date().toISOString(),
-        data: { sessionId: record.id, mode: "manual" },
-      });
-
-      const systemTokens =
-        record.compaction.lastKnownSystemTokens ??
-        Math.ceil(app.staticInstructions.join("\n\n").length / 4);
-      const effectiveThreshold = Math.max(
-        8_000,
-        stepModel.compactionThresholdTokens - systemTokens,
-      );
-      const maxTail = Math.max(
-        500,
-        Math.min(20_000, Math.floor(effectiveThreshold * 0.25)),
-      );
-      const tailBudgetTokens = Math.min(
-        maxTail,
-        Math.max(500, Math.floor(estBefore * 0.35)),
-      );
-
-      let compacted;
-      try {
-        compacted = await compactMessages({
-          messages: record.messages,
-          model: stepModel.compactionModel ?? stepModel.model,
-          tailBudgetTokens,
-          allowFallback: false,
-          appendResumptionGuard: record.messages.at(-1)?.role !== "assistant",
-          alignTailToUser: true,
+        emit({
+          type: "compaction.requested",
+          timestamp: new Date().toISOString(),
+          data: { sessionId: record.id, mode: "manual" },
         });
-      } catch (err) {
-        return {
-          status: "failed",
-          sessionId: record.id,
+
+        const effectiveThreshold = Math.max(
+          8_000,
+          stepModel.compactionThresholdTokens - systemTokens,
+        );
+        const maxTail = Math.max(
+          500,
+          Math.min(20_000, Math.floor(effectiveThreshold * 0.25)),
+        );
+        const tailBudgetTokens = Math.min(
+          maxTail,
+          Math.max(500, Math.floor(estBefore * 0.35)),
+        );
+
+        let compacted;
+        try {
+          compacted = await compactMessages({
+            messages: record.messages,
+            model: stepModel.compactionModel ?? stepModel.model,
+            abortSignal: compactAbort.signal,
+            tailBudgetTokens,
+            allowFallback: false,
+            appendResumptionGuard: record.messages.at(-1)?.role !== "assistant",
+            alignTailToUser: true,
+          });
+        } catch (err) {
+          return {
+            status: "failed",
+            sessionId: record.id,
+            beforeTokens,
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+
+        // Guard against /new reset that arrived while the summary call was in flight.
+        const current = sessions.get(sessionId);
+        if (current !== record || current.status === "reset") {
+          return { status: "no_active_session" };
+        }
+
+        const afterTokens = measureContextTokensAfterCompaction(
+          record.messages,
+          compacted.messages,
           beforeTokens,
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
+          record.compaction.lastKnownSystemTokens ?? 0,
+        );
+        if (
+          compacted.compactedMessageCount === 0 ||
+          estimateTokens(compacted.messages) >= estBefore ||
+          afterTokens >= beforeTokens
+        ) {
+          record.compaction.manualRequested = false;
+          sessions.save(record);
+          return {
+            status: "nothing_to_compact",
+            sessionId: record.id,
+            beforeTokens,
+            afterTokens: beforeTokens,
+          };
+        }
 
-      // Guard against /new reset that arrived while the summary call was in flight.
-      const current = sessions.get(sessionId);
-      if (current !== record || current.status === "reset") {
-        return { status: "no_active_session" };
-      }
-
-      const afterTokens = measureContextTokensAfterCompaction(
-        record.messages,
-        compacted.messages,
-        beforeTokens,
-        record.compaction.lastKnownSystemTokens ?? 0,
-      );
-      if (
-        compacted.compactedMessageCount === 0 ||
-        estimateTokens(compacted.messages) >= estBefore ||
-        afterTokens >= beforeTokens
-      ) {
+        record.messages = compacted.messages;
+        record.compaction.compactionEpoch += 1;
         record.compaction.manualRequested = false;
+        record.compaction.pendingSummary = undefined;
+        record.compaction.pendingCompactedCount = undefined;
+        record.compaction.pendingAtMessageCount = undefined;
+        record.compaction.failedAttemptInputTokens = undefined;
+        record.compaction.lastKnownInputTokens = afterTokens;
+        record.compaction.lastKnownPromptMessageCount = record.messages.length;
         sessions.save(record);
+
+        emit({
+          type: "compaction.completed",
+          timestamp: new Date().toISOString(),
+          data: {
+            sessionId: record.id,
+            mode: "manual",
+            compactedMessageCount: compacted.compactedMessageCount,
+            retainedMessageCount: compacted.retainedMessageCount,
+            usedFallback: compacted.usedFallback,
+            compactionEpoch: record.compaction.compactionEpoch,
+            summary: compacted.summary,
+          },
+        });
+
         return {
-          status: "nothing_to_compact",
+          status: "compacted",
           sessionId: record.id,
           beforeTokens,
-          afterTokens: beforeTokens,
-        };
-      }
-
-      record.messages = compacted.messages;
-      record.compaction.compactionEpoch += 1;
-      record.compaction.manualRequested = false;
-      record.compaction.pendingSummary = undefined;
-      record.compaction.pendingCompactedCount = undefined;
-      record.compaction.pendingAtMessageCount = undefined;
-      record.compaction.failedAttemptInputTokens = undefined;
-      record.compaction.lastKnownInputTokens = afterTokens;
-      record.compaction.lastKnownPromptMessageCount = record.messages.length;
-      sessions.save(record);
-
-      emit({
-        type: "compaction.completed",
-        timestamp: new Date().toISOString(),
-        data: {
-          sessionId: record.id,
-          mode: "manual",
+          afterTokens,
           compactedMessageCount: compacted.compactedMessageCount,
           retainedMessageCount: compacted.retainedMessageCount,
-          usedFallback: compacted.usedFallback,
-          compactionEpoch: record.compaction.compactionEpoch,
-          summary: compacted.summary,
-        },
-      });
-
-      return {
-        status: "compacted",
-        sessionId: record.id,
-        beforeTokens,
-        afterTokens,
-        compactedMessageCount: compacted.compactedMessageCount,
-        retainedMessageCount: compacted.retainedMessageCount,
-      };
+        };
+      } finally {
+        sessions.endCompaction(record.id, compactAbort);
+      }
     });
   };
 
@@ -1831,11 +1952,16 @@ export async function startIvaServer(options: StartServerOptions = {}) {
       if (method === "POST" && pathname === "/eve/v1/session") {
         const body = (await webReq.json().catch(() => ({}))) as { message?: string };
         const rec = sessions.create({ channelKind: "http", auth: sessionAuth });
-        enqueueSessionTurn(rec, body.message ?? "", { auth: sessionAuth });
+        const fromEventIndex = (rec.eventOffset ?? 0) + rec.events.length;
+        const pendingTurnId = enqueueSessionTurn(rec, body.message ?? "", { auth: sessionAuth });
         await sendWebResponse(
           res,
           Response.json(
-            { sessionId: rec.id },
+            {
+              sessionId: rec.id,
+              fromEventIndex,
+              ...(pendingTurnId !== undefined ? { pendingTurnId } : {}),
+            },
             { headers: { "x-eve-session-id": rec.id } },
           ),
         );
@@ -1850,12 +1976,24 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           await sendWebResponse(res, new Response("not found", { status: 404 }));
           return;
         }
-        const body = (await webReq.json().catch(() => ({}))) as { message?: string; turnPolicy?: "cancel" | "queue" | "steer" | "reject" };
-        enqueueSessionTurn(rec, body.message ?? "", { auth: sessionAuth, turnPolicy: body.turnPolicy });
+        const body = (await webReq.json().catch(() => ({}))) as {
+          message?: string;
+          turnPolicy?: "cancel" | "queue" | "steer" | "reject";
+        };
+        const fromEventIndex = (rec.eventOffset ?? 0) + rec.events.length;
+        const pendingTurnId = enqueueSessionTurn(rec, body.message ?? "", {
+          auth: sessionAuth,
+          turnPolicy: body.turnPolicy,
+        });
         await sendWebResponse(
           res,
           Response.json(
-            { status: "accepted", sessionId: rec.id },
+            {
+              status: "accepted",
+              sessionId: rec.id,
+              fromEventIndex,
+              ...(pendingTurnId !== undefined ? { pendingTurnId } : {}),
+            },
             { status: 202, headers: { "x-eve-session-id": rec.id } },
           ),
         );
@@ -1877,22 +2015,65 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             res.writeHead(200, {
               "content-type": "application/x-ndjson; charset=utf-8",
               "x-eve-stream-version": "25",
-              "x-eve-stream-tail-index": String(Math.max(0, rec.events.length - 1)),
+              "x-eve-stream-tail-index": String(Math.max(0, (rec.eventOffset ?? 0) + rec.events.length - 1)),
             });
             res.end(payload);
             return;
           }
+          const rawFrom = url.searchParams.get("fromEventIndex");
+          const parsedFrom = rawFrom !== null ? Number(rawFrom) : Number.NaN;
+          const fromEventIndex =
+            Number.isInteger(parsedFrom) && parsedFrom >= 0 ? parsedFrom : 0;
+          const pendingTurnId = url.searchParams.get("pendingTurnId") ?? undefined;
+          const startSlice = Math.max(0, fromEventIndex - (rec.eventOffset ?? 0));
+
+          const isSessionBoundary = (t: string) =>
+            t === "session.waiting" || t === "session.completed" || t === "session.failed";
+          const isTerminalSessionEvent = (t: string) =>
+            t === "session.completed" || t === "session.failed";
+          const readEventTurnId = (ev: MessageStreamEvent): string | undefined => {
+            const data = ev.data as { readonly turnId?: unknown } | undefined;
+            return typeof data?.turnId === "string" ? data.turnId : undefined;
+          };
+          const shouldForwardEvent = (ev: MessageStreamEvent): boolean => {
+            if (!pendingTurnId) return true;
+            if (isTerminalSessionEvent(ev.type)) return true;
+            const targetTurnId = pendingTurnToTurnId.get(pendingTurnId);
+            if (!targetTurnId) return false;
+            const evTurnId = readEventTurnId(ev);
+            return evTurnId === undefined || evTurnId === targetTurnId;
+          };
+          const shouldCloseOnEvent = (ev: MessageStreamEvent): boolean => {
+            if (!isSessionBoundary(ev.type)) return false;
+            if (!pendingTurnId) return true;
+            if (isTerminalSessionEvent(ev.type)) return true;
+            const targetTurnId = pendingTurnToTurnId.get(pendingTurnId);
+            const evTurnId = readEventTurnId(ev);
+            return targetTurnId !== undefined && evTurnId === targetTurnId;
+          };
+
           res.writeHead(200, {
             "content-type": "application/x-ndjson; charset=utf-8",
             "cache-control": "no-cache",
             connection: "keep-alive",
           });
-          for (const ev of rec.events) {
+          let targetSettled = false;
+          for (const ev of rec.events.slice(startSlice)) {
+            if (!shouldForwardEvent(ev)) continue;
             res.write(`${JSON.stringify(ev)}\n`);
+            if (shouldCloseOnEvent(ev)) {
+              targetSettled = true;
+              break;
+            }
           }
-          const isSessionBoundary = (t: string) =>
-            t === "session.waiting" || t === "session.completed" || t === "session.failed";
-          if (rec.status !== "running" && !sessionQueues.has(rec.id)) {
+          if (targetSettled) {
+            res.end();
+            return;
+          }
+          const pendingStillQueued =
+            pendingTurnId !== undefined &&
+            (rec.pendingTurns ?? []).some((item) => item.id === pendingTurnId);
+          if (rec.status !== "running" && !sessionQueues.has(rec.id) && !pendingStillQueued) {
             res.end();
             return;
           }
@@ -1917,8 +2098,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             closers.add(finish);
             const unsub = sessions.subscribe(rec.id, (ev) => {
               if (closed) return;
+              if (!shouldForwardEvent(ev)) return;
               res.write(`${JSON.stringify(ev)}\n`);
-              if (isSessionBoundary(ev.type)) {
+              if (shouldCloseOnEvent(ev)) {
                 finish();
               }
             });
@@ -1975,9 +2157,24 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             await sendWebResponse(res, new Response("not found", { status: 404 }));
             return;
           }
-          const body = (await webReq.json().catch(() => ({}))) as { message?: string };
-          enqueueSessionTurn(rec, body.message ?? "", { auth: sessionAuth });
-          await sendWebResponse(res, Response.json({ sessionId: rec.id, status: "accepted" }));
+          const body = (await webReq.json().catch(() => ({}))) as {
+            message?: string;
+            turnPolicy?: "cancel" | "queue" | "steer" | "reject";
+          };
+          const fromEventIndex = (rec.eventOffset ?? 0) + rec.events.length;
+          const pendingTurnId = enqueueSessionTurn(rec, body.message ?? "", {
+            auth: sessionAuth,
+            turnPolicy: body.turnPolicy,
+          });
+          await sendWebResponse(
+            res,
+            Response.json({
+              sessionId: rec.id,
+              status: "accepted",
+              fromEventIndex,
+              ...(pendingTurnId !== undefined ? { pendingTurnId } : {}),
+            }),
+          );
           return;
         }
       }

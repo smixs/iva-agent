@@ -53,6 +53,7 @@ export interface StoredSessionRecord {
   channelState: Record<string, unknown>;
   messages: ModelMessage[];
   events: MessageStreamEvent[];
+  eventOffset?: number;
   compaction: SessionCompactionState;
   pendingTurns?: PendingTurn[];
   pendingInputs?: PendingInputRequest[];
@@ -77,6 +78,7 @@ export class SessionManager {
   private readonly continuationsFile: string;
   private readonly cache = new Map<string, StoredSessionRecord>();
   private readonly activeTurns = new Map<string, ActiveTurnRuntime>();
+  private readonly activeCompactions = new Map<string, AbortController>();
   private readonly subscribers = new Map<string, Set<(ev: MessageStreamEvent) => void>>();
   private continuations: Record<string, string> = {};
 
@@ -158,11 +160,19 @@ export class SessionManager {
       events: [],
       compaction: { compactionEpoch: 0 },
     };
-    this.cache.set(id, record);
     this.save(record);
+    this.cache.set(id, record);
     if (input.continuationToken) {
+      const prev = this.continuations[input.continuationToken];
       this.continuations[input.continuationToken] = id;
-      this.saveContinuations();
+      try {
+        this.saveContinuations();
+      } catch (error) {
+        if (prev === undefined) delete this.continuations[input.continuationToken];
+        else this.continuations[input.continuationToken] = prev;
+        this.cache.delete(id);
+        throw error;
+      }
     }
     return record;
   }
@@ -189,6 +199,8 @@ export class SessionManager {
     if (record.status === "reset") return;
     record.updatedAt = new Date().toISOString();
     if (record.events.length > MAX_STORED_EVENTS) {
+      const dropped = record.events.length - MAX_STORED_EVENTS;
+      record.eventOffset = (record.eventOffset ?? 0) + dropped;
       record.events = record.events.slice(-MAX_STORED_EVENTS);
     }
     const durableCompaction: SessionCompactionState = { ...record.compaction };
@@ -269,11 +281,28 @@ export class SessionManager {
     }
   }
 
+  beginCompaction(sessionId: string, abortController: AbortController): void {
+    this.activeCompactions.set(sessionId, abortController);
+  }
+
+  endCompaction(sessionId: string, abortController: AbortController): void {
+    if (this.activeCompactions.get(sessionId) === abortController) {
+      this.activeCompactions.delete(sessionId);
+    }
+  }
+
   cancelTurn(sessionId: string, expectedTurnId?: string): CancelTurnResult {
     const rec = this.get(sessionId);
     if (!rec) return { status: "no_active_session" };
     const active = this.activeTurns.get(sessionId);
-    if (!active) return { status: "no_active_turn" };
+    if (!active) {
+      const activeCompaction = expectedTurnId ? undefined : this.activeCompactions.get(sessionId);
+      if (activeCompaction) {
+        activeCompaction.abort(new Error("Compaction cancelled by user"));
+        return { status: "cancelling" };
+      }
+      return { status: "no_active_turn" };
+    }
     if (expectedTurnId && active.turnId !== expectedTurnId) {
       return { status: "already_settled", turnId: active.turnId };
     }
@@ -285,8 +314,14 @@ export class SessionManager {
   requestCompaction(sessionId: string): CompactSessionResult {
     const rec = this.get(sessionId);
     if (!rec) return { status: "no_active_session" };
+    const prev = rec.compaction.manualRequested;
     rec.compaction.manualRequested = true;
-    this.save(rec);
+    try {
+      this.save(rec);
+    } catch (error) {
+      rec.compaction.manualRequested = prev;
+      throw error;
+    }
     return { status: "accepted" };
   }
 
@@ -303,8 +338,15 @@ export class SessionManager {
       ...(input.state !== undefined ? { state: { ...input.state } } : {}),
       enqueuedAt: new Date().toISOString(),
     };
+    const prevPending = record.pendingTurns;
     record.pendingTurns = [...(record.pendingTurns ?? []), entry];
-    this.save(record);
+    try {
+      this.save(record);
+    } catch (error) {
+      if (prevPending === undefined) delete record.pendingTurns;
+      else record.pendingTurns = prevPending;
+      throw error;
+    }
     return entry;
   }
 

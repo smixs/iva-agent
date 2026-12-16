@@ -45,12 +45,20 @@ const receiptKey = (row: Receipt) =>
     row.preview ?? null,
   ]);
 
-function readMain(path: string): Receipt[] {
+function readMainStrict(path: string): Receipt[] {
   try {
     return index.parse(JSON.parse(readFileSync(path, "utf8")));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-      console.warn("telegram: cannot read background reply index");
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+function readMain(path: string): Receipt[] {
+  try {
+    return readMainStrict(path);
+  } catch {
+    console.warn("telegram: cannot read background reply index");
     return [];
   }
 }
@@ -93,10 +101,11 @@ function mergeRows(mainRows: Receipt[], spilledRows: Receipt[]): Receipt[] {
 }
 
 function read(path: string): Receipt[] {
-  return mergeRows(
-    readMain(path),
-    readSpool(path).map(({ row }) => row),
-  );
+  // Read spool before main so concurrent compaction (write main -> unlink spool)
+  // leaves every durable receipt visible in at least one of the two reads.
+  const spooled = readSpool(path).map(({ row }) => row);
+  const main = readMain(path);
+  return mergeRows(main, spooled);
 }
 
 const sleep = (ms: number) =>
@@ -141,7 +150,7 @@ async function compactReceipts(
   if (!lock) throw new Error("busy");
   try {
     const spooled = readSpool(path);
-    const rows = mergeRows(readMain(path), [
+    const rows = mergeRows(readMainStrict(path), [
       ...spooled.map(({ row }) => row),
       ...extraRows,
     ]);

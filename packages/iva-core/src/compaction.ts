@@ -216,9 +216,16 @@ function splitOlderAndTail(
   messages: readonly ModelMessage[],
   tailBudgetTokens = TAIL_TARGET_TOKENS,
   alignTailToUser = false,
+  protectedTailStartIndex?: number,
 ): { older: ModelMessage[]; tail: ModelMessage[] } {
-  if (messages.length <= 1) {
-    return { older: [...messages], tail: [] };
+  const maxSplitIdx =
+    protectedTailStartIndex === undefined
+      ? messages.length
+      : Math.max(0, Math.min(messages.length, protectedTailStartIndex));
+  if (messages.length <= 1 || maxSplitIdx === 0) {
+    return protectedTailStartIndex !== undefined
+      ? { older: [], tail: [...messages] }
+      : { older: [...messages], tail: [] };
   }
   let tailTokens = 0;
   let splitIdx = messages.length;
@@ -230,10 +237,13 @@ function splitOlderAndTail(
     tailTokens += msgTokens;
     splitIdx = i;
   }
+  if (splitIdx > maxSplitIdx) {
+    splitIdx = maxSplitIdx;
+  }
   while (splitIdx > 0 && messages[splitIdx]?.role === "tool") {
     splitIdx--;
   }
-  if (splitIdx === 0 && messages.length > 2) {
+  if (splitIdx === 0 && messages.length > 2 && protectedTailStartIndex === undefined) {
     splitIdx = Math.max(1, Math.floor(messages.length / 2));
     while (splitIdx < messages.length - 1 && messages[splitIdx]?.role === "tool") {
       splitIdx++;
@@ -248,10 +258,10 @@ function splitOlderAndTail(
       splitIdx = candidate;
     } else {
       let forward = splitIdx;
-      while (forward < messages.length && messages[forward]?.role !== "user") {
+      while (forward < maxSplitIdx && messages[forward]?.role !== "user") {
         forward++;
       }
-      splitIdx = forward;
+      splitIdx = Math.min(forward, maxSplitIdx);
     }
   }
   return {
@@ -447,6 +457,7 @@ export async function compactMessages(input: {
   readonly allowPruneOnly?: boolean;
   readonly appendResumptionGuard?: boolean;
   readonly alignTailToUser?: boolean;
+  readonly protectedTailStartIndex?: number;
   readonly threshold?: number;
   readonly lastKnownInputTokens?: number;
   readonly lastKnownPromptMessageCount?: number;
@@ -476,6 +487,7 @@ export async function compactMessages(
         readonly allowPruneOnly?: boolean;
         readonly appendResumptionGuard?: boolean;
         readonly alignTailToUser?: boolean;
+        readonly protectedTailStartIndex?: number;
         readonly threshold?: number;
         readonly lastKnownInputTokens?: number;
         readonly lastKnownPromptMessageCount?: number;
@@ -516,6 +528,7 @@ export async function compactMessages(
     readonly allowPruneOnly?: boolean;
     readonly appendResumptionGuard?: boolean;
     readonly alignTailToUser?: boolean;
+    readonly protectedTailStartIndex?: number;
     readonly threshold?: number;
     readonly lastKnownInputTokens?: number;
     readonly lastKnownPromptMessageCount?: number;
@@ -563,6 +576,7 @@ export async function compactMessages(
     input.messages,
     input.tailBudgetTokens,
     input.alignTailToUser === true,
+    input.protectedTailStartIndex,
   );
   if (older.length === 0) {
     return {
@@ -660,9 +674,18 @@ export async function compactMessages(
   };
 
   let kept = [...tail];
+  const minProtectedTailCount =
+    input.protectedTailStartIndex === undefined
+      ? 0
+      : Math.max(0, input.messages.length - Math.max(0, input.protectedTailStartIndex));
   let nextMessages = withResumptionGuard([...summaryHead, ...kept]);
   if (!allowFallback && input.threshold !== undefined) {
     while (estimateTokens(nextMessages) + Math.max(0, input.systemTokens ?? 0) > input.threshold) {
+      if (minProtectedTailCount > 0 && kept.length <= minProtectedTailCount) {
+        // Never discard unread messages of the current turn; keep the compacted older prefix
+        // as long as the checkpoint genuinely reduced the older part (checked right below).
+        break;
+      }
       if (kept.length === 0 || kept[0]?.role === "user") {
         return {
           summary: "",

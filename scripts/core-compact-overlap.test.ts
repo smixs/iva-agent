@@ -199,20 +199,18 @@ test("SingleCompactionPerSession: /compact ждёт фоновую свёртк�
     assert.equal(fx.ctrl.maxActiveCompactions, 1, "compactions overlap");
 
     releaseOne(fx.ctrl);
-    await waitFor(
-      () => fx.ctrl.compactionStarts >= 2,
-      "manual compaction after background settlement",
-    );
-    assert.equal(
-      fx.ctrl.maxActiveCompactions,
-      1,
-      "SingleCompactionPerSession: manual compaction may start only after the background one settles",
-    );
-
-    releaseOne(fx.ctrl);
     const compactResult = await compactPromise;
     assert.equal(compactResult.status, "compacted");
+    assert.equal(
+      fx.ctrl.compactionStarts,
+      1,
+      "manual /compact applies the settled background checkpoint without a redundant second summarizer pass",
+    );
     assert.equal(fx.ctrl.maxActiveCompactions, 1);
+    assert.ok(
+      JSON.stringify(record.messages).includes("COMPACT-OVERLAP-SUMMARY"),
+      "background checkpoint summary is applied to session history",
+    );
   } finally {
     releaseAll(fx.ctrl);
     if (compactPromise) await compactPromise.catch(() => undefined);

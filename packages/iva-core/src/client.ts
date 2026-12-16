@@ -1,4 +1,4 @@
-import type { CompactSessionResult, MessageStreamEvent } from "./types.ts";
+import type { CompactSessionResult, MessageStreamEvent, TurnPolicy } from "./types.ts";
 import { failedTurnOutcome, outcomeFromFinalText, readTurnOutcome, type TurnOutcome } from "./turn-outcome.ts";
 
 export type { MessageStreamEvent, TurnOutcome };
@@ -38,7 +38,7 @@ export interface AttachedSession {
   readonly state: { readonly sessionId: string; readonly status?: string };
   send(
     message: string,
-    options?: { readonly signal?: AbortSignal },
+    options?: { readonly signal?: AbortSignal; readonly turnPolicy?: TurnPolicy },
   ): Promise<StreamHandle>;
   cancel(options?: {
     readonly tasks?: boolean;
@@ -242,7 +242,11 @@ export class Client {
     return parsed;
   }
 
-  private makeLazyStreamHandle(sessionId: string, signal?: AbortSignal): StreamHandle {
+  private makeLazyStreamHandle(
+    sessionId: string,
+    signal?: AbortSignal,
+    streamCursor?: { readonly fromEventIndex?: number; readonly pendingTurnId?: string },
+  ): StreamHandle {
     const encoded = encodeURIComponent(sessionId);
     const buildHeaders = (extra?: Record<string, string>) => this.buildHeaders(extra);
     const getFetch = () => this.getFetch();
@@ -263,7 +267,19 @@ export class Client {
     async function* iterate(): AsyncGenerator<MessageStreamEvent> {
       const headers = await buildHeaders({ accept: "application/x-ndjson, text/event-stream" });
       delete headers["content-type"];
-      const res = await getFetch()(`${host}/eve/v1/session/${encoded}/stream`, {
+      const params = new URLSearchParams();
+      if (
+        streamCursor?.fromEventIndex !== undefined &&
+        Number.isInteger(streamCursor.fromEventIndex) &&
+        streamCursor.fromEventIndex >= 0
+      ) {
+        params.set("fromEventIndex", String(streamCursor.fromEventIndex));
+      }
+      if (streamCursor?.pendingTurnId) {
+        params.set("pendingTurnId", streamCursor.pendingTurnId);
+      }
+      const query = params.size > 0 ? `?${params.toString()}` : "";
+      const res = await getFetch()(`${host}/eve/v1/session/${encoded}/stream${query}`, {
         method: "GET",
         headers,
         signal: streamSignal,
@@ -287,7 +303,8 @@ export class Client {
           for await (const ev of iterate()) {
             if (ev.type !== "turn.completed" && ev.type !== "turn.failed" && ev.type !== "turn.cancelled") continue;
             lastStatus = ev.type === "turn.completed" ? "completed" : ev.type === "turn.failed" ? "failed" : "cancelled";
-            outcome ??= readTurnOutcome(ev.data?.outcome) ??
+            outcome =
+              readTurnOutcome(ev.data?.outcome) ??
               failedTurnOutcome("the turn ended without its core outcome", { cancelled: ev.type === "turn.cancelled" });
           }
           outcome ??= failedTurnOutcome("the event stream ended before the turn outcome");
@@ -310,12 +327,17 @@ export class Client {
       id: sessionId,
       state: { sessionId },
       send: async (message, opts) => {
-        await this.requestJson(`/eve/v1/session/${encoded}/send`, {
+        const data = (await this.requestJson(`/eve/v1/session/${encoded}/send`, {
           method: "POST",
-          body: { message },
+          body: { message, turnPolicy: opts?.turnPolicy },
           signal: opts?.signal,
-        });
-        return this.makeLazyStreamHandle(sessionId, opts?.signal);
+        })) as { readonly fromEventIndex?: unknown; readonly pendingTurnId?: unknown } | undefined;
+        const fromEventIndex =
+          typeof data?.fromEventIndex === "number" && Number.isInteger(data.fromEventIndex)
+            ? data.fromEventIndex
+            : undefined;
+        const pendingTurnId = typeof data?.pendingTurnId === "string" ? data.pendingTurnId : undefined;
+        return this.makeLazyStreamHandle(sessionId, opts?.signal, { fromEventIndex, pendingTurnId });
       },
       cancel: async (opts) => {
         const res = (await this.requestJson(`/eve/v1/session/${encoded}/cancel`, {
@@ -404,15 +426,26 @@ export class Client {
       method: "POST",
       body: { message: input.message },
       signal,
-    })) as { readonly sessionId?: string } | undefined;
+    })) as
+      | {
+          readonly sessionId?: string;
+          readonly fromEventIndex?: unknown;
+          readonly pendingTurnId?: unknown;
+        }
+      | undefined;
     const sessionId = typeof data?.sessionId === "string" ? data.sessionId : "";
     if (!sessionId) {
       throw new ClientError("Server returned no sessionId on session create", 500, data);
     }
+    const fromEventIndex =
+      typeof data?.fromEventIndex === "number" && Number.isInteger(data.fromEventIndex)
+        ? data.fromEventIndex
+        : undefined;
+    const pendingTurnId = typeof data?.pendingTurnId === "string" ? data.pendingTurnId : undefined;
     const session = this.attachSession(sessionId);
     return {
       session,
-      response: this.makeLazyStreamHandle(sessionId),
+      response: this.makeLazyStreamHandle(sessionId, undefined, { fromEventIndex, pendingTurnId }),
     };
   }
 }
