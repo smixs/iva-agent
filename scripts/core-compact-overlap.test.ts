@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startIvaServer } from "eve/core/server";
+import { applyPendingBackgroundCheckpoint } from "eve/core/tool-loop";
+import fc from "fast-check";
 
 const BEARER = "compact-overlap-test";
 const big = (tag: string, len = 3_300): string =>
@@ -32,10 +34,12 @@ const model = {
     ctrl.activeCompactions += 1;
     ctrl.maxActiveCompactions = Math.max(ctrl.maxActiveCompactions, ctrl.activeCompactions);
     const text = await new Promise((resolve) => {
-      ctrl.pendingReleases.push(() => {
+      const release = () => {
         ctrl.activeCompactions -= 1;
         resolve("COMPACT-OVERLAP-SUMMARY");
-      });
+      };
+      if (ctrl.releaseImmediately) release();
+      else ctrl.pendingReleases.push(release);
     });
     return {
       content: [{ type: "text", text }],
@@ -85,6 +89,7 @@ interface CompactControl {
   activeCompactions: number;
   maxActiveCompactions: number;
   pendingReleases: Array<() => void>;
+  releaseImmediately?: boolean;
 }
 
 function releaseOne(ctrl: CompactControl): void {
@@ -216,4 +221,103 @@ test("SingleCompactionPerSession: /compact ждёт фоновую свёртк�
     if (compactPromise) await compactPromise.catch(() => undefined);
     await fx.close();
   }
+});
+
+test("manual /compact reuses only a full-history background summary for the current history", async () => {
+  const fx = await startFixture();
+  fx.ctrl.releaseImmediately = true;
+  try {
+    const authHeaders = {
+      authorization: `Bearer ${BEARER}`,
+      "content-type": "application/json",
+    };
+    for (const exactHistory of [true, false]) {
+      const record = fx.srv.sessions.create({ channelKind: "http" });
+      record.messages.push({
+        role: "assistant",
+        content: big("large answer", 12_000),
+      });
+      record.compaction.pendingSummary = "BACKGROUND-COVERS-EVERY-MESSAGE";
+      record.compaction.pendingCompactedCount = record.messages.length;
+      record.compaction.pendingAtMessageCount = exactHistory
+        ? record.messages.length
+        : 2;
+      fx.srv.sessions.save(record);
+
+      const before = fx.ctrl.compactionStarts;
+      const res = await fetch(
+        `${fx.base}/eve/v1/session/${encodeURIComponent(record.id)}/compact`,
+        { method: "POST", headers: authHeaders, body: "{}" },
+      );
+      assert.equal(res.status, 200);
+      const result = (await res.json()) as {
+        status: string;
+        retainedMessageCount: number;
+      };
+      assert.equal(result.status, "compacted");
+      assert.equal(fx.ctrl.compactionStarts - before, exactHistory ? 0 : 1);
+      assert.equal(
+        JSON.stringify(record.messages).includes(
+          "BACKGROUND-COVERS-EVERY-MESSAGE",
+        ),
+        exactHistory,
+      );
+      assert.equal(result.retainedMessageCount, 0);
+      assert.equal(record.compaction.pendingSummary, undefined);
+    }
+  } finally {
+    releaseAll(fx.ctrl);
+    await fx.close();
+  }
+});
+
+test("the settled full-history summary never crosses an automatic or stale boundary", () => {
+  fc.assert(
+    fc.property(fc.integer({ min: 1, max: 40 }), (length) => {
+      const messages = Array.from({ length }, (_, i) => ({
+        role: "assistant" as const,
+        content: `answer ${String(i)}`,
+      }));
+      const ready = () => ({
+        compactionEpoch: 0,
+        pendingSummary: "settled summary",
+        pendingCompactedCount: length,
+        pendingAtMessageCount: length,
+      });
+      assert.equal(
+        applyPendingBackgroundCheckpoint(messages, ready(), 0),
+        messages,
+      );
+      assert.equal(
+        applyPendingBackgroundCheckpoint(
+          messages,
+          { ...ready(), pendingAtMessageCount: length + 1 },
+          0,
+          undefined,
+          undefined,
+          { allowFullHistory: true },
+        ),
+        messages,
+      );
+      assert.equal(
+        applyPendingBackgroundCheckpoint(messages, ready(), 0, undefined, length - 1, {
+          allowFullHistory: true,
+        }),
+        messages,
+      );
+      const state = ready();
+      const compacted = applyPendingBackgroundCheckpoint(
+        messages,
+        state,
+        0,
+        undefined,
+        undefined,
+        { allowFullHistory: true },
+      );
+      assert.notEqual(compacted, messages);
+      assert.ok(JSON.stringify(compacted).includes("settled summary"));
+      assert.equal(state.compactionEpoch, 1);
+      assert.equal(state.pendingSummary, undefined);
+    }),
+  );
 });

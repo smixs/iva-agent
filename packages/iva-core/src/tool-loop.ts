@@ -58,11 +58,17 @@ export function applyPendingBackgroundCheckpoint(
   systemTokens: number,
   onSaveState?: (messages?: ModelMessage[]) => void,
   maxCompactedCount?: number,
+  options: { allowFullHistory?: boolean } = {},
 ): ModelMessage[] {
+  // Only explicit manual compaction can consume the final message, and
+  // only when the settled background summary was made for this history.
+  const fullHistoryAllowed =
+    options.allowFullHistory === true && compaction.pendingAtMessageCount === messages.length;
+  const tailLimit = messages.length - (fullHistoryAllowed ? 0 : 1);
   const limit =
     maxCompactedCount === undefined
-      ? messages.length - 1
-      : Math.min(messages.length - 1, Math.max(0, maxCompactedCount));
+      ? tailLimit
+      : Math.min(tailLimit, Math.max(0, maxCompactedCount));
   if (
     !compaction.pendingSummary ||
     !compaction.pendingCompactedCount ||
