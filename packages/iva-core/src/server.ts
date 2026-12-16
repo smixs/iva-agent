@@ -858,7 +858,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         });
       }
       if (!hasToolResult(record, pending)) {
-        const toolMsg: ModelMessage = {
+        record.messages.push({
           role: "tool",
           content: [
             {
@@ -868,19 +868,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
               output: { type: "json", value: answerOutput(pending) },
             },
           ],
-        };
-        const callIdx = record.messages.findIndex((msg) =>
-          extractToolCallIdsFromMessage(msg).includes(pending.callId),
-        );
-        if (callIdx >= 0) {
-          let insertAt = callIdx + 1;
-          while (insertAt < record.messages.length && record.messages[insertAt]?.role === "tool") {
-            insertAt += 1;
-          }
-          record.messages.splice(insertAt, 0, toolMsg);
-        } else {
-          record.messages.push(toolMsg);
-        }
+        });
       }
     }
     repairInterleavedToolMessages(record.messages);

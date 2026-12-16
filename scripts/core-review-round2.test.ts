@@ -560,6 +560,37 @@ test("Критические дефекты #1, #3, #4, #5, #7 (ревью 4c70c
         false,
         "onSaveState failure must roll back record.messages before endTurn saves",
       );
+
+      // Atomicity check (kills M27): failing the 2nd post-model write on an ask_question turn
+      // must NEVER leave ask-call-1 in disk messages without pendingInputs.
+      const atom = fresh("question");
+      const atomPath = join(sessionsDir, `${atom.id}.json`);
+      let postModelWrites = 0;
+      fs.renameSync = function (a, b) {
+        if (String(b) === atomPath && prompts.length === 1) {
+          postModelWrites += 1;
+          if (postModelWrites === 2) {
+            throw Object.assign(new Error("second post-model save eio"), { code: "EIO" });
+          }
+        }
+        return originalRename(a, b);
+      };
+      syncBuiltinESMExports();
+      try {
+        await post(atom, "Atomic question");
+        await idle(atom, 1);
+      } finally {
+        fs.renameSync = originalRename;
+        syncBuiltinESMExports();
+      }
+      const atomDisk = disk(atom);
+      const hasAskCall = JSON.stringify(atomDisk.messages).includes("ask-call-1");
+      const hasPendingInput = (atomDisk.pendingInputs?.length ?? 0) > 0;
+      assert.equal(
+        hasAskCall,
+        hasPendingInput,
+        "Disk must persist ask_question tool-call and pendingInputs atomically (both or neither)",
+      );
     });
 
     await t.test("#7: обрыв стрима внутри того же шага после выполнения инструмента сохраняет квитанцию в историю", async () => {
