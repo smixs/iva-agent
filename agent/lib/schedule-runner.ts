@@ -611,7 +611,7 @@ function logOutcome(o: ResolvedOptions, outcome: SpawnOutcome): void {
 // Ребёнок, который не смог взять рабочий замок, честно сообщает об этом строкой и выходит
 // нулём: запуск состоялся, но работы в нём не было. Такой пустой успех не является фактом
 // успеха и не может закрыть провал прогона, который работу делал.
-const NO_WORK_SUCCESS_LINE = "another run holds the lock, skipped";
+export const NO_WORK_SUCCESS_LINE = "another run holds the lock, skipped";
 
 function childWorked(outcome: SpawnOutcome): boolean {
   return !(
