@@ -90,12 +90,20 @@ function applyPendingBackgroundCheckpoint(
   return nextMessages;
 }
 
-async function waitForInFlightBackgroundCompaction(
+export function hasInFlightBackgroundCompaction(sessionId: string): boolean {
+  return activeBackgroundCompactions.has(sessionId);
+}
+
+export async function waitForInFlightBackgroundCompaction(
   sessionId: string,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<void> {
   const inflight = activeBackgroundCompactions.get(sessionId);
-  if (!inflight || signal.aborted) return;
+  if (!inflight || signal?.aborted) return;
+  if (!signal) {
+    await inflight.catch(() => undefined);
+    return;
+  }
   let onAbort: (() => void) | undefined;
   const aborted = new Promise<void>((resolve) => {
     onAbort = () => resolve();

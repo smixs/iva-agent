@@ -60,6 +60,8 @@ import {
   buildModelFailurePayload,
   classifyModelCallError,
   runToolLoop,
+  hasInFlightBackgroundCompaction,
+  waitForInFlightBackgroundCompaction,
   type PendingToolInputCall,
   type ToolLoopStepModel,
 } from "./tool-loop.ts";
@@ -1361,6 +1363,29 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     return enqueueSessionOp(sessionId, async (): Promise<CompactSessionResult> => {
       const record = sessions.get(sessionId);
       if (!record || record.status === "reset") {
+        return { status: "no_active_session" };
+      }
+
+      const recordIsActive = (): boolean => {
+        const current = sessions.get(sessionId);
+        return current === record && current?.status !== "reset";
+      };
+      while (
+        record.compaction.backgroundInFlight === true ||
+        hasInFlightBackgroundCompaction(record.id)
+      ) {
+        await waitForInFlightBackgroundCompaction(record.id);
+        if (!recordIsActive()) {
+          return { status: "no_active_session" };
+        }
+        if (
+          record.compaction.backgroundInFlight === true &&
+          !hasInFlightBackgroundCompaction(record.id)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
+      if (!recordIsActive()) {
         return { status: "no_active_session" };
       }
 
