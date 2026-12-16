@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.5.18] - 2026-12-16
+
+- 💬 **Уточнения в Telegram сохраняют порядок**. Если Ива задала вопрос, другие сообщения в очереди дождутся вашего ответа. Ответить можно кнопкой или текстом. When Iva asks a question, you can tap a button or type your answer. Iva then picks up the messages waiting in the queue.
+- 🧭 **Сжатием диалога можно управлять**. Команда `/compact` использует уже начатое фоновое сжатие. Если вы ответили во время сжатия, Ива сохранит ответ. Остановить сжатие можно через `/cancel`. `/compact` reuses a summary already in progress and keeps replies that arrive while Iva is summarizing. Use `/cancel` to stop it.
+- 🔄 **Иве проще продолжить после обрыва связи**. Ива сохраняет результаты выполненных шагов. Если связь с моделью оборвалась, она также восстанавливает из истории хода результаты инструментов Antigravity. Iva saves completed steps and can recover Antigravity tool results from the current turn when the model connection drops.
+- ⏰ **Напоминания продолжаются с сохранённого места**. Ива запоминает, какие источники уже просмотрела, и использует этот прогресс при следующем запуске. Устранён повторный запуск одного задания по расписанию. Iva keeps track of the sources it has checked. Scheduled tasks also avoid overlapping runs for the same trigger.
+- ⚡ **Подключения занимают меньше места в диалоге**. Ива загружает описания инструментов MCP по мере необходимости. Исправили подсчёт токенов из кэша и повторное использование контекста в Codex. Iva loads MCP tool descriptions on demand. This release also improves prompt reuse in Codex and fixes cached token counts.
+- 🔌 **Плагины могут менять стиль ответа**. Доверенные плагины могут подсказывать модели стиль и обрабатывать текст перед отправкой. В меню плагинов кнопка «Назад» возвращает на прежнюю страницу. Trusted plugins can suggest a response style and edit outgoing text. The Back button in the Plugins menu returns you to the same page.
+- 📎 **Пересланные фотографии сохраняют источник**. Ива учитывает подпись и ссылку на исходный пост. Ответы на уведомления Brief и Watch точнее связаны с исходным сообщением. Iva can use the caption and link to the original post. Replies to Brief and Watch notifications also keep their original context.
+- 📋 **Подтверждения внешних действий**. Ива сверяет отметку подтверждения перед выполнением поручения и распознаёт уже выполненные операции в журнале версии 0.5.17. Iva checks the confirmation record when carrying out a request and recognizes completed operations recorded by 0.5.17.
+- 🛠️ **Подключение Google и установка на macOS**. Исправили обработку ссылок при входе в Google и повторный запуск входа. На macOS 14 установщик может использовать `flock`, если нет `lockf`. Fixed Google sign-in links and retries. The installer can use `flock` on macOS 14 when `lockf` is unavailable.
+- 📚 **Изменения в Vault**. Ива ставит одновременные изменения карточек в очередь. При `IVA_VAULT_BACKUP=off` она пропускает создание удалённого репозитория. Iva queues concurrent card edits and skips remote repository creation when `IVA_VAULT_BACKUP=off`.
+- 🧩 **Настройки моделей**. `/model` показывает фоновую модель. В OpenRouter и у своего провайдера можно включить передачу предыдущих рассуждений через `OPENROUTER_REPLAY_REASONING` и `CUSTOM_REPLAY_REASONING`. `/model` shows the background model. OpenRouter and custom providers can opt in to reasoning replay with `OPENROUTER_REPLAY_REASONING` and `CUSTOM_REPLAY_REASONING`.
+
 ## [0.5.17] - 2026-12-12
 
 - 🧠 **GPT-6.3 Astra по подписке ChatGPT**: Ива запрашивает каталог как Codex 0.177.1, и `gpt-6.3-astra` появляется в `/model` и `iva config`, если модель доступна в подписке. GPT-6.3 Astra is available in the live `/model` and `iva config` lists when your ChatGPT subscription offers it.

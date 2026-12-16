@@ -198,7 +198,19 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.17 · 12.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.18 · 16.12.2026 — expand the latest releases</b></summary>
+
+### 16.12.2026
+
+#### v0.5.18
+
+- 💬 **Queued messages wait for your reply**. When Iva asks a question, you can tap a button or type your answer. Iva then picks up the messages waiting in the queue.
+- 🧭 **More control over long conversations**. `/compact` reuses a summary already in progress and keeps replies that arrive while Iva is summarizing. Use `/cancel` to stop it.
+- 🔄 **Fewer repeated steps after a connection drops**. Iva saves completed steps and can recover Antigravity tool results from the current turn when the model connection drops.
+- ⏰ **Reminders can resume from saved progress**. Iva keeps track of the sources it has checked. Scheduled tasks also avoid overlapping runs for the same trigger.
+- ⚡ **Connected tools use less context**. Iva loads MCP tool descriptions on demand. This release also improves prompt reuse in Codex and fixes cached token counts.
+- 🔌 **Plugins can shape replies**. Trusted plugins can suggest a response style and edit outgoing text. The Back button in the Plugins menu returns you to the same page.
+- 📎 **Forwarded photos keep their source**. Iva can use the caption and link to the original post. Replies to Brief and Watch notifications also keep their original context.
 
 ### 12.12.2026
 
