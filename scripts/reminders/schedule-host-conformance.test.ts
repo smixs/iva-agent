@@ -114,7 +114,15 @@ void test("ScheduleHost OneTextPerFiring: тик B после паузы не з
   await second;
   release();
   await first;
-  await sleep(100);
+  let row = (await list()).find((candidate) => candidate.id === "mama");
+  for (
+    let attempt = 0;
+    attempt < 300 && row?.delivered === null && row?.error === null;
+    attempt++
+  ) {
+    await sleep(10);
+    row = (await list()).find((candidate) => candidate.id === "mama");
+  }
 
   assert.deepEqual(
     calls,
@@ -122,7 +130,6 @@ void test("ScheduleHost OneTextPerFiring: тик B после паузы не з
     "на одно срабатывание запущен ровно один ход",
   );
   assert.equal(texts.length, 1, "в чат ушёл ровно один текст");
-  const row = (await list()).find((candidate) => candidate.id === "mama");
   assert.equal(row?.delivered, true);
   assert.equal(row?.error, null);
 });
@@ -205,7 +212,7 @@ void test("ScheduleHost FailureClosedByWork: пустой успех без за
       import.meta.url,
     ),
   );
-  const timeoutMs = 1_500;
+  const timeoutMs = 3_000;
   const options = (mode?: string): RunScheduledJobOptions => ({
     name: "proactive",
     argv: [child, lockPath, ...(mode ? [mode] : [])],
@@ -244,6 +251,7 @@ void test("ScheduleHost FailureClosedByWork: пустой успех без за
     ok: boolean;
     error?: string | null;
   }>;
+  assert.equal(facts.length, 1, "пустой успех B не должен добавлять факт");
   const latest = facts.at(-1);
   assert.equal(
     latest?.ok,
@@ -251,6 +259,10 @@ void test("ScheduleHost FailureClosedByWork: пустой успех без за
     `последний факт обязан остаться провалом A, а не пустым успехом B: ${JSON.stringify(facts)}`,
   );
   assert.match(String(latest?.error), /SIGTERM/u);
+  const status = JSON.parse(readFileSync(statusPath, "utf8")) as {
+    proactive?: { lastSuccessAt?: number };
+  };
+  assert.equal(status.proactive?.lastSuccessAt, undefined);
 });
 
 async function runScheduledJobImport(

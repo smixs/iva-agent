@@ -9,8 +9,10 @@ description: Проверка TLA+ хозяина расписаний Ивы (s
 
 Ива держит четыре расписания (`agent/schedules/*.ts`). В eve их звал Nitro: срабатывание
 при живой задаче того же имени сливалось в неё, а задача жила до конца всех `waitUntil`.
-iva-core зовёт `run()` на каждом срабатывании и бросает `waitUntil`. Модель
-`specs/ScheduleHost.tla` проверяет оба хозяина (`Host = "eve"` и `"core"`) на двух дорожках:
+iva-core после T3519 держит по расписанию одну живую задачу до конца `run()` и всех
+`waitUntil`; срабатывание при живой задаче сливается в неё. Модель
+`specs/ScheduleHost.tla` проверяет текущий хозяин (`Host = "core"`), идеальный eve и
+исторический сломанный `oldCore` на двух дорожках:
 `Lane = "job"` — тик proactive (бронь `runScheduledJob`, замок `proactive.lock`, факт и
 after-failure), `Lane = "tick"` — секундный тик напоминаний (взятие строки, закрытие
 брошенного, тихий повтор, текст в чат).
@@ -25,11 +27,10 @@ after-failure), `Lane = "tick"` — секундный тик напоминан
 | `OneChildPerFiring` | У срабатывания один ход | Два хода модели на одно напоминание |
 | `OneTextPerFiring` | Текст срабатывания уходит в чат один раз | Владелец получает напоминание дважды |
 
-На коммите сверки iva-core держит `OneWorker` и `ClaimOnce`; `OneRunInFlight` и
-`OneTickInFlight` нарушены намеренно (изменение движка, вход 16 описи
-`docs/state-machines/ENGINE.md`); `FailureClosedByWork` (S2), `OneChildPerFiring` и
-`OneTextPerFiring` (S1) — находки, `docs/state-machines/findings/schedules.md`.
-Модель eve держит все семь.
+На коммите сверки текущий iva-core, как модель eve, держит все семь. Исторический
+`oldCore` (iva-core 75548b70 без слияния срабатываний, с поздней меткой `memory.firing` и
+фактом пустого успеха) оставлен сломанным вариантом S1/S2: он обязан нарушать
+`FailureClosedByWork`, `OneChildPerFiring` и `OneTextPerFiring`.
 
 ## Команда
 
@@ -43,28 +44,27 @@ specs/schedule-host-check.sh
 `PATH`, затем в `/opt/homebrew/opt/openjdk*/bin`.
 
 Итог зелёный, когда последняя строка `schedule-host-check: 16 ok, 0 failed`. Строки:
-`OK … no error` — инвариант держится; `CHANGE …` — ожидаемое нарушение обещания eve;
-`FINDING …` — ожидаемая находка на текущем коде; `OK … violated on the broken variant` —
+`OK … no error` — инвариант держится; `OK … violated on the broken variant` —
 сломанный вариант падает, значит инвариант умеет падать; `FAIL …` — ожидание не совпало
 (скрипт печатает лог TLC и выходит не нулём); `DRIFT since <коммит>` — файлы охвата
 изменились после коммита сверки.
 
 ## Охват и коммит сверки
 
-**Коммит сверки: `75548b70`** (код охвата тот же, что на `c3835f97`). eve — `951deb0c`,
+**Коммит сверки: `b314e83a`**. eve — `951deb0c`,
 Nitro 3.0.260610-beta вне git (`node_modules/nitro/dist/runtime/internal/task.mjs`).
 
 | Действие модели | Файл и функция |
 |---|---|
-| `Fire`, `TickStart` | `packages/iva-core/src/server.ts:1176-1193` (запуск croner, `void sched.run`, `waitUntil`); `packages/iva-core/src/schedules.ts`, `definitions.ts:94-99` (`defineSchedule`); eve — `schedule-task.ts:58-62`, `channel/schedule.ts:99-105`, `task.mjs:16-18` |
+| `Fire`, `TickStart` | `packages/iva-core/src/server.ts:1852-1888` (croner, слияние в `scheduleInFlight`, ожидание `run()` и `waitUntil`); `packages/iva-core/src/schedules.ts`, `definitions.ts:94-99` (`defineSchedule`); eve — `schedule-task.ts:58-62`, `channel/schedule.ts:99-105`, `task.mjs:16-18` |
 | `Admit`, `Skip` | `agent/lib/schedule-runner.ts` `admitUnderLock` (:379-452); `agent/lib/job-state.ts` `jobState` (:103) |
 | `Lock`, `Finish`, `Hang` | `scripts/proactive/tick.ts` замок `:1557-1564`, `LOCK_STALE_MS` `:89`, `LOCK_WAIT_MS` `:94`, `finally` `:1619`; `agent/lib/fs-atomic.ts` `inspectOccupiedLock` (:635, :655) |
 | `Kill` | `schedule-runner.ts` `watchChild` killTimer (:568-583) |
-| `Fact`, `Complete` | `schedule-runner.ts` `recordJobFact` (:614-645), `completeUnderLock` (:674-720); `agent/lib/job-facts.ts` `recordFact` (:250-264), `latestFact` (:323-341) |
+| `Fact`, `Complete` | `schedule-runner.ts` `recordJobFact` (:611-670, пустой успех без замка фактом не становится), `completeUnderLock` (:700-760); `agent/lib/job-facts.ts` `recordFact` (:250-264), `latestFact` (:323-341) |
 | `Advance` | `agent/lib/schedule-table.ts` `PROACTIVE_TICK_CRON` (:33), `PROACTIVE_TIMEOUT_MS` (:36), `REMINDER_TICK_CRON` (:28); `agent/schedules/proactive.ts:17-36`, `reminders.ts:16-35` |
 | `Due`, `Claim` | `agent/lib/reminder-tick.ts` `runReminderTick` (:383); `agent/lib/reminder-store.ts` `fireDue` (:1003-1050) |
-| `Close`, `Expire` | `reminder-tick.ts:406-408`; `reminder-store.ts` `closeAbandoned` (:1203-1222), `reminderPhase` (:1274-1292); `agent/lib/run-status.ts` `RUN_STALE_MS` (:446) |
-| `List`, `Dispatch` | `reminder-tick.ts:409`, `pendingAbandonedRetries` (:359-365), `fireRow` (:217-231), `retryAbandoned` (:296-354), `:426-428` |
+| `Close`, `Expire` | `reminder-tick.ts:523-526` (метка сразу за взятием), `:544-547`; `reminder-store.ts` `closeAbandoned` (:1203-1222), `reminderPhase` (:1274-1292); `agent/lib/run-status.ts` `RUN_STALE_MS` (:446) |
+| `List`, `Dispatch` | `reminder-tick.ts:548-549`, `pendingAbandonedRetries` (:359-365), `fireRow` (:264-291), `retryAbandoned` (:350-410), `:573-588` |
 | `KidSend`, `KidRecord` | `scripts/reminders/fire.ts` `fireRow` (:587-588), `retryAbandoned` (:718-747); `reminder-store.ts` `recordDelivery` (:1105-1128) |
 
 `jobs-watchdog` и `memory-night` в модель не входят: период сутки, срок брони 1 ч, хозяин на
@@ -83,7 +83,7 @@ Nitro 3.0.260610-beta вне git (`node_modules/nitro/dist/runtime/internal/task
 ## Затронул ли тебя этот код
 
 ```sh
-git diff --name-only 75548b70 HEAD -- packages/iva-core/src/server.ts packages/iva-core/src/schedules.ts \
+git diff --name-only b314e83a HEAD -- packages/iva-core/src/server.ts packages/iva-core/src/schedules.ts \
   packages/iva-core/src/definitions.ts agent/schedules agent/lib/schedule-runner.ts agent/lib/job-state.ts \
   agent/lib/job-facts.ts agent/lib/schedule-table.ts agent/lib/fs-atomic.ts agent/lib/reminder-tick.ts \
   agent/lib/reminder-store.ts agent/lib/run-status.ts scripts/proactive/tick.ts scripts/reminders/fire.ts
@@ -106,14 +106,12 @@ git diff --name-only 75548b70 HEAD -- packages/iva-core/src/server.ts packages/i
    есть в коде в том же порядке — это ошибка кода; отчитайся контрпримером словами кода, модель
    не ослабляй. Если какой-то шаг код сделать не может (порог другой, переход в коде неделим) —
    это ошибка модели: поправь действие и запиши ссылку.
-2. `FINDING` стал `FAIL` с «got none»: находку починили. Прогони воспроизведения
-   (`node docs/state-machines/findings/schedules/repro-falseclose.ts`,
-   `repro-closelive.ts`; без флага они ждут находку и выходят 1, когда её нет), переведи
-   конфиг находки в зелёные (ожидание `none`, вид `green` в скрипте) и отметь починку в
-   `docs/state-machines/findings/schedules.md`.
-3. `CHANGE` стал `FAIL` с «got none»: iva-core вернул слияние срабатываний. Сверь `Fire` и
-   `TickStart` с кодом: новый хозяин — это третий вариант `Host`, а не правка `eve`.
-4. Сломанный вариант стал зелёным: действие, которое он ломает, больше не связано с
+2. Зелёный конфиг находки стал красным: регрессия S1/S2. Пройди путь в коде и чини код,
+   не ослабляй инвариант. Контрольные воспроизведения — зелёный тест
+   `node --test scripts/reminders/schedule-host-conformance.test.ts --test-concurrency=1`;
+   старые `repro-*.ts` написаны свидетелями дефекта и без переписывания ожиданий не являются
+   позитивной проверкой.
+3. Сломанный вариант стал зелёным: действие, которое он ломает, больше не связано с
    инвариантом — модель разошлась с кодом.
 
 ## Обновить модель после намеренного изменения

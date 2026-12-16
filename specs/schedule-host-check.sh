@@ -1,9 +1,9 @@
 #!/bin/sh
 # ScheduleHost.tla под TLC: хозяин расписаний (eve/Nitro против iva-core croner) под тиком
 # proactive и секундным тиком напоминаний. Каждый конфиг — с ожиданием: none — без ошибок,
-# имя инварианта — TLC обязан нарушить именно его. Находки на текущем коде (S1, S2 в
-# docs/state-machines/findings/schedules.md) ожидаются красными и печатаются как FINDING.
-# Любое несовпадение ожидания — ненулевой выход. Прогон — секунды; тяжёлых конфигов нет.
+# имя инварианта — TLC обязан нарушить именно его. После T3519 закрытые находки S1/S2 на
+# текущем core ожидаются зелёными; oldCore — исторический сломанный
+# вариант и обязан оставаться красным. Любое несовпадение — ненулевой выход.
 set -u
 cd "$(dirname "$0")" || exit 2
 . ./tlc-result.sh || exit 2
@@ -16,7 +16,7 @@ if ! java -version >/dev/null 2>&1; then
 fi
 # Коммит сверки и охват — как в specs/skills/iva-verify-schedules/SKILL.md. Изменение файла
 # охвата после SYNC (включая незакоммиченное) печатается DRIFT: модель надо перечитать с кодом.
-SYNC=75548b70
+SYNC=b314e83a
 COVERED="packages/iva-core/src/server.ts packages/iva-core/src/schedules.ts packages/iva-core/src/definitions.ts
 agent/schedules/proactive.ts agent/schedules/reminders.ts agent/schedules/jobs-watchdog.ts agent/schedules/memory-night.ts
 agent/lib/schedule-runner.ts agent/lib/job-state.ts agent/lib/job-facts.ts agent/lib/schedule-table.ts agent/lib/fs-atomic.ts
@@ -58,19 +58,19 @@ check ScheduleHost-tick none green
 # Обещание eve: модель eve держит всё.
 check ScheduleHost-eve none green
 check ScheduleHost-eve-tick none green
-# Обещание eve, которого в iva-core нет, и его следствия (находки).
-check ScheduleHost-core-inflight OneRunInFlight change
-check ScheduleHost-core-tick-inflight OneTickInFlight change
-check ScheduleHost-core-falseclose FailureClosedByWork finding
-check ScheduleHost-core-twochildren OneChildPerFiring finding
-check ScheduleHost-core-twotexts OneTextPerFiring finding
+# Возвращённое обещание eve в текущем iva-core и закрытые находки: регрессии здесь зелёные.
+check ScheduleHost-core-inflight none green
+check ScheduleHost-core-tick-inflight none green
+check ScheduleHost-core-falseclose none green
+check ScheduleHost-core-twochildren none green
+check ScheduleHost-core-twotexts none green
 # Сломанные варианты: каждый инвариант обязан падать.
 check ScheduleHost-nolock OneWorker broken
 check ScheduleHost-splitclaim ClaimOnce broken
 check ScheduleHost-eve-nocoalesce OneRunInFlight broken
-check ScheduleHost-eve-nowait FailureClosedByWork broken
 check ScheduleHost-eve-tick-nowait OneTickInFlight broken
-check ScheduleHost-eve-tick-nocoalesce OneChildPerFiring broken
-check ScheduleHost-eve-tick-nowait-text OneTextPerFiring broken
+check ScheduleHost-oldcore-falseclose FailureClosedByWork broken
+check ScheduleHost-oldcore-twochildren OneChildPerFiring broken
+check ScheduleHost-oldcore-twotexts OneTextPerFiring broken
 echo "schedule-host-check: $ok ok, $failed failed"
 [ "$failed" -eq 0 ]

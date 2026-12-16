@@ -7,7 +7,7 @@ R280-B, задача T2341. Вопрос: держит ли iva-core обеща�
   (16 конфигов, ~15 с). Скилл сверки: `specs/skills/iva-verify-schedules/SKILL.md`.
 - Коммиты: eve — `951deb0c` (`eve/packages/eve/src/…`), Nitro 3.0.260610-beta — вне git
   (`node_modules/nitro/dist/runtime/internal/task.mjs`, тарбол npm `nitro@3.0.260610-beta`),
-  iva-core и Ива — `75548b70` (код тот же, что на `c3835f97` из описи ENGINE.md).
+  iva-core и Ива при разборе — `75548b70` (код тот же, что на `c3835f97` из описи ENGINE.md); сверка после починки — `b314e83a`.
 - Пути словами владельца прочитаны скиллом `/statechart`; вид и конфиги — `schedules/chart/`.
 
 ## Что обещал eve и что стало
@@ -17,15 +17,16 @@ eve запускал расписание задачей Nitro. Задача ж�
 `eve/packages/eve/src/channel/schedule.ts:99-105`), а срабатывание cron при живой задаче
 того же имени сливалось в неё: `runTask` отдавал её промис (`task.mjs:16-18`, `:37-43`).
 
-iva-core зовёт `run()` на каждом срабатывании и бросает `waitUntil`
-(`packages/iva-core/src/server.ts:1176-1193`). Само по себе это изменение, а не ошибка:
-модель показывает его как `CHANGE` (`OneRunInFlight`, `OneTickInFlight`). Ниже — две
-находки, где Ива опиралась на старое поведение.
+iva-core до T3519 звал `run()` на каждом срабатывании и бросал `waitUntil`. В T3519
+(`97485d3e`) хозяин вернул обещание eve: `packages/iva-core/src/server.ts:1852-1888` держит
+одну живую задачу расписания до конца `run()` и всех `waitUntil`. Ниже — две закрытые
+находки, где Ива опиралась на старое поведение; исторический контрпример сохранён в
+`Host = "oldCore"` как отрицательный свидетель.
 
 | # | Находка | Инвариант | Конфиг | Оценка |
 |---|---|---|---|---|
-| S2 | Пустой успех тика proactive в :30 закрывает провал по сроку | `FailureClosedByWork` | `specs/ScheduleHost-core-falseclose.cfg` | 4/10 |
-| S1 | Тик напоминаний, пришедший после паузы процесса, закрывает чужое взятое срабатывание: два хода, возможен дубль текста | `OneChildPerFiring`, `OneTextPerFiring` | `specs/ScheduleHost-core-twochildren.cfg`, `specs/ScheduleHost-core-twotexts.cfg` | 2/10 |
+| S2 (закрыто в T3519) | Пустой успех тика proactive в :30 закрывал провал по сроку | `FailureClosedByWork` | текущий `specs/ScheduleHost-core-falseclose.cfg`, свидетель `specs/ScheduleHost-oldcore-falseclose.cfg` | 4/10 |
+| S1 (закрыто в T3519) | Тик напоминаний, пришедший после паузы процесса, закрывал чужое взятое срабатывание: два хода, возможен дубль текста | `OneChildPerFiring`, `OneTextPerFiring` | текущие `specs/ScheduleHost-core-twochildren.cfg`, `specs/ScheduleHost-core-twotexts.cfg`; свидетели `specs/ScheduleHost-oldcore-twochildren.cfg`, `specs/ScheduleHost-oldcore-twotexts.cfg` | 2/10 |
 
 ## S2. Провал proactive по сроку закрывается прогоном, который не работал
 
@@ -34,7 +35,7 @@ iva-core зовёт `run()` на каждом срабатывании и бро
 дневной сторож (`agent/lib/open-failures.ts:35-51`, `scripts/lib/job-watchdog.ts:203-208`),
 владелец не узнаёт, что proactive завис.
 
-**Контрпример словами кода** (TLC, 11 шагов, `ScheduleHost-core-falseclose.cfg`):
+**Контрпример словами кода** (исторический TLC, 11 шагов, `ScheduleHost-oldcore-falseclose.cfg`):
 
 1. 00:00, cron `0,30 * * * *` (`agent/lib/schedule-table.ts:33`): croner зовёт `run()`
    (`server.ts:1180-1186`) → `runScheduledJob` (`agent/schedules/proactive.ts:19-35`);
@@ -95,10 +96,12 @@ node docs/state-machines/findings/schedules/repro-falseclose.ts --eve  # как 
 `факт: ok=true`, строка «РЕЗУЛЬТАТ: провал A закрыт «успехом» B…»; с `--eve` — один факт
 провала и «провал A открыт, как в eve». Оба запуска выходят 0, когда исход совпал с ожиданием.
 
-**Что починит** (не делалось: продуктовый код вне задачи). Вернуть в `server.ts` слияние по
-имени: держать промис `run()` вместе с `waitUntil` и не звать расписание, пока он не уладился,
-как `task.mjs:16-18`. Это закрывает и S1. Ивой можно закрыть только S2: срок брони считать
-`timeoutMs + killGraceMs` или не считать успехом выход по занятому замку.
+**Что починило** (T3519, `97485d3e`). `server.ts` снова сливает срабатывание в живую задачу
+расписания: промис хранится в `scheduleInFlight`, пока не уладятся `run()` и все `waitUntil`.
+Дополнительно `schedule-runner.ts:611-670` не считает выход нулём по строке «another run holds
+the lock, skipped» фактом успеха: такой прогон не пишет `ok=true`, не будит агента и не двигает
+`lastSuccessAt`. Регрессия — `scripts/reminders/schedule-host-conformance.test.ts`, сценарий
+`FailureClosedByWork`.
 
 ## S1. Тик напоминаний после паузы процесса закрывает чужое взятое срабатывание
 
@@ -106,7 +109,7 @@ node docs/state-machines/findings/schedules/repro-falseclose.ts --eve  # как 
 **Вред.** Два хода модели на одно напоминание (двойная цена, двойные действия хода-задачи);
 если ход повтора доставит первым, владелец получит напоминание дважды.
 
-**Контрпример словами кода** (TLC, 11 шагов, `ScheduleHost-core-twotexts.cfg`):
+**Контрпример словами кода** (исторический TLC, 11 шагов, `ScheduleHost-oldcore-twotexts.cfg`):
 
 1. Секунда t0 (`REMINDER_TICK_CRON`, `schedule-table.ts:28`): `run()` кладёт
    `runReminderTick({ dispatchOnly: true })` в `waitUntil` (`agent/schedules/reminders.ts:22`).
@@ -130,7 +133,13 @@ node docs/state-machines/findings/schedules/repro-falseclose.ts --eve  # как 
    строку только перед отправкой (`fire.ts:718-737`). Если повтор успел первым, в чат уходят
    два текста.
 
-**Словами владельца** (`/statechart`, вид `schedules/chart/tick-view.ts`; модель iva-core
+**Что починило** (T3519, `97485d3e`). Тик помечает взятое срабатывание в `memory.firing` сразу
+за `fireDue`, до первого ожидания после взятия (`agent/lib/reminder-tick.ts:523-526`), поэтому
+даже проснувшийся после паузы процесс не даёт следующему тику принять строку за брошенную.
+Хозяин расписаний дополнительно не запускает секундные тики поверх друг друга. Регрессия —
+`scripts/reminders/schedule-host-conformance.test.ts`, сценарий `OneTextPerFiring`.
+
+**Словами владельца** (`/statechart`, исторический путь до T3519, вид `schedules/chart/tick-view.ts`; модель iva-core
 больше 500 состояний, карта — только пути к нарушениям):
 
 ```mermaid
