@@ -80,10 +80,10 @@ function readSpool(path: string): SpooledReceipt[] {
   return rows;
 }
 
-function mergeRows(mainRows: Receipt[], spooled: SpooledReceipt[]): Receipt[] {
+function mergeRows(mainRows: Receipt[], spilledRows: Receipt[]): Receipt[] {
   const rows: Receipt[] = [];
   const seen = new Set<string>();
-  for (const row of [...mainRows, ...spooled.map(({ row }) => row)]) {
+  for (const row of [...mainRows, ...spilledRows]) {
     const key = receiptKey(row);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -93,7 +93,10 @@ function mergeRows(mainRows: Receipt[], spooled: SpooledReceipt[]): Receipt[] {
 }
 
 function read(path: string): Receipt[] {
-  return mergeRows(readMain(path), readSpool(path));
+  return mergeRows(
+    readMain(path),
+    readSpool(path).map(({ row }) => row),
+  );
 }
 
 const sleep = (ms: number) =>
@@ -130,12 +133,18 @@ async function removeSpooledReceipts(
     );
 }
 
-async function compactReceipts(path: string): Promise<void> {
+async function compactReceipts(
+  path: string,
+  extraRows: Receipt[] = [],
+): Promise<void> {
   const lock = await acquireFileLock(`${path}.lock`, { timeoutMs: 500 });
   if (!lock) throw new Error("busy");
   try {
     const spooled = readSpool(path);
-    const rows = mergeRows(readMain(path), spooled);
+    const rows = mergeRows(readMain(path), [
+      ...spooled.map(({ row }) => row),
+      ...extraRows,
+    ]);
     await writeFileAtomic(path, JSON.stringify(rows), { mode: 0o600 });
     await removeSpooledReceipts(path, spooled);
   } finally {
@@ -164,7 +173,15 @@ export async function rememberBackgroundMessage(
   try {
     await writeSpooledReceipt(path, entry);
   } catch {
-    console.warn("telegram: background message sent but reply index not saved");
+    try {
+      await compactReceipts(path, [entry]);
+    } catch {
+      console.warn("telegram: background message sent but reply index not saved");
+      return;
+    }
+    console.warn(
+      "telegram: background receipt spill unavailable; receipt kept in index",
+    );
     return;
   }
 
