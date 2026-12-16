@@ -25,7 +25,7 @@ EXTENDS Naturals
 
 CONSTANTS TTL, MaxClock, Mutant
 ASSUME TTL \in Nat /\ MaxClock \in Nat
-ASSUME Mutant \in {"none", "no-revoke", "no-abort-check", "eager-overflow"}
+ASSUME Mutant \in {"none", "live-ttl", "per-grant-todo", "no-revoke", "no-abort-check", "eager-overflow"}
 
 T == {1, 2}
 
@@ -110,12 +110,15 @@ Tick ==
   /\ clock' = clock + 1
   /\ UNCHANGED <<ph, g, exp, aborted, calls, todo, addedIn, refusedLive, lateRun, listed, deferredCapable, schemaOverflow>>
 
-\* The model adds an item with the todo tool during the turn (tool-broker.ts:466-471).
+\* The model adds an item with the todo tool during the turn (tool-broker.ts: session-scoped).
+\* Mutant "per-grant-todo" reverts to the pre-T3520 grant-local list that was lost on turn 2.
 TodoAdd(i) ==
   /\ ph[i] = "live"
   /\ g[i] = "valid"
   /\ ~aborted[i]
-  /\ todo' = [todo EXCEPT ![i] = TRUE]
+  /\ todo' = IF Mutant = "per-grant-todo"
+               THEN [todo EXCEPT ![i] = TRUE]
+               ELSE [j \in T |-> IF j >= i THEN TRUE ELSE todo[j]]
   /\ addedIn' = addedIn \cup {i}
   /\ UNCHANGED <<ph, g, exp, aborted, clock, calls, refusedLive, lateRun, listed, deferredCapable, schemaOverflow>>
 
@@ -144,14 +147,13 @@ AcpListTools(i) ==
           /\ deferredCapable' = [deferredCapable EXCEPT ![i] = (eager \/ exposeCall)]
   /\ UNCHANGED <<ph, g, exp, aborted, clock, calls, todo, addedIn, refusedLive, lateRun>>
 
-\* POST /iva/v1/broker/tools/call with the token of turn i: verifyGrant. The ACP agent holds
-\* the token from the step that started it (tool-loop.ts:345-353) and its request may still
-\* arrive after the turn was cancelled or ended. Covers both direct calls and deferred
-\* connection_call invocations.
+\* POST /iva/v1/broker/tools/call with the token of turn i: verifyGrant.
+\* Post-T3520 grants live as long as their turn (revoked on cancel or endTurn).
+\* Mutant "live-ttl" models the pre-T3520 fixed 30-minute expiry while a turn is still live.
 AcpVerify(i) ==
   /\ calls[i] = "none"
   /\ g[i] # "none"
-  /\ LET ok == g[i] = "valid" /\ clock <= exp[i] IN
+  /\ LET ok == g[i] = "valid" /\ (Mutant # "live-ttl" \/ clock <= exp[i]) IN
      /\ calls' = [calls EXCEPT ![i] = IF ok THEN "verified" ELSE "done"]
      /\ g' = [g EXCEPT ![i] = IF ~ok /\ @ = "valid" THEN "gone" ELSE @]
      /\ refusedLive' = (refusedLive \/ (~ok /\ ph[i] = "live" /\ ~aborted[i]))

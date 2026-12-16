@@ -1,12 +1,16 @@
 #!/bin/sh
-# BrokerGrant: the Tool Broker grant of a turn as iva-core keeps it (BrokerGrant.cfg and
-# BrokerGrant-short.cfg, green), the findings on the current code
-# (red with the named rule, docs/state-machines/findings/delivery-auth-hooks.md) and the broken
-# variants of the rules the code keeps (red). Exit 0 only when every config gives its verdict.
+# BrokerGrant: the Tool Broker grant of a turn in post-T3520 iva-core (BrokerGrant.cfg and
+# BrokerGrant-short.cfg, green with LiveCallServed and TodoKept included) plus broken mutants
+# (red with the named invariant). Exit 0 only when every config gives its verdict.
 set -eu
 cd "$(dirname "$0")"
 . ./tlc-result.sh
 TLC=${TLC:-$(command -v tlc || echo "$HOME/.local/bin/tlc")}
+if ! java -version >/dev/null 2>&1; then
+  for jbin in /opt/homebrew/opt/openjdk/bin /opt/homebrew/opt/openjdk@25/bin /opt/homebrew/opt/openjdk@21/bin; do
+    if [ -x "$jbin/java" ]; then PATH="$jbin:$PATH"; export PATH; break; fi
+  done
+fi
 CHECK_TMP=${TMPDIR:-../.scratch}
 mkdir -p "$CHECK_TMP"
 META=$(mktemp -d "$CHECK_TMP/broker-grant.XXXXXX")

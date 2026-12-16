@@ -14,6 +14,11 @@ cd "$(dirname "$0")" || exit 2
 . ./tlc-result.sh || exit 2
 TLC=${TLC:-$(command -v tlc || echo "$HOME/.local/bin/tlc")}
 [ -x "$TLC" ] || { echo "session-inbox-check: tlc not found (set TLC=/path/to/tlc)"; exit 2; }
+if ! java -version >/dev/null 2>&1; then
+  for jbin in /opt/homebrew/opt/openjdk/bin /opt/homebrew/opt/openjdk@25/bin /opt/homebrew/opt/openjdk@21/bin; do
+    if [ -x "$jbin/java" ]; then PATH="$jbin:$PATH"; export PATH; break; fi
+  done
+fi
 META=$(mktemp -d) || exit 2
 trap 'rm -rf "$META"' EXIT
 ok=0; failed=0
@@ -37,10 +42,10 @@ check() { # config expected group; expected: none | <Invariant>
 check SessionInbox              none               code
 check SessionInbox-durable-inbox none              code
 check SessionInbox-eve          none               eve
-check SessionInbox-crash        NoLoss             finding
-check SessionInbox-coalesce     Coalesced          finding
-check SessionInbox-steer        SteerPreempts      finding
-check SessionInbox-nopolicy     SteerCancelsActive finding
+check SessionInbox-crash        NoLoss             witness
+check SessionInbox-coalesce     Coalesced          witness
+check SessionInbox-steer        SteerPreempts      witness
+check SessionInbox-nopolicy     SteerCancelsActive witness
 check SessionInbox-nochain      OneAtATime         witness
 check SessionInbox-steerjump    FifoOrder          witness
 check SessionInbox-pushlate     NoLoss             witness

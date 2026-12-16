@@ -47,7 +47,7 @@ check AcpCompactionRotation none
 check AcpCompactionRotation-finding-stale-checkpoint none -deadlock
 # Обещания eve включены: все девять инвариантов держатся.
 check AcpCompactionRotation-eve none
-# Находки на коде как есть (красное ожидаемо; при починке кода станет FAIL — см. скилл).
+# Бывшая находка compact-overlap (закрыта в T3523): оставлена как мутант с CompactNowWaitsBg = FALSE.
 check AcpCompactionRotation-finding-compact-overlap SingleCompactionPerSession -deadlock
 # Мутанты: каждый ломает одну защиту кода и обязан дать контрпример.
 check AcpCompactionRotation-no-atomic-store NoContextLoss -deadlock
