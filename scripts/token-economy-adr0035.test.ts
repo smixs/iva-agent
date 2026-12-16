@@ -677,15 +677,21 @@ test("ADR-0035 regressions: preflight skip is blocked on abandoned/unfinished pr
   }
 });
 
-test("ADR-0035 regressions: third-party MCP read tools (domain_verb like account_balance) classify as read while writes remain fail-closed", () => {
+test("ADR-0035 regressions: third-party MCP read tools (domain_verb like account_balance, images_upscale_modes_list) classify as read while writes remain fail-closed", () => {
   assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "account_balance", {}).kind, "read");
   assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "creations_list", {}).kind, "read");
   assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "creation_status", {}).kind, "read");
   assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "folders_get", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "images_upscale_modes_list", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "video_upscale_models_list", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "video_speak_models_list", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "spaces_run_status", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "images_upscale", {}).kind, "write");
   assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "images_generate", {}).kind, "write");
   assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "spaces_create", {}).kind, "write");
   assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "models3d_convert", {}).kind, "write");
   assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "mystery_mutate", {}).kind, "write");
   // telegram-userbot strict table remains untouched
   assert.equal(classifyExternalMcpTool("telegram-userbot", "mystery_balance", {}).kind, "write");
+  assert.equal(classifyExternalMcpTool("telegram-userbot", "mystery_list", {}).kind, "write");
 });
