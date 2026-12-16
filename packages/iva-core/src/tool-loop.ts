@@ -468,28 +468,10 @@ function isRetryableError(error: unknown): boolean {
   return classifyModelCallError(error) === "retry";
 }
 
-interface CompletedStepTool {
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly input: unknown;
-  readonly output: unknown;
-  readonly isError: boolean;
-}
-
-function toJsonSafeValue(value: unknown): unknown {
-  if (value === undefined) return null;
-  try {
-    return JSON.parse(JSON.stringify(value)) as unknown;
-  } catch {
-    return typeof value === "string" ? value : null;
-  }
-}
-
 function buildAiSdkToolSet(
   broker: ToolBroker,
   grant: TurnBrokerGrant | undefined,
   specs: readonly { name: string; description: string; inputSchema: Record<string, unknown> }[],
-  onToolResult?: (entry: CompletedStepTool) => void,
 ): ToolSet {
   const toolSet: ToolSet = {};
   for (const spec of specs) {
@@ -507,13 +489,6 @@ function buildAiSdkToolSet(
             ...base,
             execute: async (input: unknown, opts: { toolCallId?: string }) => {
               const res = await broker.executeTool(grant, spec.name, input, opts?.toolCallId);
-              onToolResult?.({
-                toolCallId: opts?.toolCallId ?? randomUUID(),
-                toolName: spec.name,
-                input,
-                output: res.output,
-                isError: res.isError,
-              });
               return res.output;
             },
           };
@@ -816,15 +791,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       "supportsToolChoiceNone" in stepModel.model &&
       stepModel.model.supportsToolChoiceNone === true;
     const toolSpecs = protectionStep && !keepSchemas ? [] : await broker.listTools({ compact: true });
-    let completedStepTools: CompletedStepTool[] = [];
-    const aiTools = buildAiSdkToolSet(
-      broker,
-      protectionStep ? undefined : grant,
-      toolSpecs,
-      (entry) => {
-        completedStepTools.push(entry);
-      },
-    );
+    const aiTools = buildAiSdkToolSet(broker, protectionStep ? undefined : grant, toolSpecs);
     const ceilingNote = protectionStep
       ? runawayProtectionNote(stepIndex + 1)
       : stepCeilingNote(stepPolicy, stepIndex + 1);
@@ -861,7 +828,6 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
       }
       stepText = "";
       attemptError = null;
-      completedStepTools = [];
       let answerStarted = false;
       let toolExecuted = false;
       const toolCallsBeforeAttempt = grant.executedToolCalls;
@@ -968,56 +934,6 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
         });
         attemptError = normalized;
         if (grant.abortController.signal.aborted || attempt === 2 || executedTool || !isRetryableError(normalized)) {
-          // If one or more tools already completed inside this failed stream step,
-          // persist their call/result pairs before throwing so the next turn sees the
-          // executed receipt instead of repeating the side effect.
-          if (completedStepTools.length > 0) {
-            const assistantParts: Array<
-              | { readonly type: "text"; readonly text: string }
-              | {
-                  readonly type: "tool-call";
-                  readonly toolCallId: string;
-                  readonly toolName: string;
-                  readonly input: unknown;
-                }
-            > = [];
-            if (stepText) {
-              assistantParts.push({ type: "text", text: stepText });
-            }
-            for (const entry of completedStepTools) {
-              assistantParts.push({
-                type: "tool-call",
-                toolCallId: entry.toolCallId,
-                toolName: entry.toolName,
-                input: entry.input,
-              });
-            }
-            const toolResultParts = completedStepTools.map((entry) => ({
-              type: "tool-result" as const,
-              toolCallId: entry.toolCallId,
-              toolName: entry.toolName,
-              output:
-                typeof entry.output === "string"
-                  ? ({ type: entry.isError ? "error-text" : "text", value: entry.output } as const)
-                  : ({
-                      type: entry.isError ? "error-json" : "json",
-                      value: toJsonSafeValue(entry.output) as never,
-                    } as const),
-            }));
-            messages = [
-              ...messages,
-              { role: "assistant", content: assistantParts },
-              { role: "tool", content: toolResultParts },
-            ];
-            try {
-              onSaveState?.(messages);
-            } catch (saveErr) {
-              console.error(
-                `[iva-core] failed to persist mid-step tool results for ${sessionId}:`,
-                saveErr,
-              );
-            }
-          }
           throw normalized;
         }
         // «Стоп» или steer в паузе между повторами завершают ход сразу, таймер снимается (I-76).

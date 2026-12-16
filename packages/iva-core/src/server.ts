@@ -519,7 +519,14 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     const inMemory = pendingTurnToTurnId.get(pendingTurnId);
     if (inMemory !== undefined) return inMemory;
     for (const ev of rec.events) {
-      if (ev.type !== "turn.started") continue;
+      if (
+        ev.type !== "turn.started" &&
+        ev.type !== "turn.completed" &&
+        ev.type !== "turn.cancelled" &&
+        ev.type !== "turn.failed"
+      ) {
+        continue;
+      }
       const data = ev.data as
         | { readonly turnId?: unknown; readonly pendingTurnIds?: unknown }
         | undefined;
@@ -803,48 +810,188 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     };
   };
 
-  const hasAssistantToolCall = (
-    record: StoredSessionRecord,
-    pending: PendingInputRequest,
-  ): boolean =>
-    record.messages.some(
-      (message) =>
-        message.role === "assistant" &&
-        Array.isArray(message.content) &&
-        message.content.some(
-          (part) =>
-            typeof part === "object" &&
-            part !== null &&
-            (part as { type?: unknown; toolCallId?: unknown }).type ===
-              "tool-call" &&
-            (part as { toolCallId?: unknown }).toolCallId === pending.callId,
-        ),
-    );
+  const toJsonSafeToolOutput = (value: unknown): unknown => {
+    if (value === undefined) return null;
+    try {
+      return JSON.parse(JSON.stringify(value)) as unknown;
+    } catch {
+      return typeof value === "string" ? value : null;
+    }
+  };
 
-  const hasToolResult = (
+  const rehydrateTurnToolReceiptsFromEvents = (
     record: StoredSessionRecord,
-    pending: PendingInputRequest,
-  ): boolean =>
-    record.messages.some(
-      (message) =>
-        message.role === "tool" &&
-        Array.isArray(message.content) &&
-        message.content.some(
-          (part) =>
-            typeof part === "object" &&
-            part !== null &&
-            (part as { type?: unknown; toolCallId?: unknown }).type ===
-              "tool-result" &&
-            (part as { toolCallId?: unknown }).toolCallId === pending.callId,
-        ),
-    );
+    turnId: string,
+    turnMessageStartIndex: number,
+  ): void => {
+    const requestedByCallId = new Map<
+      string,
+      { readonly toolName: string; readonly input: unknown }
+    >();
+    for (const ev of record.events) {
+      if (ev.type !== "actions.requested") continue;
+      const data = ev.data as
+        | {
+            readonly turnId?: unknown;
+            readonly actions?: readonly {
+              readonly callId?: unknown;
+              readonly toolName?: unknown;
+              readonly input?: unknown;
+            }[];
+          }
+        | undefined;
+      if (data?.turnId !== turnId || !Array.isArray(data.actions)) continue;
+      for (const rawAction of data.actions as readonly unknown[]) {
+        if (typeof rawAction !== "object" || rawAction === null) continue;
+        const action = rawAction as {
+          readonly callId?: unknown;
+          readonly toolName?: unknown;
+          readonly input?: unknown;
+        };
+        if (typeof action.callId === "string" && typeof action.toolName === "string") {
+          requestedByCallId.set(action.callId, {
+            toolName: action.toolName,
+            input: action.input ?? {},
+          });
+        }
+      }
+    }
+
+    const existingResultIds = new Set<string>();
+    for (const message of record.messages.slice(turnMessageStartIndex)) {
+      for (const id of extractToolResultIdsFromMessage(message)) {
+        existingResultIds.add(id);
+      }
+    }
+
+    const assistantParts: Array<{
+      readonly type: "tool-call";
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly input: unknown;
+    }> = [];
+    const toolResultParts: Array<{
+      readonly type: "tool-result";
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly output:
+        | { readonly type: "text" | "error-text"; readonly value: string }
+        | { readonly type: "json" | "error-json"; readonly value: unknown };
+    }> = [];
+
+    for (const ev of record.events) {
+      if (ev.type !== "action.result") continue;
+      const data = ev.data as
+        | {
+            readonly turnId?: unknown;
+            readonly callId?: unknown;
+            readonly toolName?: unknown;
+            readonly status?: unknown;
+            readonly isError?: unknown;
+            readonly output?: unknown;
+            readonly result?: {
+              readonly callId?: unknown;
+              readonly toolName?: unknown;
+              readonly isError?: unknown;
+              readonly output?: unknown;
+            };
+          }
+        | undefined;
+      if (data?.turnId !== turnId) continue;
+      const callId =
+        typeof data.callId === "string"
+          ? data.callId
+          : typeof data.result?.callId === "string"
+            ? data.result.callId
+            : undefined;
+      if (!callId || existingResultIds.has(callId)) continue;
+      const req = requestedByCallId.get(callId);
+      const toolName =
+        typeof data.toolName === "string"
+          ? data.toolName
+          : typeof data.result?.toolName === "string"
+            ? data.result.toolName
+            : req?.toolName;
+      if (!toolName || toolName === "ask_question") continue;
+      existingResultIds.add(callId);
+      const rawOutput = "output" in data ? data.output : data.result?.output;
+      const isError =
+        data.isError === true ||
+        data.result?.isError === true ||
+        data.status === "failed";
+      assistantParts.push({
+        type: "tool-call",
+        toolCallId: callId,
+        toolName,
+        input: req?.input ?? {},
+      });
+      toolResultParts.push({
+        type: "tool-result",
+        toolCallId: callId,
+        toolName,
+        output:
+          typeof rawOutput === "string"
+            ? { type: isError ? "error-text" : "text", value: rawOutput }
+            : {
+                type: isError ? "error-json" : "json",
+                value: toJsonSafeToolOutput(rawOutput),
+              },
+      });
+    }
+
+    if (assistantParts.length > 0) {
+      record.messages.push(
+        { role: "assistant", content: assistantParts },
+        { role: "tool", content: toolResultParts } as ModelMessage,
+      );
+    }
+  };
+
+  const findLastAssistantToolCallIndex = (
+    record: StoredSessionRecord,
+    callId: string,
+  ): number => {
+    for (let i = record.messages.length - 1; i >= 0; i -= 1) {
+      const msg = record.messages[i];
+      if (msg && extractToolCallIdsFromMessage(msg).includes(callId)) {
+        return i;
+      }
+    }
+    return -1;
+  };
+
+  const findToolResultIndexAfter = (
+    record: StoredSessionRecord,
+    callId: string,
+    afterIndex: number,
+  ): number => {
+    for (let i = afterIndex + 1; i < record.messages.length; i += 1) {
+      const msg = record.messages[i];
+      if (msg && extractToolResultIdsFromMessage(msg).includes(callId)) {
+        return i;
+      }
+    }
+    return -1;
+  };
 
   const appendInputContinuationMessages = (
     record: StoredSessionRecord,
     batch: readonly PendingInputRequest[],
   ): void => {
     for (const pending of batch) {
-      if (!hasAssistantToolCall(record, pending)) {
+      const lastCallIdx = findLastAssistantToolCallIndex(record, pending.callId);
+      const resultIdx =
+        lastCallIdx >= 0
+          ? findToolResultIndexAfter(record, pending.callId, lastCallIdx)
+          : -1;
+      const hasLaterTurnAfterResult =
+        resultIdx >= 0 &&
+        record.messages
+          .slice(resultIdx + 1)
+          .some((msg) => msg.role === "user" || msg.role === "assistant");
+      const needToolCall = lastCallIdx < 0 || hasLaterTurnAfterResult;
+      const needToolResult = needToolCall || resultIdx < 0;
+      if (needToolCall) {
         record.messages.push({
           role: "assistant",
           content: [
@@ -857,7 +1004,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           ],
         });
       }
-      if (!hasToolResult(record, pending)) {
+      if (needToolResult) {
         record.messages.push({
           role: "tool",
           content: [
@@ -892,6 +1039,20 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     inputResponses: readonly InputResponse[],
     auth?: SessionSendOptions["auth"],
   ): boolean => {
+    const captureInputState = () => ({
+      pendingInputs: structuredClone(record.pendingInputs),
+      channelState: structuredClone(record.channelState),
+      auth: structuredClone(record.auth),
+    });
+    const restoreInputState = (
+      snap: ReturnType<typeof captureInputState>,
+    ): void => {
+      if (snap.pendingInputs === undefined) delete record.pendingInputs;
+      else record.pendingInputs = snap.pendingInputs;
+      record.channelState = snap.channelState;
+      record.auth = snap.auth;
+    };
+    let snap = captureInputState();
     const responses = resolveRecordInputResponses(record, inputResponses);
     let accepted = false;
     for (const response of responses) {
@@ -928,7 +1089,13 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         if (requestId === pending.requestId)
           delete hitlState.pendingFreeformReplies?.[messageId];
       }
-      sessions.save(record);
+      try {
+        sessions.save(record);
+      } catch (error) {
+        restoreInputState(snap);
+        throw error;
+      }
+      snap = captureInputState();
       emitInputEvent(record, pending.turnId, {
         type: "input.resolved",
         timestamp: new Date().toISOString(),
@@ -963,7 +1130,14 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         continue;
       completeInputBatch(record, batch, auth);
     }
-    if (!accepted) sessions.save(record);
+    if (!accepted) {
+      try {
+        sessions.save(record);
+      } catch (error) {
+        restoreInputState(snap);
+        throw error;
+      }
+    }
     return accepted;
   };
 
@@ -1053,6 +1227,8 @@ export async function startIvaServer(options: StartServerOptions = {}) {
 
     const emit = (event: MessageStreamEvent) => deliverEvent(record, event, hookCtx, turnId);
 
+    const pendingTurnIds: string[] = [];
+    let turnMessageStartIndex = record.messages.length;
     const hasParkedInput = (): boolean =>
       (record.pendingInputs ?? []).some(
         (item) => item.turnId === turnId && item.response === undefined,
@@ -1065,6 +1241,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           turnId,
           sequence: turnSequence,
           sessionId: record.id,
+          ...(pendingTurnIds.length > 0 ? { pendingTurnIds } : {}),
           finishReason: "input-required",
           steps,
           output: "",
@@ -1081,8 +1258,8 @@ export async function startIvaServer(options: StartServerOptions = {}) {
     try {
       repairInterleavedToolMessages(record.messages);
       const msgInsertIndex = record.messages.length;
+      turnMessageStartIndex = msgInsertIndex;
       let hasUnreadUserInput = false;
-      const pendingTurnIds: string[] = [];
       for (const request of requests) {
         const userMessage = request.userMessage;
         if (userMessage !== null) {
@@ -1230,14 +1407,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         protectedTailStartIndex: !continuation && hasUnreadUserInput ? msgInsertIndex : undefined,
         emit,
         onSaveState: (updatedMessages) => {
-          const prevMessages = record.messages;
+          // Completed tool steps and mid-step tool receipts represent already-executed
+          // actions (ask_question steps skip onSaveState and save atomically below).
+          // Keep record.messages updated even if a transient disk save fails so endTurn's
+          // final save still persists the receipts instead of causing duplicate side effects.
           if (updatedMessages !== undefined) record.messages = [...updatedMessages];
-          try {
-            sessions.save(record);
-          } catch (error) {
-            record.messages = prevMessages;
-            throw error;
-          }
+          sessions.save(record);
         },
         isSessionActive: () => {
           const current = sessions.get(record.id);
@@ -1260,16 +1435,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           },
         });
       } else {
-        try {
-          sessions.save(record);
-        } catch (error) {
-          record.messages = prevMessagesAfterLoop;
-          throw error;
-        }
+        sessions.save(record);
       }
       if (hasParkedInput()) {
         emitInputParkedEpilogue(result.steps);
       } else if (result.cancelled) {
+        rehydrateTurnToolReceiptsFromEvents(record, turnId, turnMessageStartIndex);
         emit({
           type: "turn.cancelled",
           timestamp: new Date().toISOString(),
@@ -1277,6 +1448,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             turnId,
             sequence: turnSequence,
             sessionId: record.id,
+            ...(pendingTurnIds.length > 0 ? { pendingTurnIds } : {}),
             outcome: failedTurnOutcome("the turn was cancelled", { cancelled: true }),
           },
         });
@@ -1293,6 +1465,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             turnId,
             sequence: turnSequence,
             sessionId: record.id,
+            ...(pendingTurnIds.length > 0 ? { pendingTurnIds } : {}),
             finishReason: result.finishReason,
             steps: result.steps,
             output: result.finalText,
@@ -1307,6 +1480,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         });
       }
     } catch (error) {
+      rehydrateTurnToolReceiptsFromEvents(record, turnId, turnMessageStartIndex);
       const cancelled = abortController.signal.aborted;
       const errMsg = error instanceof Error ? error.message : String(error);
       if (cancelled && hasParkedInput()) {
@@ -1319,6 +1493,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             turnId,
             sequence: turnSequence,
             sessionId: record.id,
+            ...(pendingTurnIds.length > 0 ? { pendingTurnIds } : {}),
             reason: errMsg,
             outcome: failedTurnOutcome(errMsg, { cancelled: true }),
           },
@@ -1344,6 +1519,7 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             turnId,
             sequence: turnSequence,
             sessionId: record.id,
+            ...(pendingTurnIds.length > 0 ? { pendingTurnIds } : {}),
             code: failure.code,
             message: failure.message,
             error: failure.error,
@@ -1885,15 +2061,16 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           Math.max(500, Math.floor(estBefore * 0.35)),
         );
 
+        const messagesAtStart = [...record.messages];
         let compacted;
         try {
           compacted = await compactMessages({
-            messages: record.messages,
+            messages: messagesAtStart,
             model: stepModel.compactionModel ?? stepModel.model,
             abortSignal: compactAbort.signal,
             tailBudgetTokens,
             allowFallback: false,
-            appendResumptionGuard: record.messages.at(-1)?.role !== "assistant",
+            appendResumptionGuard: messagesAtStart.at(-1)?.role !== "assistant",
             alignTailToUser: true,
           });
         } catch (err) {
@@ -1909,6 +2086,21 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         const current = sessions.get(sessionId);
         if (current !== record || current.status === "reset") {
           return { status: "no_active_session" };
+        }
+        // Guard against concurrent history mutations (e.g., an ask_question answer accepted
+        // while the summarizer model call was in flight) so we never overwrite newer messages.
+        const historyChangedDuringCompaction =
+          record.messages.length !== messagesAtStart.length ||
+          messagesAtStart.some((msg, idx) => record.messages[idx] !== msg);
+        if (historyChangedDuringCompaction) {
+          record.compaction.manualRequested = false;
+          sessions.save(record);
+          return {
+            status: "nothing_to_compact",
+            sessionId: record.id,
+            beforeTokens,
+            afterTokens: beforeTokens,
+          };
         }
 
         const afterTokens = measureContextTokensAfterCompaction(
@@ -2256,10 +2448,10 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             res.end();
             return;
           }
-          const pendingStillQueued =
+          const isPendingStillQueued = (): boolean =>
             pendingTurnId !== undefined &&
             (rec.pendingTurns ?? []).some((item) => item.id === pendingTurnId);
-          if (rec.status !== "running" && !sessionQueues.has(rec.id) && !pendingStillQueued) {
+          if (rec.status !== "running" && !sessionQueues.has(rec.id) && !isPendingStillQueued()) {
             res.end();
             return;
           }
@@ -2293,7 +2485,12 @@ export async function startIvaServer(options: StartServerOptions = {}) {
             const pending = sessionQueues.get(rec.id);
             if (pending) {
               void pending.idle.finally(() => {
-                if (!closed && rec.status !== "running" && !sessionQueues.has(rec.id)) {
+                if (
+                  !closed &&
+                  rec.status !== "running" &&
+                  !sessionQueues.has(rec.id) &&
+                  !isPendingStillQueued()
+                ) {
                   finish();
                 }
               });

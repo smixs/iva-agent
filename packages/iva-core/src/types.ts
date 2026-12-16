@@ -324,6 +324,7 @@ export interface ChannelEventMap {
     readonly turnId: string;
     readonly sequence?: number;
     readonly sessionId?: string;
+    readonly pendingTurnIds?: readonly string[];
     readonly finishReason?: string;
     readonly steps?: number;
     readonly output?: string;
@@ -333,6 +334,7 @@ export interface ChannelEventMap {
     readonly turnId: string;
     readonly sequence?: number;
     readonly sessionId?: string;
+    readonly pendingTurnIds?: readonly string[];
     readonly reason?: string;
     readonly outcome?: TurnOutcome;
   };
@@ -340,6 +342,7 @@ export interface ChannelEventMap {
     readonly turnId: string;
     readonly sequence?: number;
     readonly sessionId?: string;
+    readonly pendingTurnIds?: readonly string[];
     readonly code?: string;
     readonly message: string;
     readonly error?: string | { readonly code?: string; readonly message?: string; readonly retryable?: boolean };
