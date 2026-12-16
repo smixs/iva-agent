@@ -96,6 +96,20 @@ async function askReminder(
   );
   const row = await waitFor(async () => (await rows(h))[0]);
   await waitFor(() => texts(h, "SMOKE_REMINDER_ADDED").length === 1);
+  const chatKey = `${OWNER}:${topic ? TOPIC : ""}`;
+  const statusFile = join(
+    h.app,
+    "data/run-status.d",
+    Buffer.from(chatKey).toString("base64url") + ".json",
+  );
+  await waitFor(
+    async () =>
+      (
+        JSON.parse(
+          await readFile(statusFile, "utf8").catch(() => "{}"),
+        ) as { status?: string }
+      ).status === "idle",
+  );
   assert.equal(row.text, TEXT);
   assert.deepEqual(row.chat, {
     id: String(OWNER),
@@ -238,7 +252,22 @@ void test(
     await tick(h, row.nextRunAtMs, true);
     const cursor = h.provider.requests.length;
     const child = h.start([join(h.app, "scripts/reminders/fire.ts"), row.id]);
-    await waitFor(async () => (await rows(h))[0].sessionId);
+    const reminderSessionId = await waitFor(
+      async () => (await rows(h))[0].sessionId,
+    );
+    const statusFile = join(
+      h.app,
+      "data/run-status.d",
+      Buffer.from(`${OWNER}:`).toString("base64url") + ".json",
+    );
+    await waitFor(
+      async () =>
+        (
+          JSON.parse(
+            await readFile(statusFile, "utf8").catch(() => "{}"),
+          ) as { sessionId?: string }
+        ).sessionId === reminderSessionId,
+    );
     await waitFor(() => h.provider.requests.length > cursor);
     h.telegram.push(message(302, "/new"));
     await waitFor(() => child.exitCode !== null || child.signalCode !== null);

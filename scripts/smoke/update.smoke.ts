@@ -92,6 +92,8 @@ await test(
       ).trim();
     mkdirSync(bin);
     cpSync(process.execPath, join(bin, "node"));
+    const nodeLibDir = join(dirname(process.execPath), "..", "lib");
+    if (existsSync(nodeLibDir)) symlinkSync(nodeLibDir, join(root, "lib"));
     mkdirSync(source);
     // Copy runtime sources, not a second running Iva. npm and systemctl are fixtures.
     for (const dir of ["scripts", "agent", "packages", "deploy", "bin"])

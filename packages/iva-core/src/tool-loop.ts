@@ -810,6 +810,7 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
               messages: callMessages,
               tools: aiTools,
               toolChoice: protectionStep && keepSchemas ? "none" : "auto",
+              maxRetries: 0,
               abortSignal: grant.abortController.signal,
               onToolExecutionStart: () => {
                 toolExecuted = true;
@@ -898,9 +899,13 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
           throw normalized;
         }
         // «Стоп» или steer в паузе между повторами завершают ход сразу, таймер снимается (I-76).
+        const delayMs = 5_000 * (attempt + 1);
+        console.warn(
+          `[iva-core] model call failed transiently, retrying (sessionId=${sessionId} turnId=${turnId} attempt=${attempt + 1}, delayMs: ${delayMs}): ${normalized.message}`,
+        );
         const signal = grant.abortController.signal;
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, 5_000 * (attempt + 1));
+          const timer = setTimeout(done, delayMs);
           signal.addEventListener("abort", done, { once: true });
           function done() {
             clearTimeout(timer);

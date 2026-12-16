@@ -1178,7 +1178,9 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         const verdict = classifyModelCallError(error);
         const errorId = typeof failure.details.errorId === "string" ? failure.details.errorId : "";
         console.error(
-          `[iva-core] turn failed sessionId=${record.id} turnId=${turnId} code=${failure.code} errorId=${errorId} verdict=${verdict}: ${failure.message}`,
+          verdict === "terminal"
+            ? `[iva-core] turn failed sessionId=${record.id} turnId=${turnId} code=${failure.code} errorId=${errorId} verdict=${verdict}: ${failure.message}`
+            : `[iva-core] model call failed, parking session for retry by the user sessionId=${record.id} turnId=${turnId} code=${failure.code} errorId=${errorId} verdict=${verdict}: ${failure.message}`,
         );
         emit({
           type: "turn.failed",

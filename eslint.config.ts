@@ -17,6 +17,7 @@ export default defineConfig([
     "data/",
     ".scratch/",
     ".worktrees/",
+    ".wrangler/",
     ".claude/",
     "**/wt/",
     "**/.workflow-data/",

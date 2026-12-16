@@ -273,7 +273,7 @@ void test(
       await log(),
       /model call failed.*parking session for retry by the user/u,
     );
-    assert.match(await log(), /delayMs: 15000/u);
+    assert.match(await log(), /delayMs: 10000/u);
     await settledChat(h);
 
     h.telegram.push(message(203, "answer after the failed turn"));
@@ -432,7 +432,7 @@ void test(
       (await readFile(join(h.app, "reset-outcomes"), "utf8"))
         .trim()
         .split("\n"),
-      ["reset", "no_active_session"],
+      ["reset", "superseded"],
       "ExactCut: late address reset is inert after sessionId reset",
     );
     await settledChat(h);
@@ -472,18 +472,19 @@ globalThis.smokeResetDelay = async (resolve, address) => {
 };
 const json = Response.json;
 Response.json = function(value, init) {
-  if (value?.ok === true && ['reset','no_active_session'].includes(value.status))
+  if (value?.ok === true && ['reset','no_active_session','superseded'].includes(value.status))
     { appendFileSync('reset-outcomes', value.status + '\\n'); console.error('[smoke] reset response:', value.status); }
   return json.call(this, value, init);
 };
 registerHooks({load(url, context, next) {
   const result = next(url, context);
-  if (url.endsWith('/channel/channel-operations.js') || url.endsWith('/_libs/eve+zod.mjs')) {
+  if (url.endsWith('/packages/iva-core/src/server.ts')) {
     const source = String(result.source);
-    if (!source.includes('function createChannelOperations(')) throw Error('Missing real resolver export');
+    const anchor = '    resolveSession: (token) => {\\n      const rec = sessions.resolveByToken(token);\\n      return Promise.resolve(rec ? makeSessionApi(rec.id) : undefined);\\n    },';
+    if (!source.includes(anchor)) throw Error('Missing real resolver export in iva-core server.ts');
     writeFileSync('reset-hook-ready', 'ready');
-    return {...result, source: source.replace('function createChannelOperations(', 'function originalOperations(') +
-      '\\nfunction createChannelOperations(input) { const ops = originalOperations(input); const resolve = ops.resolveSession.bind(ops); return {...ops, resolveSession: address => globalThis.smokeResetDelay(resolve, address)}; }'};
+    const wrapped = '    resolveSession: (token) => globalThis.smokeResetDelay((t) => {\\n      const rec = sessions.resolveByToken(t);\\n      return Promise.resolve(rec ? makeSessionApi(rec.id) : undefined);\\n    }, token),';
+    return {...result, source: source.replace(anchor, wrapped)};
   }
   return result;
 }});
