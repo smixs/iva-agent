@@ -433,8 +433,14 @@ const MAIL_WRITE_MAP: Readonly<Record<string, KnownOwnerActionKind>> = {
   gmail_reply: "mail:reply",
 };
 
+// Сторонние MCP-плагины часто используют форму `<domain>_<verb>` (`account_balance`,
+// `creations_list`, `task_status`, `folders_get`). Чтение разрешаем только если есть
+// явный маркер чтения И нет глагола изменения/создания/отправки/генерации.
 const GENERIC_READ_TOOL_RE =
-  /^(?:get|list|read|search|find|fetch|inspect|describe|check|ping|status|health|info|quota_check)(?:$|[_-])/iu;
+  /(?:^|[_-])(?:get|list|read|search|find|fetch|inspect|describe|check|ping|status|health|info|quota|balance|credits|poll|lookup|count)(?:$|[_-])/iu;
+
+const GENERIC_WRITE_TOOL_RE =
+  /(?:^|[_-])(?:create|update|delete|remove|send|post|put|patch|write|edit|modify|set|add|upload|publish|submit|cancel|revoke|transfer|charge|buy|pay|generate|upscale|restyle|retouch|convert|clone|export|download|speak|move|segment|erase|inpaint|outpaint|expand|extend|replace|swap|animate|dub|lipsync|render|build|apply|run|start|stop|exec|invite|share|archive|restore|duplicate|copy|rename)(?:$|[_-])/iu;
 
 export const ownerActionAuthFile = (directory = dataDir()): string =>
   join(directory, "owner-action-auth.json");
@@ -1782,7 +1788,7 @@ export function classifyExternalMcpTool(
     };
   }
 
-  if (GENERIC_READ_TOOL_RE.test(lower)) {
+  if (GENERIC_READ_TOOL_RE.test(lower) && !GENERIC_WRITE_TOOL_RE.test(lower)) {
     return { kind: "read" };
   }
 

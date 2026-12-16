@@ -13,6 +13,10 @@ import type {
 } from "./types.ts";
 
 const MAX_INLINE_TOOL_OUTPUT_BYTES = 12 * 1024;
+// Loaded skill instructions are executable protocols, never truncated at the 12 KB
+// generic tool-output threshold (single skills like promise-trap/use-spark are 19-69 KB,
+// and batched load_skill calls can reach ~160 KB).
+const MAX_INLINE_SKILL_OUTPUT_BYTES = 512 * 1024;
 const SPILL_HEAD_CHARS = 4_000;
 const SPILL_TAIL_CHARS = 2_000;
 const TOOL_OUTPUT_SPILL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -162,6 +166,17 @@ const COMPACT_STRIP_SCHEMA_KEYS = new Set([
   "additionalProperties",
 ]);
 
+// JSON Schema dictionary keywords whose own keys are user-defined field/definition names
+// (e.g. `properties.pattern`, `properties.format`, `properties.description`) and must
+// NEVER be filtered by `COMPACT_STRIP_SCHEMA_KEYS`.
+const COMPACT_SCHEMA_MAP_KEYS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+]);
+
 function compactToolSpecBytes(spec: CompactToolSpec): number {
   return Buffer.byteLength(
     JSON.stringify({
@@ -183,7 +198,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function compactSchemaNode(node: unknown): unknown {
+export function compactSchemaNode(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(compactSchemaNode);
   if (!isRecord(node)) return node;
   // Collapse Zod nullable unions (`anyOf: [{ type: "string", ... }, { type: "null" }]`)
@@ -201,6 +216,14 @@ function compactSchemaNode(node: unknown): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(node)) {
+    if (COMPACT_SCHEMA_MAP_KEYS.has(k) && isRecord(v)) {
+      const preserved: Record<string, unknown> = {};
+      for (const [entryKey, entrySchema] of Object.entries(v)) {
+        preserved[entryKey] = compactSchemaNode(entrySchema);
+      }
+      out[k] = preserved;
+      continue;
+    }
     if (COMPACT_STRIP_SCHEMA_KEYS.has(k)) continue;
     out[k] = compactSchemaNode(v);
   }
@@ -662,10 +685,27 @@ export class ToolBroker {
     toolName: string,
     rawArgs: unknown,
     callId: string = randomUUID(),
-    options: { readonly skipSpill?: boolean } = {},
+    options: { readonly skipSpill?: boolean; readonly signal?: AbortSignal } = {},
   ): Promise<{ readonly output: unknown; readonly isError: boolean }> {
-    if (grant.abortController.signal.aborted) {
+    if (grant.abortController.signal.aborted || options.signal?.aborted) {
       return { output: { error: "Turn was cancelled" }, isError: true };
+    }
+    let effectiveGrant = grant;
+    let detachAbort: (() => void) | undefined;
+    if (options.signal) {
+      const childController = new AbortController();
+      const abortChild = (reason?: unknown) => {
+        if (!childController.signal.aborted) childController.abort(reason);
+      };
+      const onParent = () => abortChild(grant.abortController.signal.reason);
+      const onExtra = () => abortChild(options.signal?.reason);
+      grant.abortController.signal.addEventListener("abort", onParent, { once: true });
+      options.signal.addEventListener("abort", onExtra, { once: true });
+      detachAbort = () => {
+        grant.abortController.signal.removeEventListener("abort", onParent);
+        options.signal?.removeEventListener("abort", onExtra);
+      };
+      effectiveGrant = { ...grant, abortController: childController };
     }
     grant.executedToolCalls += 1;
 
@@ -694,10 +734,12 @@ export class ToolBroker {
     let output: unknown;
     let threw = false;
     try {
-      output = await this.dispatchTool(grant, toolName, rawArgs, callId);
+      output = await this.dispatchTool(effectiveGrant, toolName, rawArgs, callId);
     } catch (error) {
       threw = true;
       output = { error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      detachAbort?.();
     }
 
     const rawOutObj = parseOutputObject(output);
@@ -705,11 +747,14 @@ export class ToolBroker {
     const isError = threw || rawOutObj?.isError === true || rawOutputError !== null;
 
     this.cleanupSpillOutputs();
+    const inlineCapBytes =
+      toolName === "load_skill" ? MAX_INLINE_SKILL_OUTPUT_BYTES : MAX_INLINE_TOOL_OUTPUT_BYTES;
     const boundedOutput = options.skipSpill
       ? output
       : capToolOutputWithSpill(output, {
           spillDir: this.spillDir,
           toolName,
+          maxBytes: inlineCapBytes,
         });
 
     const resultItem = {
@@ -822,8 +867,11 @@ export class ToolBroker {
           signal: grant.abortController.signal,
           // Intermediate tool results stay intact inside the sandbox so the script can
           // filter large payloads; the final codemode output itself is capped at 12 KB.
-          executeTool: (innerName, innerArgs) =>
-            this.executeTool(grant, innerName, innerArgs, undefined, { skipSpill: true }),
+          executeTool: (innerName, innerArgs, innerSignal) =>
+            this.executeTool(grant, innerName, innerArgs, undefined, {
+              skipSpill: true,
+              signal: innerSignal,
+            }),
         },
       );
     }

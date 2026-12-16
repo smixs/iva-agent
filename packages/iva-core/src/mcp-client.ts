@@ -345,38 +345,105 @@ export function createMcpConnectionClient(
 
 function tokenize(text: string): string[] {
   return text
+    .replace(/([a-z])([A-Z])/gu, "$1 $2")
     .toLowerCase()
-    .split(/[^a-z0-9а-яё_-]+/iu)
+    .split(/[^a-z0-9а-яё]+/iu)
     .filter((t) => t.length >= 2);
 }
 
-/** Rank connection tools by lexical relevance to query (supports Russian + English queries). */
+// Compact RU -> EN stem expansion so natural Russian queries ("создать картинку",
+// "улучшить фото", "баланс") match English MCP tool catalogs without requiring
+// English tool hints.
+const RU_TO_EN_STEMS: readonly (readonly [RegExp, readonly string[]])[] = [
+  [/^(?:картинк|изображ|фот|рисун|иллюстрац)/iu, ["image", "images", "photo"]],
+  [/^(?:созда|сгенер|генер|нарис|сдела)/iu, ["create", "generate"]],
+  [/^(?:улучш|апскейл|повыс|увелич)/iu, ["upscale", "enhance"]],
+  [/^(?:ретуш|отретуш)/iu, ["retouch"]],
+  [/^(?:стил|перестил|рестайл)/iu, ["style", "restyle"]],
+  [/^(?:видео|ролик|клип)/iu, ["video"]],
+  [/^(?:голос|озвуч|аудио|звук|реч)/iu, ["voice", "audio", "speak"]],
+  [/^(?:баланс|кредит|счет|счёт|аккаунт|остаток)/iu, ["balance", "account", "credits", "quota"]],
+  [/^(?:удал|убра|сотр|стере)/iu, ["remove", "delete", "erase"]],
+  [/^(?:фон)/iu, ["background", "bg"]],
+  [/^(?:3d|3д|модел)/iu, ["models3d", "model", "models"]],
+  [/^(?:дизайн|макет)/iu, ["design", "designs"]],
+  [/^(?:скач|загруз|экспорт)/iu, ["download", "export", "upload"]],
+  [/^(?:проект|папк)/iu, ["project", "projects", "folder", "folders"]],
+  [/^(?:список|показ|получи|статус)/iu, ["list", "get", "status"]],
+  [/^(?:поиск|найд|иска)/iu, ["search", "find"]],
+  [/^(?:сообщен|чат|диалог|письм|почт)/iu, ["message", "messages", "chat", "chats", "mail", "email"]],
+  [/^(?:отправ|напис)/iu, ["send", "reply", "post"]],
+  [/^(?:календар|встреч|событ)/iu, ["calendar", "event", "events"]],
+  [/^(?:сток|библиотек)/iu, ["stock", "library"]],
+];
+
+function expandQueryTokens(rawTokens: readonly string[]): readonly string[] {
+  const expanded = new Set<string>(rawTokens);
+  for (const token of rawTokens) {
+    for (const [pattern, synonyms] of RU_TO_EN_STEMS) {
+      if (pattern.test(token)) {
+        for (const syn of synonyms) expanded.add(syn);
+      }
+    }
+  }
+  return [...expanded];
+}
+
+/** Rank connection tools by exact name priority + lexical & RU/EN relevance. */
 export function rankConnectionTools(
   tools: readonly McpToolMetadata[],
   query: string,
   limit = 10,
 ): McpToolMetadata[] {
-  const qTokens = tokenize(query);
-  if (qTokens.length === 0) return tools.slice(0, limit);
+  const qNorm = query.trim().toLowerCase();
+  const rawTokens = tokenize(query);
+  if (!qNorm || rawTokens.length === 0) return tools.slice(0, limit);
+  const qTokens = expandQueryTokens(rawTokens);
+
   const scored = tools.map((tool) => {
+    const toolLower = tool.toolName.toLowerCase();
+    const qualifiedLower = tool.qualifiedName.toLowerCase();
     const nameTokens = tokenize(`${tool.connectionName} ${tool.toolName}`);
     const descTokens = tokenize(tool.description);
+
     let score = 0;
-    for (const qt of qTokens) {
-      for (const nt of nameTokens) {
-        if (nt === qt) score += 6;
-        else if (nt.includes(qt) || qt.includes(nt)) score += 3;
-      }
-      for (const dt of descTokens) {
-        if (dt === qt) score += 2;
-        else if (dt.includes(qt)) score += 1;
-      }
+    if (toolLower === qNorm || qualifiedLower === qNorm) {
+      score += 120;
+    } else if (toolLower.startsWith(`${qNorm}_`) || toolLower.startsWith(`${qNorm}-`)) {
+      score += 24;
+    } else if (toolLower.includes(qNorm) && qNorm.length >= 3) {
+      score += 12;
     }
-    return { tool, score };
+
+    for (const qt of qTokens) {
+      const isDirect = rawTokens.includes(qt);
+      const nameExact = isDirect ? 8 : 5;
+      const namePartial = isDirect ? 3 : 2;
+      const descExact = isDirect ? 3 : 2;
+      const descPartial = 1;
+
+      let bestName = 0;
+      for (const nt of nameTokens) {
+        if (nt === qt) bestName = Math.max(bestName, nameExact);
+        else if (nt.includes(qt) || qt.includes(nt)) bestName = Math.max(bestName, namePartial);
+      }
+      score += bestName;
+
+      let bestDesc = 0;
+      for (const dt of descTokens) {
+        if (dt === qt) bestDesc = Math.max(bestDesc, descExact);
+        else if (dt.includes(qt)) bestDesc = Math.max(bestDesc, descPartial);
+      }
+      score += bestDesc;
+    }
+
+    // Prefer shorter/simpler tool names on score ties (e.g. `video_speak` over longer variants).
+    return { tool, score, nameLen: tool.toolName.length };
   });
+
   return scored
     .filter((s) => s.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score || a.nameLen - b.nameLen)
     .slice(0, limit)
     .map((s) => s.tool);
 }

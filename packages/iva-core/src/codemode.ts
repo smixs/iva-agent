@@ -18,6 +18,8 @@ export interface CodemodeResult {
   readonly error?: string;
   readonly toolCalls: number;
   readonly elapsedMs: number;
+  /** Number of host tool calls still in flight when codemode aborted or timed out. */
+  readonly inFlightAtAbort?: number;
 }
 
 export interface CodemodeOptions {
@@ -25,6 +27,7 @@ export interface CodemodeOptions {
   readonly executeTool: (
     toolName: string,
     args: Record<string, unknown>,
+    signal: AbortSignal,
   ) => Promise<{ readonly output: unknown; readonly isError: boolean }>;
   readonly maxToolCalls?: number;
 }
@@ -199,9 +202,11 @@ export async function runCodemode(
   const timeoutMs = clampTimeout(input.timeoutMs);
   const maxToolCalls = options.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS;
   let toolCalls = 0;
+  let inFlightCalls = 0;
 
   return new Promise<CodemodeResult>((resolve) => {
     let settled = false;
+    const runAbort = new AbortController();
     const worker = new Worker(WORKER_BOOTSTRAP, {
       eval: true,
       env: {},
@@ -212,33 +217,49 @@ export async function runCodemode(
       },
     });
 
-    const finish = (res: CodemodeResult) => {
+    const finish = (res: CodemodeResult, abortReason?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       options.signal.removeEventListener("abort", onAbort);
+      if (abortReason && !runAbort.signal.aborted) {
+        runAbort.abort(new Error(abortReason));
+      }
       void worker.terminate().catch(() => undefined);
       resolve(res);
     };
 
     const onAbort = () => {
-      finish({
-        ok: false,
-        error: "codemode cancelled by abort signal",
-        toolCalls,
-        elapsedMs: Date.now() - startedAt,
-      });
+      const reason = "codemode cancelled by abort signal";
+      finish(
+        {
+          ok: false,
+          error: reason,
+          toolCalls,
+          elapsedMs: Date.now() - startedAt,
+          ...(inFlightCalls > 0 ? { inFlightAtAbort: inFlightCalls } : {}),
+        },
+        reason,
+      );
     };
 
     options.signal.addEventListener("abort", onAbort, { once: true });
 
     const timer = setTimeout(() => {
-      finish({
-        ok: false,
-        error: `codemode timed out after ${timeoutMs}ms`,
-        toolCalls,
-        elapsedMs: Date.now() - startedAt,
-      });
+      const reason = `codemode timed out after ${timeoutMs}ms`;
+      finish(
+        {
+          ok: false,
+          error:
+            inFlightCalls > 0
+              ? `${reason} (${inFlightCalls} host tool call(s) were in flight and signalled to abort; verify state before retrying writes)`
+              : reason,
+          toolCalls,
+          elapsedMs: Date.now() - startedAt,
+          ...(inFlightCalls > 0 ? { inFlightAtAbort: inFlightCalls } : {}),
+        },
+        reason,
+      );
     }, timeoutMs);
 
     worker.on("message", (msg: unknown) => {
@@ -282,9 +303,11 @@ export async function runCodemode(
           return;
         }
         toolCalls += 1;
+        inFlightCalls += 1;
         void options
-          .executeTool(toolName, args)
+          .executeTool(toolName, args, runAbort.signal)
           .then((res) => {
+            inFlightCalls = Math.max(0, inFlightCalls - 1);
             if (settled) return;
             if (res.isError) {
               const errMsg =
@@ -302,6 +325,7 @@ export async function runCodemode(
             }
           })
           .catch((err) => {
+            inFlightCalls = Math.max(0, inFlightCalls - 1);
             if (settled) return;
             worker.postMessage({
               id,
@@ -313,22 +337,32 @@ export async function runCodemode(
     });
 
     worker.on("error", (err) => {
-      finish({
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-        toolCalls,
-        elapsedMs: Date.now() - startedAt,
-      });
+      const reason = err instanceof Error ? err.message : String(err);
+      finish(
+        {
+          ok: false,
+          error: reason,
+          toolCalls,
+          elapsedMs: Date.now() - startedAt,
+          ...(inFlightCalls > 0 ? { inFlightAtAbort: inFlightCalls } : {}),
+        },
+        reason,
+      );
     });
 
     worker.on("exit", (exitCode) => {
       if (!settled) {
-        finish({
-          ok: false,
-          error: `codemode worker exited unexpectedly (code ${exitCode})`,
-          toolCalls,
-          elapsedMs: Date.now() - startedAt,
-        });
+        const reason = `codemode worker exited unexpectedly (code ${exitCode})`;
+        finish(
+          {
+            ok: false,
+            error: reason,
+            toolCalls,
+            elapsedMs: Date.now() - startedAt,
+            ...(inFlightCalls > 0 ? { inFlightAtAbort: inFlightCalls } : {}),
+          },
+          reason,
+        );
       }
     });
   });

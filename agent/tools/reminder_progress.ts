@@ -1,9 +1,11 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import {
+  applyReminderProgressBatch,
   recordReminderEffect,
   readReminderProgress,
   saveReminderSourceProgress,
+  type ReminderProgressBatchItem,
 } from "../lib/reminder-progress.ts";
 
 const text = z.string().min(1).max(500);
@@ -156,33 +158,33 @@ export default defineTool({
       return { ok: true, progress };
     }
     if (input.action === "batch") {
-      let sourcesApplied = 0;
-      let effectsApplied = 0;
-      const alreadyRecordedKeys: string[] = [];
+      const items: ReminderProgressBatchItem[] = [];
       for (const item of input.updates) {
         if (item.kind === "source" && item.source && item.status) {
-          await saveReminderSourceProgress(input.reminderId, {
+          items.push({
+            kind: "source",
             source: item.source,
             status: item.status,
             ...(item.cursor === undefined ? {} : { cursor: item.cursor }),
             ...(item.note === undefined ? {} : { note: item.note }),
           });
-          sourcesApplied += 1;
         } else if (item.kind === "effect" && item.key) {
-          const res = await recordReminderEffect(input.reminderId, {
+          items.push({
+            kind: "effect",
             key: item.key,
             ...(item.note === undefined ? {} : { note: item.note }),
           });
-          effectsApplied += 1;
-          if (res.alreadyRecorded) alreadyRecordedKeys.push(item.key);
         }
       }
+      const res = await applyReminderProgressBatch(input.reminderId, items);
       return {
         ok: true,
-        applied: sourcesApplied + effectsApplied,
-        sourcesApplied,
-        effectsApplied,
-        ...(alreadyRecordedKeys.length > 0 ? { alreadyRecordedKeys } : {}),
+        applied: res.sourcesApplied + res.effectsApplied,
+        sourcesApplied: res.sourcesApplied,
+        effectsApplied: res.effectsApplied,
+        ...(res.alreadyRecordedKeys.length > 0
+          ? { alreadyRecordedKeys: res.alreadyRecordedKeys }
+          : {}),
       };
     }
     if (input.action === "source") {

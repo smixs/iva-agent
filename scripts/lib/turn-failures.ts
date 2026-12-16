@@ -117,6 +117,8 @@ function resultReason(result: unknown): string {
 
 function reasonText(kind: string, name: string, data: Line): string {
   if (kind === "guard") return text(data.errorHead);
+  if (kind === "reminder" && name === "preflight_failed")
+    return text(data.reason) || text(data.error);
   if (kind === "eve" && name === "action.result")
     return text(data.error) || resultReason(data.result);
   if (kind === "eve") return text(data.message);
@@ -162,6 +164,12 @@ const CAUSES: Readonly<Record<string, (data: Line) => Cause | null>> = {
     where: label(text(data.tool) || "tool"),
     kind: typeof data.count === "number" ? `repeat ×${data.count}` : "repeat",
   }),
+  "reminder.preflight_failed": (data) => ({
+    where: label(
+      text(data.reminderId) ? `preflight ${text(data.reminderId)}` : "preflight",
+    ),
+    kind: "failed",
+  }),
 };
 
 /** Где и какой сбой; не сбой — null. */
@@ -172,7 +180,7 @@ export function failureCause(line: Record<string, unknown>): Cause | null {
 
 /** Полная пара `<session>/<turn>` без суффикса субагента; чего-то нет — "". */
 function refOf(line: Line): string {
-  if (text(line.kind) === "guard") return "";
+  if (text(line.kind) === "guard" || text(line.kind) === "reminder") return "";
   const session = text(line.session);
   const turn = text(line.turn).split("#")[0] ?? "";
   // Голый `turn_N` назвал бы чужой ход: `iva trace show turn_3` открывает новейший из всех сессий.

@@ -284,6 +284,101 @@ export async function recordReminderEffect(
   return { progress, alreadyRecorded };
 }
 
+export type ReminderProgressBatchItem =
+  | {
+      readonly kind: "source";
+      readonly source: string;
+      readonly status: ReminderSourceStatus;
+      readonly cursor?: string;
+      readonly note?: string;
+    }
+  | {
+      readonly kind: "effect";
+      readonly key: string;
+      readonly note?: string;
+    };
+
+/**
+ * Атомарно применить пачку отметок source/effect под одним файловым замком.
+ * Если любой элемент невалиден (например, нет cursor у источника), на диск не
+ * записывается ни один пункт: частичной полу-записи не бывает.
+ */
+export async function applyReminderProgressBatch(
+  reminderId: string,
+  updates: readonly ReminderProgressBatchItem[],
+  directory = dataDir(),
+): Promise<{
+  readonly progress: ReminderProgress;
+  readonly sourcesApplied: number;
+  readonly effectsApplied: number;
+  readonly alreadyRecordedKeys: readonly string[];
+}> {
+  // Предварительная проверка полей до захвата замка.
+  const normalized = updates.map((item) => {
+    if (item.kind === "source") {
+      return {
+        kind: "source" as const,
+        source: nonEmpty(item.source, "source"),
+        status: item.status,
+        cursor: item.cursor === undefined ? undefined : nonEmpty(item.cursor, "cursor"),
+        note: optionalNote(item.note),
+      };
+    }
+    return {
+      kind: "effect" as const,
+      key: nonEmpty(item.key, "effect key"),
+      note: optionalNote(item.note),
+    };
+  });
+
+  let sourcesApplied = 0;
+  let effectsApplied = 0;
+  const alreadyRecordedKeys: string[] = [];
+
+  const progress = await mutateReminderProgress(reminderId, directory, (current) => {
+    const now = new Date().toISOString();
+    const sources: Record<string, ReminderSourceProgress> = { ...current.sources };
+    const effects: Record<string, ReminderEffectProgress> = { ...current.effects };
+    sourcesApplied = 0;
+    effectsApplied = 0;
+    alreadyRecordedKeys.length = 0;
+
+    for (const item of normalized) {
+      if (item.kind === "source") {
+        const previous = sources[item.source];
+        sources[item.source] = {
+          status: item.status,
+          cursor:
+            item.status === "failed"
+              ? (item.cursor ?? previous?.cursor ?? failMissingCursor(item.source))
+              : (item.cursor ?? failMissingCursor(item.source)),
+          ...(item.note === undefined ? {} : { note: item.note }),
+          updatedAt: now,
+        };
+        sourcesApplied += 1;
+      } else {
+        if (effects[item.key] !== undefined) {
+          alreadyRecordedKeys.push(item.key);
+        } else {
+          effects[item.key] = {
+            ...(item.note === undefined ? {} : { note: item.note }),
+            recordedAt: now,
+          };
+        }
+        effectsApplied += 1;
+      }
+    }
+
+    return {
+      ...current,
+      sources,
+      effects,
+    };
+  });
+
+  return { progress, sourcesApplied, effectsApplied, alreadyRecordedKeys };
+}
+
 /** Компактный машиночитаемый блок для следующего хода; смысл ключей остаётся за скиллом. */
 export function formatReminderProgressForPrompt(
   progress: ReminderProgress,

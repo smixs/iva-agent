@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Reminder, ReminderPreflightSpec } from "#lib/reminder-store.ts";
 import { appendTrace } from "#lib/trace.ts";
@@ -52,15 +55,54 @@ function capSnippet(text: string, maxChars: number): string {
   return `${trimmed.slice(0, maxChars)}\n…[truncated ${trimmed.length - maxChars} chars]`;
 }
 
+function capPreflightContext(
+  text: string,
+  maxChars: number,
+  spill?: { readonly spillDir: string; readonly reminderId: string },
+): { readonly context: string; readonly fullContextFile?: string } {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return { context: trimmed };
+  let fullContextFile: string | undefined;
+  if (spill) {
+    try {
+      mkdirSync(spill.spillDir, { recursive: true });
+      const safeId = spill.reminderId.replace(/[^a-zA-Z0-9_-]/gu, "_");
+      const target = join(
+        spill.spillDir,
+        `preflight-${safeId}-${Date.now()}-${randomBytes(4).toString("hex")}.txt`,
+      );
+      writeFileSync(target, trimmed, "utf8");
+      fullContextFile = target;
+    } catch {
+      fullContextFile = undefined;
+    }
+  }
+  const omitted = trimmed.length - maxChars;
+  const notice = fullContextFile
+    ? `\n…[truncated ${omitted} chars — WARNING: full preflight bundle saved to ${fullContextFile}; read_file/grep it so no trailing items are missed]`
+    : `\n…[truncated ${omitted} chars — WARNING: preflight output was incomplete; verify remaining items directly]`;
+  return {
+    context: `${trimmed.slice(0, maxChars)}${notice}`,
+    ...(fullContextFile ? { fullContextFile } : {}),
+  };
+}
+
 /**
  * Parse the last JSON object emitted on stdout (tolerates diagnostic log lines before the
  * final JSON line, while rejecting non-JSON or missing boolean `skip`).
  */
 export function parsePreflightStdout(
   stdout: string,
+  options: { readonly spillDir?: string; readonly reminderId?: string } = {},
 ):
   | { readonly ok: true; readonly skip: true; readonly note: string }
-  | { readonly ok: true; readonly skip: false; readonly context: string; readonly note?: string }
+  | {
+      readonly ok: true;
+      readonly skip: false;
+      readonly context: string;
+      readonly note?: string;
+      readonly fullContextFile?: string;
+    }
   | { readonly ok: false; readonly reason: string } {
   const trimmed = stdout.trim();
   if (!trimmed) {
@@ -105,10 +147,18 @@ export function parsePreflightStdout(
       : rec.context !== undefined
         ? JSON.stringify(rec.context, null, 2)
         : "";
+  const capped = capPreflightContext(
+    rawContext,
+    MAX_CONTEXT_CHARS,
+    options.spillDir && options.reminderId
+      ? { spillDir: options.spillDir, reminderId: options.reminderId }
+      : undefined,
+  );
   return {
     ok: true,
     skip: false,
-    context: capSnippet(rawContext, MAX_CONTEXT_CHARS),
+    context: capped.context,
+    ...(capped.fullContextFile ? { fullContextFile: capped.fullContextFile } : {}),
     ...(note ? { note } : {}),
   };
 }
@@ -169,7 +219,10 @@ export async function runReminderPreflight(
       },
     });
     const elapsedMs = Date.now() - startedAt;
-    const parsed = parsePreflightStdout(stdout);
+    const parsed = parsePreflightStdout(stdout, {
+      spillDir: join(resolvedData, "tool-spills"),
+      reminderId: row.id,
+    });
     if (!parsed.ok) {
       const failed: Extract<PreflightResult, { readonly kind: "failed" }> = {
         kind: "failed",

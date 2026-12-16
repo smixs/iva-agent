@@ -67,7 +67,9 @@ import { resolveTimeZone } from "../../packages/timezone/index.ts";
 import {
   formatReminderProgressForPrompt,
   readReminderProgress,
+  type ReminderProgress,
 } from "#lib/reminder-progress.ts";
+import { appendTrace } from "#lib/trace.ts";
 import { formatOwnerActionAuthoritySummary } from "#lib/owner-action-auth.ts";
 import { formatZoned } from "#lib/zoned-time.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
@@ -447,11 +449,19 @@ const clientFor = (row: Reminder, env: NodeJS.ProcessEnv) =>
     firedAt: row.firedAt ?? row.nextRunAtMs,
   });
 
+function unfinishedProgressSources(progress: ReminderProgress | null): string[] {
+  if (progress === null) return [];
+  return Object.entries(progress.sources)
+    .filter(([, entry]) => entry.status !== "done")
+    .map(([name, entry]) => `${name}=${entry.status}`);
+}
+
 /** Один ход агента по тексту напоминания. Любой его провал отдаётся причиной словами. */
 async function agentOutcome(
   row: Reminder,
   target: Target,
   deps: Wiring,
+  options: { readonly isAbandonedRetry?: boolean } = {},
 ): Promise<Outcome> {
   const tz = resolveTimeZone(deps.env.ASSISTANT_TIMEZONE);
   const tr = await deps.translator(deps.env);
@@ -470,6 +480,14 @@ async function agentOutcome(
   };
 
   try {
+    const [savedProgress, ownerAuthority] = await Promise.all([
+      readReminderProgress(row.id),
+      formatOwnerActionAuthoritySummary({ nowMs: deps.now(), timeZone: tz }),
+    ]);
+    const unfinishedSources = unfinishedProgressSources(savedProgress);
+    const mustWakeForUnfinished =
+      options.isAbandonedRetry === true || unfinishedSources.length > 0;
+
     let preflightContext: string | undefined;
     let preflightFailure: string | undefined;
     if (allowQuiet) {
@@ -477,16 +495,44 @@ async function agentOutcome(
       if (spec !== null) {
         const pre = await deps.runPreflight(row, spec, { env: deps.env });
         if (pre.kind === "skip") {
-          deps.log(
-            `reminders: ${row.id} preflight skipped LLM (${pre.elapsedMs}ms): ${pre.note}`,
-          );
-          return {
-            parts: [],
-            error: null,
-            quietNote: quietNoteText(pre.note),
-          };
-        }
-        if (pre.kind === "context") {
+          if (mustWakeForUnfinished) {
+            const reasons = [
+              ...(options.isAbandonedRetry === true ? ["abandoned retry"] : []),
+              ...(unfinishedSources.length > 0
+                ? [`unfinished sources: ${unfinishedSources.join(", ")}`]
+                : []),
+            ];
+            const reasonText = reasons.join("; ");
+            deps.log(
+              `reminders: ${row.id} preflight skip blocked (${reasonText}), waking LLM`,
+            );
+            appendTrace({
+              kind: "reminder",
+              name: "preflight_skip_blocked",
+              source: "reminder",
+              data: {
+                reminderId: row.id,
+                note: pre.note.slice(0, 300),
+                reason: reasonText,
+                unfinishedSources,
+                isAbandonedRetry: options.isAbandonedRetry === true,
+              },
+            });
+            preflightContext = [
+              `Preflight reported no new delta (${pre.note}), but skip was blocked because ${reasonText}.`,
+              "Resume and verify every unfinished source in saved progress before concluding.",
+            ].join("\n");
+          } else {
+            deps.log(
+              `reminders: ${row.id} preflight skipped LLM (${pre.elapsedMs}ms): ${pre.note}`,
+            );
+            return {
+              parts: [],
+              error: null,
+              quietNote: quietNoteText(pre.note),
+            };
+          }
+        } else if (pre.kind === "context") {
           preflightContext = pre.context;
           deps.log(
             `reminders: ${row.id} preflight collected ${pre.context.length} chars (${pre.elapsedMs}ms)`,
@@ -500,10 +546,6 @@ async function agentOutcome(
       }
     }
 
-    const [savedProgress, ownerAuthority] = await Promise.all([
-      readReminderProgress(row.id),
-      formatOwnerActionAuthoritySummary({ nowMs: deps.now(), timeZone: tz }),
-    ]);
     const prompt = reminderPrompt(
       {
         id: row.id,
@@ -773,7 +815,7 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
   const outcome: Outcome =
     reminderContent(row) === "text"
       ? { parts: [row.text], error: null }
-      : await agentOutcome(row, routed.target, deps);
+      : await agentOutcome(row, routed.target, deps, { isAbandonedRetry: true });
   if (outcome.cancelled === true && outcome.ownerStopped === false) {
     return recordRetryFailure("conversation reset interrupted the turn");
   }

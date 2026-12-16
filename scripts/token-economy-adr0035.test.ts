@@ -7,13 +7,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { z } from "zod";
+import { setTimeout as delay } from "node:timers/promises";
 import { defineTool } from "eve/tools";
 import { defineMcpClientConnection } from "eve/connections";
+import { runCodemode } from "eve/core/codemode";
 import {
   createMcpConnectionClient,
+  rankConnectionTools,
   type ConnectedMcpServer,
+  type McpToolMetadata,
 } from "eve/core/mcp-client";
-import { ToolBroker } from "eve/core/tool-broker";
+import { compactSchemaNode, ToolBroker } from "eve/core/tool-broker";
 import { formatTurnMeter } from "eve/core/tool-loop";
 import { isAuthoredPath } from "./lib/authored-paths.ts";
 import {
@@ -22,9 +26,21 @@ import {
   runReminderPreflight,
 } from "./lib/reminder-preflight.ts";
 import { reminderPrompt } from "./lib/reminder-turn.ts";
+import { listTurnFailures } from "./lib/turn-failures.ts";
+import { runReminderFire } from "./reminders/fire.ts";
+import { outcomeForDouble } from "./fixtures/turn-outcome.test-fixture.ts";
+import { classifyExternalMcpTool } from "../agent/lib/owner-action-auth.ts";
 import reminderProgressTool from "../agent/tools/reminder_progress.ts";
-import { readReminderProgress } from "../agent/lib/reminder-progress.ts";
 import {
+  readReminderProgress,
+  recordReminderEffect,
+  saveReminderSourceProgress,
+} from "../agent/lib/reminder-progress.ts";
+import {
+  add as addReminder,
+  closeAbandoned,
+  fireDue,
+  list as listReminders,
   readReminderPreflights,
   reminderPreflight,
   writeReminderPreflight,
@@ -416,4 +432,260 @@ test("ADR-0035: FreeHand meter format, backup instruction guard, and preflight s
   mkdirSync(join(dir, "ok"), { recursive: true });
   writeFileSync(join(dir, "ok", "x.txt"), "1");
   assert.equal(readFileSync(join(dir, "ok", "x.txt"), "utf8"), "1");
+});
+
+test("ADR-0035 regressions: lossless compactSchemaNode preserves property names and rankConnectionTools handles exact + Russian queries", () => {
+  const compacted = compactSchemaNode({
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    description: "Top-level description should be stripped",
+    additionalProperties: false,
+    required: ["pattern", "format", "objects"],
+    properties: {
+      pattern: { type: "string", description: "Regex pattern", minLength: 1 },
+      format: { type: "string", format: "enum", description: "Output format" },
+      description: { type: "string", description: "Card description" },
+      objects: {
+        type: "object",
+        properties: {
+          facade: {
+            type: "object",
+            required: ["pattern"],
+            properties: {
+              pattern: { type: "string", description: "Nested facade pattern" },
+            },
+          },
+        },
+      },
+    },
+  }) as {
+    description?: unknown;
+    properties: {
+      pattern?: { type: string; description?: unknown };
+      format?: { type: string; format?: unknown };
+      description?: { type: string };
+      objects: { properties: { facade: { properties: { pattern?: { type: string } } } } };
+    };
+  };
+
+  assert.equal(compacted.description, undefined);
+  assert.equal(compacted.properties.pattern?.type, "string");
+  assert.equal(compacted.properties.pattern?.description, undefined);
+  assert.equal(compacted.properties.format?.type, "string");
+  assert.equal(compacted.properties.format?.format, undefined);
+  assert.equal(compacted.properties.description?.type, "string");
+  assert.equal(compacted.properties.objects.properties.facade.properties.pattern?.type, "string");
+
+  const catalog: McpToolMetadata[] = [
+    {
+      connectionName: "mcp-magnific--magnific",
+      toolName: "video_speak_models_list",
+      qualifiedName: "connection__mcp-magnific--magnific__video_speak_models_list",
+      description: "List available models for video speak synthesis",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      connectionName: "mcp-magnific--magnific",
+      toolName: "video_speak",
+      qualifiedName: "connection__mcp-magnific--magnific__video_speak",
+      description: "Make a character in video speak audio",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      connectionName: "mcp-magnific--magnific",
+      toolName: "images_generate",
+      qualifiedName: "connection__mcp-magnific--magnific__images_generate",
+      description: "Generate a new image from a text prompt",
+      inputSchema: { type: "object", properties: {} },
+    },
+    {
+      connectionName: "mcp-magnific--magnific",
+      toolName: "account_balance",
+      qualifiedName: "connection__mcp-magnific--magnific__account_balance",
+      description: "Get remaining account balance and credits",
+      inputSchema: { type: "object", properties: {} },
+    },
+  ];
+
+  assert.equal(rankConnectionTools(catalog, "video_speak", 5)[0]?.toolName, "video_speak");
+  assert.equal(rankConnectionTools(catalog, "создать картинку", 5)[0]?.toolName, "images_generate");
+  assert.equal(rankConnectionTools(catalog, "баланс", 5)[0]?.toolName, "account_balance");
+});
+
+test("ADR-0035 regressions: large load_skill is not truncated at 12KB, reminder_progress batch is atomic, codemode aborts in-flight calls on timeout", async (t) => {
+  const tmpData = mkdtempSync(join(tmpdir(), "iva-adr35-reg-"));
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = tmpData;
+  t.after(() => {
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    rmSync(tmpData, { recursive: true, force: true });
+  });
+
+  const broker = new ToolBroker({ spillDir: join(tmpData, "spill") });
+  broker.registerTool("reminder_progress", reminderProgressTool);
+  const skills = new Map([
+    ["big-one", { name: "big-one", description: "20KB skill", content: "A".repeat(20_000) }],
+    ["big-two", { name: "big-two", description: "140KB skill", content: "B".repeat(140_000) }],
+  ]);
+  const grant = makeGrant(broker, skills);
+
+  // 1. Single 20KB skill and 160KB batch load_skill are returned intact without 12KB spill.
+  const single = await broker.executeTool(grant, "load_skill", { name: "big-one" });
+  assert.equal(single.isError, false);
+  const singleOut = single.output as { truncated?: boolean; content?: string };
+  assert.equal(singleOut.truncated, undefined);
+  assert.equal(singleOut.content?.length, 20_000);
+
+  const batch = await broker.executeTool(grant, "load_skill", { names: ["big-one", "big-two"] });
+  assert.equal(batch.isError, false);
+  const batchOut = batch.output as { truncated?: boolean; skills?: Array<{ content: string }> };
+  assert.equal(batchOut.truncated, undefined);
+  assert.equal(batchOut.skills?.length, 2);
+  assert.equal(batchOut.skills?.[1]?.content.length, 140_000);
+
+  // 2. Atomic reminder_progress batch: invalid 2nd item leaves 0 items persisted on disk.
+  const badBatch = await broker.executeTool(grant, "reminder_progress", {
+    action: "batch",
+    reminderId: "r-atomic-1",
+    updates: [
+      { kind: "source", source: "one", status: "done", cursor: "c1" },
+      { kind: "source", source: "two", status: "done" },
+      { kind: "source", source: "three", status: "done", cursor: "c3" },
+    ],
+  });
+  assert.equal(badBatch.isError, true);
+  assert.equal(await readReminderProgress("r-atomic-1"), null);
+
+  // 3. Codemode timeout aborts the signal passed to in-flight host executeTool.
+  let abortedInHost = false;
+  let completedAfterAbort = false;
+  const timedOut = await runCodemode(
+    { code: "return await tools.slow({})", timeoutMs: 1_000 },
+    {
+      signal: new AbortController().signal,
+      executeTool: async (_name, _args, signal) => {
+        try {
+          await delay(3_000, undefined, { signal });
+          completedAfterAbort = true;
+          return { output: { ok: true }, isError: false };
+        } catch (err) {
+          abortedInHost = signal.aborted;
+          return { output: { error: String(err) }, isError: true };
+        }
+      },
+    },
+  );
+  await delay(100);
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.inFlightAtAbort, 1);
+  assert.equal(abortedInHost, true);
+  assert.equal(completedAfterAbort, false);
+});
+
+test("ADR-0035 regressions: preflight skip is blocked on abandoned/unfinished progress, preflight_failed reaches Insight, and oversized context spills to disk", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "iva-adr35-fire-"));
+  const prevData = process.env.ASSISTANT_DATA_DIR;
+  const prevVault = process.env.ASSISTANT_VAULT_DIR;
+  process.env.ASSISTANT_DATA_DIR = dir;
+  process.env.ASSISTANT_VAULT_DIR = join(dir, "vault");
+  mkdirSync(join(dir, "vault"), { recursive: true });
+  t.after(() => {
+    if (prevData === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = prevData;
+    if (prevVault === undefined) delete process.env.ASSISTANT_VAULT_DIR;
+    else process.env.ASSISTANT_VAULT_DIR = prevVault;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 1. Abandoned reminder with failed source MUST wake LLM even when preflight returns skip: true.
+  const now = Date.now() - 32 * 60_000;
+  await addReminder({ id: "r-unfin", text: "Check sources", schedule: { kind: "at", atMs: now } });
+  await fireDue(now, 10);
+  await closeAbandoned(now + 31 * 60_000);
+  await saveReminderSourceProgress("r-unfin", { source: "mail", status: "done", cursor: "42" });
+  await saveReminderSourceProgress("r-unfin", { source: "chat", status: "failed", cursor: "7" });
+  await recordReminderEffect("r-unfin", { key: "effect:42" });
+  await writeReminderPreflight(
+    "r-unfin",
+    {
+      command: process.execPath,
+      args: ["-e", 'console.log(JSON.stringify({ skip: true, note: "no new messages" }))'],
+    },
+    dir,
+  );
+
+  const prompts: string[] = [];
+  const exit = await runReminderFire(
+    "r-unfin",
+    {
+      env: {
+        TELEGRAM_BOT_TOKEN: "fake",
+        TELEGRAM_DIGEST_CHAT_ID: "555",
+        ASSISTANT_BEARER: "fake",
+        ASSISTANT_DATA_DIR: dir,
+      },
+      chat: () => "555",
+      translator: () => Promise.resolve((en: string) => en),
+      now: () => now + 31 * 60_000,
+      log: () => {},
+      send: () => Promise.resolve({ ok: true, fellBack: false, error: "" }),
+      runTurn: (prompt) => {
+        prompts.push(prompt);
+        const message = "<!-- iva:none -->\nResumed failed chat";
+        return Promise.resolve({
+          outcome: outcomeForDouble("completed", message),
+          status: "completed" as const,
+          message,
+          feedback: () => Promise.resolve(),
+        });
+      },
+    },
+    "abandoned",
+  );
+  assert.equal(exit, 0);
+  assert.equal(prompts.length, 1, "preflight skip must be blocked on unfinished progress / abandoned retry");
+  assert.match(prompts[0] ?? "", /skip was blocked/u);
+  assert.match(prompts[0] ?? "", /chat=failed/u);
+
+  // 2. Repeated preflight_failed Trace events surface in listTurnFailures (daily Insight).
+  const [row] = await listReminders();
+  assert.ok(row);
+  for (let i = 0; i < 3; i += 1) {
+    await runReminderPreflight(row, {
+      command: process.execPath,
+      args: ["-e", 'console.error("collector down"); process.exit(2)'],
+    });
+  }
+  const failures = listTurnFailures(dir, Date.now());
+  const pfCause = failures.causes.find((c) => c.where === "preflight r-unfin");
+  assert.ok(pfCause, "preflight_failed must appear in listTurnFailures for Insight");
+  assert.equal(pfCause.kind, "failed");
+  assert.equal(pfCause.count, 3);
+
+  // 3. Oversized preflight context > 20k chars spills full text to disk and cites the file path.
+  const huge = "ITEM_END_MARKER";
+  const bigRes = parsePreflightStdout(
+    JSON.stringify({ skip: false, context: `${"x".repeat(25_000)}${huge}` }),
+    { spillDir: join(dir, "tool-spills"), reminderId: "r-big" },
+  );
+  assert.equal(bigRes.ok, true);
+  if (bigRes.ok && !bigRes.skip) {
+    assert.ok(bigRes.fullContextFile, "expected fullContextFile spill path");
+    assert.match(bigRes.context, /WARNING: full preflight bundle saved to/u);
+    assert.ok(readFileSync(bigRes.fullContextFile, "utf8").endsWith(huge));
+  }
+});
+
+test("ADR-0035 regressions: third-party MCP read tools (domain_verb like account_balance) classify as read while writes remain fail-closed", () => {
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "account_balance", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "creations_list", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "creation_status", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "folders_get", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "images_generate", {}).kind, "write");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "spaces_create", {}).kind, "write");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "models3d_convert", {}).kind, "write");
+  assert.equal(classifyExternalMcpTool("mcp-magnific--magnific", "mystery_mutate", {}).kind, "write");
+  // telegram-userbot strict table remains untouched
+  assert.equal(classifyExternalMcpTool("telegram-userbot", "mystery_balance", {}).kind, "write");
 });

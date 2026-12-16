@@ -17,6 +17,7 @@ import {
   readPluginsStateSafe,
   SAFE_PLUGIN_PART,
 } from "#lib/plugin-store.ts";
+import { compactSchemaNode } from "eve/core/tool-broker";
 import { isRecord } from "../packages/guards/index.ts";
 
 export const IVA_TOOLS_SERVER_NAME = "iva-tools";
@@ -166,41 +167,6 @@ const COMPACT_TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Send a file or image from Vault or tmp to the current Telegram chat (optional caption, as='document').",
   web_search: "Search the web (query, optional count 1..10).",
 };
-
-const COMPACT_STRIP_SCHEMA_KEYS = new Set([
-  "$schema",
-  "description",
-  "pattern",
-  "format",
-  "minLength",
-  "maxLength",
-  "minimum",
-  "maximum",
-  "exclusiveMinimum",
-  "exclusiveMaximum",
-  "additionalProperties",
-]);
-
-function compactSchemaNode(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(compactSchemaNode);
-  if (!isRecord(node)) return node;
-  if (Array.isArray(node.anyOf) && node.anyOf.length === 2) {
-    const a = compactSchemaNode(node.anyOf[0]);
-    const b = compactSchemaNode(node.anyOf[1]);
-    const isPureNull = (v: unknown): boolean =>
-      isRecord(v) && v.type === "null" && Object.keys(v).length === 1;
-    const nonNull = isPureNull(a) ? b : isPureNull(b) ? a : null;
-    if (isRecord(nonNull) && typeof nonNull.type === "string") {
-      return { ...nonNull, type: [nonNull.type, "null"] };
-    }
-  }
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(node)) {
-    if (COMPACT_STRIP_SCHEMA_KEYS.has(key)) continue;
-    out[key] = compactSchemaNode(value);
-  }
-  return out;
-}
 
 function compactMcpSchema(
   schema: Record<string, unknown>,
