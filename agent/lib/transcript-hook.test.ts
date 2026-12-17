@@ -163,6 +163,20 @@ test("QUIET after trim is not written to the day; an ordinary reply is", (t) => 
   assert.equal(daily().match(/## \d\d:\d\d \[iva\]/gu)?.length, 2);
 });
 
+test("a QUIET the delivery drops is not written either: any case, stars, quotes, a dot", (t) => {
+  resetDaily(t);
+  for (const quiet of [
+    "quiet",
+    "Quiet.",
+    "**QUIET**",
+    "«QUIET»",
+    "`QUIET`",
+    "\u200BQUIET",
+  ])
+    completed(quiet);
+  assert.equal(daily(), "");
+});
+
 test("an intermediate step before a tool call is still skipped", (t) => {
   resetDaily(t);
   const before = daily();
