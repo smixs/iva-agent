@@ -949,3 +949,68 @@ test("model menu saves the selected Claude model window without running setup", 
     assert.equal(written?.CLAUDE_CONTEXT_WINDOW, expected);
   }
 });
+
+test("model menu saves the selected Kimi model window without running setup", async () => {
+  for (const [model, expected] of [
+    ["kimi-for-coding", "1048576"],
+    ["k3.1-pro", "262144"],
+  ]) {
+    let written: Record<string, string | null> | undefined;
+    await validateAndSaveWizard(
+      { flow: "model", provider: "kimi", model, effort: "high" } as never,
+      {
+        readEnv: async () => ({
+          MODEL_PROVIDER: "kimi",
+          KIMI_API_KEY: "key",
+        }),
+        validate: async () => ({
+          id: model,
+          reasoningLevels: ["low", "high", "max"],
+        }),
+        write: async (updates) => {
+          written = updates;
+        },
+      },
+    );
+    assert.equal(written?.MODEL_PROVIDER, "kimi");
+    assert.equal(written?.KIMI_CONTEXT_WINDOW, expected);
+  }
+});
+
+test("Kimi and Antigravity coexist and a provider switch keeps the membership key", async () => {
+  const { CATALOG } = await import("../lib/model-catalog.ts");
+  assert.equal(CATALOG.kimi.label, "Kimi Code (подписка)");
+  assert.ok(CATALOG.antigravity);
+  let checked = false;
+  let saved = false;
+  await validateAndSaveWizard(
+    {
+      flow: "model",
+      provider: "kimi",
+      model: "kimi-for-coding-highspeed",
+      effort: null,
+    } as never,
+    {
+      readEnv: async () => ({
+        MODEL_PROVIDER: "claude",
+        KIMI_API_KEY: "test-key",
+      }),
+      validate: async (input) => {
+        assert.equal(input.key, "test-key");
+        assert.equal(input.provider, "kimi");
+        checked = true;
+        return { id: "kimi-for-coding-highspeed", reasoningLevels: [] };
+      },
+      write: async (updates) => {
+        assert.ok(checked);
+        assert.equal(updates.MODEL_PROVIDER, "kimi");
+        assert.equal(updates.KIMI_MODEL, "kimi-for-coding-highspeed");
+        assert.equal(updates.KIMI_CONTEXT_WINDOW, "262144");
+        assert.equal(updates.HELPER_MODEL, null);
+        assert.ok(!Object.hasOwn(updates, "KIMI_API_KEY"));
+        saved = true;
+      },
+    },
+  );
+  assert.ok(saved);
+});

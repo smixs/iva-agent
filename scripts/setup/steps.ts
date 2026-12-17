@@ -1,3 +1,4 @@
+import { kimiContextWindow } from "../../packages/context-window/index.ts";
 import { resolveOpenCodeProtocol } from "@iva/opencode-protocol";
 // Шаги мастера настройки, вынесенные из scripts/setup/main.ts (B5, шаг 1).
 //
@@ -329,6 +330,49 @@ async function askOpenrouterSettings(
   await askOpenrouterVision(state, ctx);
 }
 
+async function askKimiSettings(
+  state: SetupState,
+  ctx: SetupContext,
+): Promise<void> {
+  const { existing, out } = state;
+  ctx.print(
+    `\n  ${ctx.t("Create a membership API key in Kimi Code Console", "Создайте API-ключ подписки в Kimi Code Console")}: ${C.c}https://www.kimi.com/code/docs/en/${C.x}`,
+  );
+  let models: string[] = [];
+  out.KIMI_API_KEY = await ctx.askRequired(
+    `  ${ctx.t("Paste the Kimi Code API key", "Вставьте API-ключ Kimi Code")}`,
+    {
+      existing: ctx.envValue("KIMI_API_KEY") || existing.KIMI_API_KEY || "",
+      validate: async (key) => {
+        try {
+          models = await ctx.fetchModels("kimi", key);
+          return null;
+        } catch (error) {
+          const caught = error as ThrownSetupError;
+          return caught.code === "auth_rejected"
+            ? ctx.t(
+                "Kimi rejected the key. Create a membership key in Kimi Code Console, not a Kimi Platform key.",
+                "Kimi не принял ключ. Создайте ключ подписки в Kimi Code Console, а не ключ Kimi Platform.",
+              )
+            : ctx.t(
+                `couldn't verify: ${caught.message}`,
+                `не смог проверить: ${caught.message}`,
+              );
+        }
+      },
+    },
+  );
+  out.KIMI_MODEL = await ctx.pickFromList(
+    models,
+    out.KIMI_MODEL,
+    CATALOG.kimi.def ?? "",
+  );
+  out.KIMI_CONTEXT_WINDOW = String(kimiContextWindow(out.KIMI_MODEL));
+  ctx.print(
+    `  → ${ctx.t("model", "модель")}: ${C.g}${out.KIMI_MODEL}${C.x} · ${ctx.t("context window", "окно контекста")}: ${out.KIMI_CONTEXT_WINDOW}`,
+  );
+}
+
 async function askCustomEndpoint(
   state: SetupState,
   ctx: SetupContext,
@@ -638,6 +682,7 @@ export async function askProviderSettings(
   else if (provider === "opencode") await askOpencodeSettings(state, ctx);
   else if (provider === "openrouter") await askOpenrouterSettings(state, ctx);
   else if (provider === "custom") await askCustomSettings(state, ctx);
+  else if (provider === "kimi") await askKimiSettings(state, ctx);
   else if (provider === "claude") await askClaudeSettings(state, ctx);
   else if (provider === "antigravity") await askAntigravitySettings(state, ctx);
   else await askCodexSettings(state, ctx);
@@ -1126,6 +1171,7 @@ function printSetupSummary(
     opencode: out.OPENCODE_MODEL,
     openrouter: out.OPENROUTER_MODEL,
     codex: out.CODEX_MODEL,
+    kimi: out.KIMI_MODEL,
     claude: out.CLAUDE_MODEL,
     antigravity: out.ANTIGRAVITY_MODEL,
     custom: out.CUSTOM_MODEL,
@@ -1169,6 +1215,7 @@ export async function writeSetupEnv(
     opencode: { model: "OPENCODE_MODEL", key: "OPENCODE_API_KEY" },
     openrouter: { model: "OPENROUTER_MODEL", key: "OPENROUTER_API_KEY" },
     codex: { model: "CODEX_MODEL", key: null },
+    kimi: { model: "KIMI_MODEL", key: "KIMI_API_KEY" },
     claude: { model: "CLAUDE_MODEL", key: null },
     antigravity: { model: "ANTIGRAVITY_MODEL", key: null },
     custom: { model: "CUSTOM_MODEL", key: "CUSTOM_API_KEY" },

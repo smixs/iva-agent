@@ -68,6 +68,7 @@ const PROVIDER_MENU = [
   "codex",
   "claude",
   "antigravity",
+  "kimi",
   "openrouter",
   "custom",
 ];
@@ -345,7 +346,7 @@ async function chooseProvider(p: Progress): Promise<boolean> {
   );
   printProviderMenu(ctx);
   const choice = await ctx.ask(
-    `  ${ctx.t("Provider", "Провайдер")} (1/2/3/4/5/6/7)`,
+    `  ${ctx.t("Provider", "Провайдер")} (1/2/3/4/5/6/7/8)`,
     providerDefault(p.config.prov0),
   );
   p.provider = providerFor(menuChoice(choice));
@@ -383,10 +384,13 @@ function printProviderMenu(ctx: SetupContext): void {
     `    5) Antigravity ${ctx.t("(Gemini subscription via ACP)", "(подписка Gemini через ACP)")} — ${C.c}antigravity.google${C.x} ${ctx.t("(official agy CLI signed in on this server, no API key)", "(официальный CLI agy, залогиненный на этом сервере, без API-ключа)")}`,
   );
   ctx.print(
-    `    6) OpenRouter — ${C.c}https://openrouter.ai${C.x} ${ctx.t("(one key → 300+ models, pay-as-you-go)", "(один ключ → 300+ моделей, оплата по факту)")}`,
+    `    6) Kimi Code ${ctx.t("(membership)", "(подписка)")} — ${C.c}kimi.com/code${C.x} ${ctx.t("(membership API key)", "(API-ключ из Kimi Code Console)")}`,
   );
   ctx.print(
-    `    7) ${ctx.t("Custom — your own OpenAI-compatible endpoint", "Custom — свой OpenAI-совместимый эндпоинт")} ${ctx.t("(proxy, vLLM, LiteLLM, a vendor plan)", "(прокси, vLLM, LiteLLM, вендорская подписка)")}`,
+    `    7) OpenRouter — ${C.c}https://openrouter.ai${C.x} ${ctx.t("(one key → 300+ models, pay-as-you-go)", "(один ключ → 300+ моделей, оплата по факту)")}`,
+  );
+  ctx.print(
+    `    8) ${ctx.t("Custom — your own OpenAI-compatible endpoint", "Custom — свой OpenAI-совместимый эндпоинт")} ${ctx.t("(proxy, vLLM, LiteLLM, a vendor plan)", "(прокси, vLLM, LiteLLM, вендорская подписка)")}`,
   );
 }
 

@@ -116,7 +116,11 @@ export default defineAgent({
   }),
   // eve maps this provider-agnostic setting to reasoning_effort for the
   // OpenAI-compatible Ollama Cloud and OpenCode Go endpoints.
-  reasoning: compatibleThinkingEffort,
+  // Kimi Code also accepts max at runtime.
+  reasoning: compatibleThinkingEffort as Exclude<
+    typeof compatibleThinkingEffort,
+    "max"
+  >,
   // Окно контекста едет вместе с выбором модели выше (у динамической модели место ему
   // только там). ВАЖНО: значение ОБЯЗАНО быть ≤ реального окна модели, иначе запрос
   // переполнит окно до компактации.

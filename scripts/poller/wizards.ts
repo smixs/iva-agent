@@ -1,3 +1,4 @@
+import { kimiContextWindow } from "../../packages/context-window/index.ts";
 import { restartFailure } from "../lib/systemd-control.ts";
 import { resolveOpenCodeProtocol } from "@iva/opencode-protocol";
 import {
@@ -9,6 +10,7 @@ import {
   fetchModelOptions,
   normalizeBaseUrl,
   providerBase,
+  providerFallbackReasoningLevels,
   providerSupportsReasoning,
 } from "../lib/model-catalog.ts";
 import {
@@ -298,7 +300,8 @@ export function selectableWizardOptions(
 
 function thinkingAvailable(provider: string, env: Record<string, string>) {
   return (
-    providerSupportsReasoning(provider) &&
+    providerFallbackReasoningLevels(provider, catalogModel(provider, env))
+      .length > 0 &&
     (provider !== "opencode" ||
       resolveOpenCodeProtocol(env.OPENCODE_PROTOCOL) === "chat-completions")
   );
@@ -1396,6 +1399,9 @@ function wizardSelection(st: WizardState, env: Record<string, string>) {
 function wizardModelUpdates(st: WizardState): Record<string, string> {
   return {
     [CATALOG[st.provider].modelVar]: st.model,
+    ...(st.provider === "kimi"
+      ? { KIMI_CONTEXT_WINDOW: String(kimiContextWindow(st.model)) }
+      : {}),
     ...(st.provider === "claude"
       ? { CLAUDE_CONTEXT_WINDOW: claudeContextWindow(st.model) }
       : {}),

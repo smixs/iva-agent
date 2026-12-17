@@ -168,6 +168,7 @@ test("every supported provider keeps its own default model", () => {
       "gpt-5.5",
       "claude-fable-5-2",
       "gemini-4-neon",
+      "kimi-for-coding",
       "openai/gpt-5.1",
     ],
   );
@@ -252,6 +253,7 @@ test("every supported provider keeps its own default vision model", () => {
       "gpt-5.5",
       "claude-fable-5-2",
       "gemini-4-neon",
+      "kimi-for-coding",
       "google/gemini-2.5-flash",
     ],
   );
@@ -378,6 +380,7 @@ test("model provider selection rejects values that would split runtime identity"
       "codex",
       "claude",
       "antigravity",
+      "kimi",
       "openrouter",
       "custom",
     ],
@@ -417,7 +420,7 @@ test("the refusal names the bad value, every accepted name and the fix", () => {
   const message = invalidModelProviderMessage("ollmaa");
   assert.equal(
     message,
-    'Invalid MODEL_PROVIDER "ollmaa"; expected one of: ollama, opencode, codex, claude, antigravity, openrouter, custom — run: iva config',
+    'Invalid MODEL_PROVIDER "ollmaa"; expected one of: ollama, opencode, codex, claude, antigravity, kimi, openrouter, custom — run: iva config',
   );
   for (const name of MODEL_PROVIDER_NAMES)
     assert.match(message, new RegExp(name));
@@ -526,7 +529,7 @@ test("runtime startup rejects an invalid provider before choosing a config", () 
     assert.notEqual(result.status, 0, module);
     assert.match(
       result.stderr,
-      /Invalid MODEL_PROVIDER "ollmaa"; expected one of: ollama, opencode, codex, claude, antigravity, openrouter, custom — run: iva config/,
+      /Invalid MODEL_PROVIDER "ollmaa"; expected one of: ollama, opencode, codex, claude, antigravity, kimi, openrouter, custom — run: iva config/,
       module,
     );
   }
@@ -540,6 +543,7 @@ test("runtime startup rejects an invalid context window", () => {
     ["codex", "CODEX_CONTEXT_WINDOW"],
     ["claude", "CLAUDE_CONTEXT_WINDOW"],
     ["antigravity", "ANTIGRAVITY_CONTEXT_WINDOW"],
+    ["kimi", "KIMI_CONTEXT_WINDOW"],
   ] as const;
   for (const [provider, variable] of cases) {
     for (const value of ["NaN", "0", "-7", "1.5"]) {
@@ -756,7 +760,7 @@ test("property: every value outside the list is refused, with the list in the re
       // Перечень в отказе — канонический порядок целиком, а не «одно из».
       assert.ok(
         invalidModelProviderMessage(value).includes(
-          "ollama, opencode, codex, claude, antigravity, openrouter, custom",
+          "ollama, opencode, codex, claude, antigravity, kimi, openrouter, custom",
         ),
       );
     }),
@@ -782,7 +786,7 @@ test("property: a valid name never picks up another provider's model", () => {
         assert.equal(selection.model.length > 0, true);
         assert.equal(
           selection.compatibleReasoning,
-          name === "ollama" || name === "opencode",
+          name === "ollama" || name === "opencode" || name === "kimi",
         );
       },
     ),
@@ -973,5 +977,72 @@ test("property: only OpenCode strips the wizard prefix from the vision model too
       },
     ),
     RUNS,
+  );
+});
+
+test("runtime gives kimi the subscription endpoint, model window and reasoning", () => {
+  const load = (env: Record<string, string>) =>
+    runInRepo(
+      `
+        await import("./scripts/lib/ts-esm-hooks.ts");
+        const provider = await import("./agent/provider.ts");
+        console.log(JSON.stringify({
+          name: provider.providerName,
+          base: provider.providerConfig.baseURL,
+          key: provider.providerConfig.apiKey ?? null,
+          model: provider.providerConfig.textModel,
+          vision: provider.providerConfig.visionModel,
+          window: provider.providerConfig.contextWindow,
+          effort: provider.compatibleThinkingEffort ?? null,
+        }));
+      `,
+      { KIMI_API_KEY: "test-key", MODEL_PROVIDER: "kimi", ...env },
+    );
+
+  const coding = load({ THINKING_EFFORT: "medium" });
+  assert.equal(coding.status, 0, coding.stderr);
+  assert.deepEqual(JSON.parse(coding.stdout.trim()), {
+    name: "kimi",
+    base: "https://api.kimi.com/coding/v1",
+    key: "test-key",
+    model: "kimi-for-coding",
+    vision: "kimi-for-coding",
+    window: 1_048_576,
+    effort: "high",
+  });
+
+  const highspeed = load({
+    KIMI_MODEL: "kimi-for-coding-highspeed",
+    THINKING_EFFORT: "max",
+  });
+  assert.equal(highspeed.status, 0, highspeed.stderr);
+  assert.deepEqual(JSON.parse(highspeed.stdout.trim()), {
+    name: "kimi",
+    base: "https://api.kimi.com/coding/v1",
+    key: "test-key",
+    model: "kimi-for-coding-highspeed",
+    vision: "kimi-for-coding-highspeed",
+    window: 262_144,
+    effort: null,
+  });
+
+  const pro = load({ KIMI_MODEL: "k3.1-pro", THINKING_EFFORT: "low" });
+  assert.equal(pro.status, 0, pro.stderr);
+  assert.equal(windowOf(pro.stdout), 262_144);
+  assert.equal(
+    (JSON.parse(pro.stdout.trim()) as { effort: unknown }).effort,
+    "low",
+  );
+
+  const overridden = load({
+    KIMI_MODEL: "k3.1-pro",
+    KIMI_CONTEXT_WINDOW: "1048576",
+    THINKING_EFFORT: "xhigh",
+  });
+  assert.equal(overridden.status, 0, overridden.stderr);
+  assert.equal(windowOf(overridden.stdout), 1_048_576);
+  assert.equal(
+    (JSON.parse(overridden.stdout.trim()) as { effort: unknown }).effort,
+    "max",
   );
 });

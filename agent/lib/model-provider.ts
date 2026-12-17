@@ -33,6 +33,7 @@ export const MODEL_PROVIDER_NAMES = [
   "codex",
   "claude",
   "antigravity",
+  "kimi",
   "openrouter",
   "custom",
 ] as const;
@@ -139,6 +140,17 @@ export const MODEL_PROVIDERS = {
     // старые reasoning-блоки в agy acp всё равно не пересылает — реплей безопасен.
     replaysReasoning: true,
     toolNameMax: TOOL_NAME_MAX,
+    visionModelVar: null,
+    defaultVisionModel: null,
+  },
+  kimi: {
+    modelVar: "KIMI_MODEL",
+    defaultHelperModel: null,
+    defaultModel: "kimi-for-coding",
+    compatibleReasoning: true,
+    replaysReasoning: false,
+    toolNameMax: TOOL_NAME_MAX,
+    // Все модели Kimi Code принимают изображения; отдельная vision-модель не нужна.
     visionModelVar: null,
     defaultVisionModel: null,
   },
