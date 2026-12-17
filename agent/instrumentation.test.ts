@@ -33,6 +33,7 @@ test("a start that is an update's health probe migrates nothing", (t) => {
   t.after(() => {
     delete process.env[PROBE_FLAG];
     delete process.env.ASSISTANT_TIMEZONE;
+    delete process.env.TZ;
   });
 
   const lines = boot(t);
@@ -46,6 +47,22 @@ test("a start that is an update's health probe migrates nothing", (t) => {
   // The timezone is still applied: it decides what the process thinks "now" is,
   // and a probe that starts in the wrong one proves the wrong thing.
   assert.equal(process.env.TZ, "Asia/Tashkent");
+});
+
+test("a zone named only as TZ is the assistant's zone, not UTC", (t) => {
+  process.env[PROBE_FLAG] = "1";
+  delete process.env.ASSISTANT_TIMEZONE;
+  process.env.TZ = "Europe/Minsk";
+  t.after(() => {
+    delete process.env[PROBE_FLAG];
+    delete process.env.ASSISTANT_TIMEZONE;
+    delete process.env.TZ;
+  });
+
+  boot(t);
+
+  assert.equal(process.env.ASSISTANT_TIMEZONE, "Europe/Minsk");
+  assert.equal(process.env.TZ, "Europe/Minsk");
 });
 
 test("server start gives every non-TS child the canonical absolute data dir", (t) => {

@@ -203,6 +203,54 @@ test("редирект отдаётся как error с адресом, а не 
   assert.equal(value.content, undefined);
 });
 
+test("переход на www того же сайта читается, а не отдаётся ошибкой", async () => {
+  const seen: string[] = [];
+  const { value } = await withCapturedErrors(
+    async () =>
+      await withFetch(
+        (input) => {
+          const url = String(input);
+          seen.push(url);
+          return Promise.resolve(
+            url.startsWith("https://www.")
+              ? html("<h1>Каталог</h1>")
+              : new Response("", {
+                  status: 301,
+                  headers: { location: "https://www.example.com/page" },
+                }),
+          );
+        },
+        async () =>
+          (await webFetchTool.execute(
+            { url: "https://example.com/page" },
+            context(),
+          )) as FetchResult,
+      ),
+  );
+
+  assert.equal(value.error, undefined);
+  assert.equal(value.url, "https://www.example.com/page");
+  assert.match(value.content ?? "", /Каталог/u);
+  assert.deepEqual(seen, [
+    "https://example.com/page",
+    "https://www.example.com/page",
+  ]);
+});
+
+test("сайт, который без конца шлёт на себя, отдаётся ошибкой", async () => {
+  let calls = 0;
+  const { value } = await fetchPage(() => {
+    calls++;
+    return new Response("", {
+      status: 302,
+      headers: { location: "https://example.com/page" },
+    });
+  });
+
+  assert.match(value.error ?? "", /redirected to https:\/\/example\.com/u);
+  assert.equal(calls, 4);
+});
+
 test("ответ больше 5 МБ отбивается лимитом фреймворка", async () => {
   const { value } = await fetchPage(
     () =>

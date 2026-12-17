@@ -35,6 +35,12 @@ export type WebFetchToolOutput = z.infer<typeof WEB_FETCH_OUTPUT_SCHEMA>;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const MAX_OUTPUT_CHARS = 50_000;
 
+// A site that answers on its bare name with a hop to `www.` (or to another path on itself)
+// is still the site the caller named, so the hop is followed instead of handed back as an
+// error. Every hop passes assertSafeUrl again; a hop to any other host is refused as before.
+const MAX_SAME_SITE_HOPS = 3;
+const bareHost = (url: URL): string => url.hostname.replace(/^www\./u, "");
+
 function isBlockedIpv4(ip: string): boolean {
   const parts = ip.split(".").map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
@@ -166,22 +172,33 @@ export async function executeWebFetch(
     ? AbortSignal.any([options.abortSignal, timeoutSignal])
     : timeoutSignal;
 
-  const currentUrl = await assertSafeUrl(input.url);
-  const response = await fetch(currentUrl.toString(), {
-    method: "GET",
-    redirect: "manual",
-    signal,
-    headers: {
-      "user-agent": "Iva/1.0 (+https://github.com/smixs/iva-agent)",
-      accept: "text/markdown, text/html, text/plain, application/json;q=0.9, */*;q=0.5",
-    },
-  });
-  if (response.status >= 300 && response.status < 400) {
-    const location = response.headers.get("location");
-    if (location) {
-      const target = new URL(location, currentUrl).toString();
-      throw new Error(`URL redirected to ${target}`);
+  let currentUrl = await assertSafeUrl(input.url);
+  let response: Response;
+  for (let hops = 0; ; hops++) {
+    response = await fetch(currentUrl.toString(), {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: {
+        "user-agent": "Iva/1.0 (+https://github.com/smixs/iva-agent)",
+        accept: "text/markdown, text/html, text/plain, application/json;q=0.9, */*;q=0.5",
+      },
+    });
+    const location =
+      response.status >= 300 && response.status < 400
+        ? response.headers.get("location")
+        : null;
+    if (!location) break;
+    const target = new URL(location, currentUrl);
+    if (
+      hops >= MAX_SAME_SITE_HOPS ||
+      target.protocol !== "https:" ||
+      bareHost(target) !== bareHost(currentUrl)
+    ) {
+      throw new Error(`URL redirected to ${target.toString()}`);
     }
+    await response.body?.cancel();
+    currentUrl = await assertSafeUrl(target.toString());
   }
   if (!response.ok) {
     throw new Error(`Request failed with status code: ${response.status}`);
