@@ -338,3 +338,15 @@ test("colleagueBotIdOfTurn and serviceAuth carry colleague bot_id and ignore pri
   assert.equal(principal?.attributes.iva_turn, "reminder");
   assert.equal(principal?.attributes.bot_id, "333333333");
 });
+
+test("Kimi recommendations use the configured membership model", () => {
+  for (const role of COLLEAGUE_ROLES) {
+    const choice = suggestColleagueModel(role, {
+      MODEL_PROVIDER: "kimi",
+      KIMI_MODEL: "k3.1-pro",
+      KIMI_API_KEY: "test-key",
+    });
+    assert.equal(choice.provider, "kimi");
+    assert.equal(choice.model, "k3.1-pro");
+  }
+});

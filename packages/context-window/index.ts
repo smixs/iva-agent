@@ -167,6 +167,20 @@ export function claudeContextWindow(route: string): number {
 }
 
 // Defaults belong to the same resolver for runtime, setup and status displays.
+const KIMI_MODEL_WINDOWS: Readonly<Record<string, number>> = {
+  "kimi-for-coding": 1_048_576,
+  "kimi-for-coding-highspeed": 262_144,
+  "k3-256k": 262_144,
+  // У k3.1-pro и k3 миллионное окно зависит от тарифа; безопасный дефолт — 256K.
+  "k3.1-pro": 262_144,
+  "k3.1-pro-highspeed": 262_144,
+  k3: 262_144,
+};
+
+export function kimiContextWindow(model: string): number {
+  return KIMI_MODEL_WINDOWS[model.trim()] ?? 262_144;
+}
+
 const PROVIDER_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
   ollama: 131_072,
   opencode: 131_072,
@@ -185,6 +199,8 @@ export function providerContextWindow(
   const fallback =
     provider === "claude"
       ? claudeContextWindow(model)
-      : PROVIDER_CONTEXT_WINDOWS[provider];
+      : provider === "kimi"
+        ? kimiContextWindow(model)
+        : PROVIDER_CONTEXT_WINDOWS[provider];
   return resolveContextWindow(variable, env[variable] || undefined, fallback);
 }

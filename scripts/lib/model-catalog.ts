@@ -200,6 +200,25 @@ export const CATALOG: Record<string, ProviderCatalogEntry> = {
     visionDef: null,
     models: ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"],
   },
+  kimi: {
+    label: "Kimi Code (подписка)",
+    auth: "key",
+    base: "https://api.kimi.com/coding/v1",
+    baseVar: null,
+    keyVar: "KIMI_API_KEY",
+    modelVar: "KIMI_MODEL",
+    def: "kimi-for-coding",
+    visionVar: null,
+    visionDef: null,
+    models: [
+      "k3.1-pro",
+      "k3.1-pro-highspeed",
+      "k3",
+      "k3-256k",
+      "kimi-for-coding",
+      "kimi-for-coding-highspeed",
+    ],
+  },
   openrouter: {
     label: "OpenRouter",
     auth: "key",
@@ -326,12 +345,19 @@ const REASONING_PROVIDERS = new Set([
   "codex",
   "claude",
   "antigravity",
+  "kimi",
 ]);
 
 export const providerSupportsReasoning = (provider: string): boolean =>
   REASONING_PROVIDERS.has(provider);
-export const providerFallbackReasoningLevels = (provider: string): string[] =>
-  providerSupportsReasoning(provider) ? [...FALLBACK_EFFORTS] : [];
+export const providerFallbackReasoningLevels = (
+  provider: string,
+  model?: string,
+): string[] => {
+  if (provider === "kimi")
+    return model === "kimi-for-coding-highspeed" ? [] : ["low", "high", "max"];
+  return providerSupportsReasoning(provider) ? [...FALLBACK_EFFORTS] : [];
+};
 
 const optionsFor = (
   provider: string,
@@ -352,7 +378,7 @@ const optionsFor = (
         ? claudeReasoningLevels(id)
         : antigravity
           ? antigravityReasoningLevels(id)
-          : providerFallbackReasoningLevels(provider),
+          : providerFallbackReasoningLevels(provider, id),
     };
   });
 
@@ -384,7 +410,7 @@ const validOptions = (provider: string, entries: unknown): ModelOption[] => {
       reasoningLevels:
         entry && Array.isArray(entry.reasoningLevels)
           ? ([...(entry.reasoningLevels as unknown[])] as string[])
-          : providerFallbackReasoningLevels(provider),
+          : providerFallbackReasoningLevels(provider, id),
     });
   }
   if (!options.length) {

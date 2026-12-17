@@ -69,6 +69,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       "ollama",
       "opencode",
       "custom",
+      "kimi",
     ],
     recommendedModels: {
       claude: "claude-fable-5-2",
@@ -78,6 +79,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       ollama: "deepseek-v4-pro",
       opencode: "deepseek-v4-pro",
       custom: null,
+      kimi: null,
     },
   },
   programmer: {
@@ -96,6 +98,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       "ollama",
       "openrouter",
       "custom",
+      "kimi",
     ],
     recommendedModels: {
       codex: "gpt-5.5",
@@ -105,6 +108,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       ollama: "deepseek-v4-pro",
       openrouter: "openai/gpt-5.1",
       custom: null,
+      kimi: null,
     },
   },
   researcher: {
@@ -125,6 +129,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       "opencode",
       "codex",
       "custom",
+      "kimi",
     ],
     recommendedModels: {
       claude: "claude-sonnet-5-5",
@@ -134,6 +139,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       opencode: "deepseek-v4-pro",
       codex: "gpt-5.5",
       custom: null,
+      kimi: null,
     },
   },
   secretary: {
@@ -153,6 +159,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       "codex",
       "openrouter",
       "custom",
+      "kimi",
     ],
     recommendedModels: {
       claude: "claude-sonnet-5-5",
@@ -162,6 +169,7 @@ export const COLLEAGUE_ROLE_SPECS: Readonly<
       codex: "gpt-5.5",
       openrouter: "openai/gpt-5.1",
       custom: null,
+      kimi: null,
     },
   },
 });
@@ -471,6 +479,8 @@ function providerConfiguredInEnv(
       return Boolean(env.OLLAMA_API_KEY?.trim() || env.OLLAMA_BASE_URL?.trim());
     case "opencode":
       return Boolean(env.OPENCODE_API_KEY?.trim());
+    case "kimi":
+      return Boolean(env.KIMI_API_KEY?.trim());
     case "openrouter":
       return Boolean(env.OPENROUTER_API_KEY?.trim());
     case "custom":

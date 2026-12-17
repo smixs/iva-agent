@@ -93,6 +93,10 @@ const PROVIDERS = {
     baseURL: "https://opencode.ai/zen/go/v1",
     apiKey: process.env.OPENCODE_API_KEY,
   },
+  kimi: {
+    baseURL: "https://api.kimi.com/coding/v1",
+    apiKey: process.env.KIMI_API_KEY,
+  },
   openrouter: {
     baseURL: "https://openrouter.ai/api/v1",
     apiKey: process.env.OPENROUTER_API_KEY,
@@ -246,6 +250,8 @@ function providerEndpoint(
         baseURL: "https://opencode.ai/zen/go/v1",
         apiKey: env.OPENCODE_API_KEY,
       };
+    case "kimi":
+      return { baseURL: PROVIDERS.kimi.baseURL, apiKey: env.KIMI_API_KEY };
     case "openrouter":
       return {
         baseURL: "https://openrouter.ai/api/v1",
@@ -292,11 +298,22 @@ type CompatibleEffort = (typeof COMPATIBLE_EFFORTS)[number];
 // reasoning_effort (Meta Model API, vLLM с reasoning-моделью). По умолчанию — не шлём.
 const customReasoning =
   selected.name === "custom" && process.env.CUSTOM_REASONING === "1";
-export const compatibleThinkingEffort: CompatibleEffort | undefined =
-  (selected.compatibleReasoning || customReasoning) &&
-  (COMPATIBLE_EFFORTS as readonly string[]).includes(effortRaw)
-    ? (effortRaw as CompatibleEffort)
-    : undefined;
+const kimiLevels = new Map<string, "low" | "high" | "max">([
+  ["low", "low"],
+  ["medium", "high"],
+  ["high", "high"],
+  ["xhigh", "max"],
+  ["max", "max"],
+]);
+export const compatibleThinkingEffort: CompatibleEffort | "max" | undefined =
+  selected.name === "kimi"
+    ? selected.model === "kimi-for-coding-highspeed"
+      ? undefined
+      : kimiLevels.get(effortRaw)
+    : (selected.compatibleReasoning || customReasoning) &&
+        (COMPATIBLE_EFFORTS as readonly string[]).includes(effortRaw)
+      ? (effortRaw as CompatibleEffort)
+      : undefined;
 
 // --- Codex (подписка ChatGPT): Responses API через @ai-sdk/openai ----------------------------
 // Кастомный fetch: перед КАЖДЫМ запросом подставляет свежий Bearer + ChatGPT-Account-ID

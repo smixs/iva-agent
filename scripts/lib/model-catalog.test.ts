@@ -88,7 +88,7 @@ test("both trees name the same vision variable and the same vision default", () 
   // null стоит ровно у трёх подписок — иначе «нет переменной» тихо расползлось бы по таблице.
   assert.deepEqual(
     MODEL_PROVIDER_NAMES.filter((name) => CATALOG[name].visionVar === null),
-    ["codex", "claude", "antigravity"],
+    ["codex", "claude", "antigravity", "kimi"],
   );
 });
 
@@ -439,4 +439,38 @@ test("property: modelSummary returns a summary or the typed context-window error
     ),
     { numRuns: 500 },
   );
+});
+
+test("Kimi catalog uses the subscription API and model-specific reasoning", async () => {
+  const seen: { url: string; auth: string | null }[] = [];
+  const options = await fetchModelOptions("kimi", "test-key", {
+    fetchFn: async (url, init) => {
+      seen.push({
+        url:
+          url instanceof URL
+            ? url.href
+            : url instanceof Request
+              ? url.url
+              : url,
+        auth: new Headers(init?.headers).get("authorization"),
+      });
+      return new Response(
+        JSON.stringify({
+          data: [{ id: "k3.1-pro" }, { id: "kimi-for-coding-highspeed" }],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  assert.deepEqual(seen, [
+    {
+      url: "https://api.kimi.com/coding/v1/models",
+      auth: "Bearer test-key",
+    },
+  ]);
+  assert.deepEqual(options, [
+    { id: "k3.1-pro", reasoningLevels: ["low", "high", "max"] },
+    { id: "kimi-for-coding-highspeed", reasoningLevels: [] },
+  ]);
 });

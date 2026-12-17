@@ -11,6 +11,7 @@ Iva runs on your server with your keys. Here is every external service it talks 
 | **OpenRouter**                    | pay-as-you-go                | 300+ models across vendors — pick any slug (`vendor/model`)                                                                                                 | `google/gemini-2.5-flash`, override with `OPENROUTER_VISION_MODEL` |
 | **OpenAI (ChatGPT subscription)** | your existing Plus/Pro/Team  | the models your plan exposes (`gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.x`), fetched live                                                            | same subscription (multimodal), no variable                        |
 | **Claude (Pro/Max subscription)** | your existing Pro/Max plan   | Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5 (`claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`), the ones the plan's picker has | same subscription (multimodal), no variable                        |
+| **Kimi Code**                     | your membership              | Choose Kimi Code in `/model` to load the live subscription catalog with a Kimi Code Console membership key.                                                 | same model                                                         |
 | **Custom (OpenAI-compatible)**    | whatever your endpoint costs | whatever your endpoint serves — the wizard reads `GET {base}/models` when there is one, otherwise you type the id                                           | the chat model itself, or a slug in `CUSTOM_VISION_MODEL`          |
 
 The first three are plain API keys, `codex` and `claude` ride subscriptions you already pay for, and `custom` is an address you supply:
@@ -20,7 +21,7 @@ The first three are plain API keys, `codex` and `claude` ride subscriptions you 
 - 💸 **No markup** — you pay the provider directly; Iva adds nothing on top
 
 ```bash
-MODEL_PROVIDER=opencode   # or ollama / openrouter / codex / claude / custom, then `iva restart`
+MODEL_PROVIDER=opencode   # or ollama / openrouter / codex / claude / kimi / custom, then `iva restart`
 ```
 
 Those six names, spelled exactly. Anything else — `ollmaa`, `OLLAMA` — stops the agent at startup with the list of accepted names, instead of running Ollama under a name nobody configured ([troubleshooting.md](troubleshooting.md)).

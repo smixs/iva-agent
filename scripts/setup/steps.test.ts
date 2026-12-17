@@ -623,3 +623,28 @@ test("OpenCode setup keeps explicit text and independent vision protocols", asyn
   assert.equal(s.out.OPENCODE_VISION_PROTOCOL, "chat-completions");
   assert.ok(prompts.some((prompt) => prompt.includes("/messages unsupported")));
 });
+
+test("Kimi setup validates the membership key and saves the model window", async () => {
+  const calls: unknown[] = [];
+  const ctx = makeContext({
+    askRequired: async (_label, options) => {
+      assert.equal(await options?.validate?.("kimi-key"), null);
+      return "kimi-key";
+    },
+    fetchModels: async (...args) => {
+      calls.push(args);
+      return ["k3.1-pro", "kimi-for-coding"];
+    },
+    pickFromList: async (items, _current, recommended) => {
+      assert.deepEqual(items, ["k3.1-pro", "kimi-for-coding"]);
+      assert.equal(recommended, "kimi-for-coding");
+      return "k3.1-pro";
+    },
+  });
+  const s = state("kimi");
+  await askProviderSettings(s, ctx);
+  assert.deepEqual(calls, [["kimi", "kimi-key"]]);
+  assert.equal(s.out.KIMI_API_KEY, "kimi-key");
+  assert.equal(s.out.KIMI_MODEL, "k3.1-pro");
+  assert.equal(s.out.KIMI_CONTEXT_WINDOW, "262144");
+});

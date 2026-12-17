@@ -9,6 +9,7 @@ const PROVIDERS: Record<string, string> = {
   opencode: "OpenCode",
   openrouter: "OpenRouter",
   codex: "OpenAI",
+  kimi: "Kimi",
   claude: "Claude",
   antigravity: "Antigravity",
   custom: "Custom",

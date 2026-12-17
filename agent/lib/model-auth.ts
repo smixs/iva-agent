@@ -3,6 +3,7 @@ import { readClaudeAuthSnapshot } from "./claude-auth-rotation.ts";
 export const MODEL_AUTH_REPEAT_MS = 24 * 60 * 60 * 1000;
 export type AuthLanguage = "ru" | "en";
 const PROVIDERS: Readonly<Record<string, string>> = {
+  kimi: "Kimi",
   claude: "Claude",
   antigravity: "Antigravity",
   codex: "ChatGPT",
@@ -233,7 +234,7 @@ export function modelAuthSuccess(
   tail: string,
 ): { provider: string; at: number } | null {
   const match =
-    /^iva-model-auth-success (claude|codex|openrouter|opencode|ollama|custom) (\d+)$/mu.exec(
+    /^iva-model-auth-success (kimi|claude|codex|openrouter|opencode|ollama|custom) (\d+)$/mu.exec(
       tail,
     );
   if (!match) return null;
