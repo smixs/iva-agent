@@ -107,7 +107,10 @@ Any Eve event may also carry `sessionId` in `data` (whenever its payload has one
 **`failure`** marks a failed tool call with its class, never with text: `isError` (eve or the
 tool flagged the answer as an error), `status:failed` (the answer named its own `code` and
 `message`; `errorCode` holds the code), `ok:false`, `error`, `timeout`, `exit <code>` (bash,
-only with a non-empty stderr). `rejected` and a cancelled call are not failures. A failure
+only with a non-empty stderr), `warning` (an external write ran without a confirmed Owner
+action authority: the answer carries `warningReason` and the `warning` text the model got,
+ADR-0039; the owner is not messaged, Insight sees repeats). `rejected` and a cancelled call
+are not failures. A failure
 hidden by a pipe or `2>&1` has no `failure`. A string answer that holds a JSON object is
 read as that object, as eve and the repeat guard read it. Lines written before this change
 carry `result` as an object and no `failure`.

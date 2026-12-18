@@ -79,13 +79,20 @@ function parseJson(raw: string): unknown {
   }
 }
 
-/** Причина из ответа-объекта: `error` (строка или его `message`), конец `stderr`, `message`. */
+/**
+ * Причина из ответа-объекта: `error` (строка или его `message`), конец `stderr`, `message`,
+ * `warning` (запись без подтверждённого полномочия владельца, ADR-0039).
+ */
 function recordReason(answer: Record<string, unknown>): string {
   const error = answer.error;
   if (typeof error === "string" && error.trim() !== "") return error;
   if (isRecord(error) && typeof error.message === "string")
     return error.message;
-  return lastLine(text(answer.stderr)) || text(answer.message);
+  return (
+    lastLine(text(answer.stderr)) ||
+    text(answer.message) ||
+    text(answer.warning)
+  );
 }
 
 // Ключи-скаляры подряд от начала объекта, каждый с запятой после себя: у строки, обрезанной с

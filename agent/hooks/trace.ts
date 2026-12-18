@@ -328,7 +328,11 @@ function failureOf(
   if (answer.ok === false) return "ok:false";
   if (nonEmpty(answer.error)) return "error";
   if (answer.timedOut === true) return "timeout";
-  return exitFailure(answer);
+  const exit = exitFailure(answer);
+  if (exit) return exit;
+  // Запись выполнена, но без подтверждённого полномочия владельца (ADR-0039): ответ модели
+  // остаётся успехом, а в Trace это сбой класса `warning`, чтобы повторы видел Insight.
+  return nonEmpty(answer.warningReason) ? "warning" : undefined;
 }
 
 // Конец строки, который в JSON занимает не больше `budget` знаков, с пометкой обрезки.

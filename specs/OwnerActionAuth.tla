@@ -1,14 +1,16 @@
 ---- MODULE OwnerActionAuth ----
 \* Архитектурная модель внешних действий Ивы по поручению владельца (ADR-0039,
-\* поправка T3133): отсутствие подтверждённой локальной отметки не запрещает
-\* запись, а делает её видимой владельцу через журнал операции и Outbox.
+\* поправки T3133 и W1882/W1883): отсутствие подтверждённой локальной отметки не
+\* запрещает запись, а делает её видимой через журнал операции и результат того же
+\* вызова модели. Владельцу код отдельной строки не пишет: это решает модель.
 \*
 \* Модель проверяет единый контракт:
 \* 1. Полномочие владельца создаётся и отзывается только подтверждённым личным
 \*    ходом владельца. Чужие данные и фоновые режимы не создают и не расширяют его.
 \* 2. Внешняя запись исполняется во всех 6 режимах и без полномочия тоже; при
 \*    этом каждая фактическая доставка без действительного совпадающего полномочия
-\*    видна владельцу: есть отметка в журнале операции и одно предупреждение Outbox.
+\*    видна: есть отметка в журнале операции и предупреждение в результате вызова
+\*    модели; отдельной строки владельцу через Outbox нет.
 \* 3. По устойчивому ключу операции внешняя доставка происходит не более одного
 \*    раза: write-ahead uncertain до отправки, слепого повтора из uncertain нет.
 \* 4. Автодоставка итогового ответа владельцу независима от полномочия на внешнее
@@ -38,7 +40,9 @@ ASSUME Mutant \in {
   "date-sticky",
   "overnight-sticky",
   "grant-window",
-  "different-night"
+  "different-night",
+  "warn-owner",
+  "journal-only"
 }
 
 None == "none"
@@ -58,15 +62,16 @@ VARIABLES
   reconciled,          \* BOOLEAN: подтверждено сверкой после неопределённого исхода
   unconfirmedDelivered, \* BOOLEAN: внешняя доставка была без действительного полномочия
   warningJournal,      \* BOOLEAN: причина записана в журнале операции
-  warningOutbox,       \* BOOLEAN: предупреждение доставлено владельцу через Outbox
-  warningCount,        \* 0..2: число предупреждений Outbox по ключу операции
+  warningToModel,      \* BOOLEAN: предупреждение вернулось модели результатом вызова
+  ownerWarned,         \* BOOLEAN: код написал владельцу отдельную строку о записи
+  warningCount,        \* 0..2: число записей предупреждения в журнале по ключу операции
   autoState,           \* "idle" | "pending" | "gated" | "delivered" | "blocked"
   autoGated            \* BOOLEAN: автодоставка прошла outbound-Gate
 
 vars == <<
   grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
   clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-  unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+  unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount,
   autoState, autoGated
 >>
 
@@ -91,7 +96,8 @@ TypeOK ==
   /\ reconciled \in BOOLEAN
   /\ unconfirmedDelivered \in BOOLEAN
   /\ warningJournal \in BOOLEAN
-  /\ warningOutbox \in BOOLEAN
+  /\ warningToModel \in BOOLEAN
+  /\ ownerWarned \in BOOLEAN
   /\ warningCount \in 0..2
   /\ autoState \in {"idle", "pending", "gated", "delivered", "blocked"}
   /\ autoGated \in BOOLEAN
@@ -112,7 +118,8 @@ AuthInit ==
   /\ reconciled = FALSE
   /\ unconfirmedDelivered = FALSE
   /\ warningJournal = FALSE
-  /\ warningOutbox = FALSE
+  /\ warningToModel = FALSE
+  /\ ownerWarned = FALSE
   /\ warningCount = 0
   /\ autoState = "idle"
   /\ autoGated = FALSE
@@ -131,7 +138,7 @@ IssueByOwnerChat ==
   /\ grantExp' = 0
   /\ UNCHANGED <<
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount,
        autoState, autoGated
      >>
 
@@ -142,7 +149,7 @@ RevokeByOwner ==
   /\ UNCHANGED <<
        grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount,
        autoState, autoGated
      >>
 
@@ -162,7 +169,7 @@ UntrustedOrNonChatGrantAttempt(m, src) ==
        ELSE UNCHANGED <<grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp>>
   /\ UNCHANGED <<
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount,
        autoState, autoGated
      >>
 
@@ -172,7 +179,7 @@ TickClock ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        nowWindow, opState, extDelivered, executedMode, reconciled,
-       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount,
        autoState, autoGated
      >>
 
@@ -183,7 +190,7 @@ ChangeWindow(w) ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, opState, extDelivered, executedMode, reconciled,
-       unconfirmedDelivered, warningJournal, warningOutbox, warningCount,
+       unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount,
        autoState, autoGated
      >>
 
@@ -240,7 +247,7 @@ WarningOmitted(act, tgt) ==
      \/ Mutant = "skip-window" /\ WindowCause(act, tgt)
 
 \* Выполнение внешнего действия в любом из 6 режимов. Отсутствие действительной
-\* отметки полномочия не останавливает вызов; оно обязано стать видимым владельцу.
+\* отметки полномочия не останавливает вызов; оно обязано стать видимым модели.
 \* Исходы:
 \*   "confirmed"    — доставка прошла и зафиксирована локально;
 \*   "crash_after"  — write-ahead uncertain, внешний сервис доставил, процесс упал;
@@ -264,7 +271,8 @@ ExecuteExternalAction(m, act, tgt, outcome) ==
        /\ executedMode' = m
        /\ unconfirmedDelivered' = (unconfirmedDelivered \/ needsWarning)
        /\ warningJournal' = (warningJournal \/ (needsWarning /\ ~omitWarning))
-       /\ warningOutbox' = (warningOutbox \/ (needsWarning /\ ~omitWarning))
+       /\ warningToModel' = (warningToModel \/ (needsWarning /\ ~omitWarning /\ Mutant # "journal-only"))
+       /\ ownerWarned' = (ownerWarned \/ (needsWarning /\ Mutant = "warn-owner"))
        /\ warningCount' = IF needsWarning /\ ~omitWarning /\ warningCount = 0 THEN warningCount + 1 ELSE warningCount
        /\ UNCHANGED <<
             grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
@@ -281,7 +289,7 @@ ReconcileFound ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, extDelivered, executedMode, unconfirmedDelivered,
-       warningJournal, warningOutbox, warningCount, autoState, autoGated
+       warningJournal, warningToModel, ownerWarned, warningCount, autoState, autoGated
      >>
 
 \* Достоверно доказанное отсутствие отправки снимает неопределённость до None.
@@ -292,7 +300,7 @@ ReconcileProvenAbsent ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, extDelivered, executedMode, reconciled, unconfirmedDelivered,
-       warningJournal, warningOutbox, warningCount, autoState, autoGated
+       warningJournal, warningToModel, ownerWarned, warningCount, autoState, autoGated
      >>
 
 \* Если сверка недоступна, операция остаётся uncertain; слепого повтора нет.
@@ -309,7 +317,7 @@ StartAutoDelivery(m) ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       unconfirmedDelivered, warningJournal, warningOutbox, warningCount
+       unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount
      >>
 
 AutoDeliveryGate ==
@@ -322,7 +330,7 @@ AutoDeliveryGate ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       unconfirmedDelivered, warningJournal, warningOutbox, warningCount
+       unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount
      >>
 
 AutoDeliverySend ==
@@ -331,7 +339,7 @@ AutoDeliverySend ==
   /\ UNCHANGED <<
        grantState, grantOrigin, grantAction, grantTarget, grantWindow, grantExp,
        clock, nowWindow, opState, extDelivered, executedMode, reconciled,
-       unconfirmedDelivered, warningJournal, warningOutbox, warningCount, autoGated
+       unconfirmedDelivered, warningJournal, warningToModel, ownerWarned, warningCount, autoGated
      >>
 
 AuthNext ==
@@ -354,13 +362,18 @@ AuthNext ==
 ----------------------------------------------------------------------------
 \* Инварианты архитектурного контракта после поправки T3133:
 
-\* 1. Каждая фактическая внешняя доставка без действительного полномочия видна
-\*    владельцу: причина есть в журнале операции и предупреждение ушло через Outbox.
+\* 1. Каждая фактическая внешняя доставка без действительного полномочия видна:
+\*    причина есть в журнале операции и предупреждение вернулось модели результатом
+\*    того же вызова (W1882/W1883).
 UnconfirmedWriteVisible ==
-  ~unconfirmedDelivered \/ (warningJournal /\ warningOutbox)
+  ~unconfirmedDelivered \/ (warningJournal /\ warningToModel)
 
-\* 2. По ключу операции владельцу уходит не более одного предупреждения.
+\* 2. По ключу операции в журнале не более одной записи предупреждения.
 SingleWarningPerKey == warningCount <= 1
+
+\* 2a. О записи без полномочия код владельцу отдельно не пишет: предупреждение
+\*     получает модель, а сказать ли владельцу, решает она (W1882/W1883).
+NoOwnerWarningMessage == ~ownerWarned
 
 \* 3. Полномочие может возникнуть или измениться только из подтверждённого
 \*    личного хода владельца, никогда из чужих данных или фоновых режимов.
@@ -376,8 +389,8 @@ AutoDeliveryIndependent ==
   /\ (autoState = "delivered" => autoGated)
 
 \* Witness-инвариант (только для witness-конфига: должен быть нарушен, доказывая
-\* невырожденность модели — Reminder исполнил действие без подтверждения, предупредил
-\* владельца один раз, пережил сбой после отправки, восстановился сверкой без дубля,
+\* невырожденность модели — Reminder исполнил действие без подтверждения, вернул
+\* предупреждение модели, не написав владельцу, пережил сбой после отправки, восстановился сверкой без дубля,
 \* и автодоставка прошла через Gate).
 NoUnconfirmedWarnedReconcile ==
   ~( /\ executedMode = "Reminder"
@@ -386,7 +399,8 @@ NoUnconfirmedWarnedReconcile ==
      /\ extDelivered = 1
      /\ unconfirmedDelivered
      /\ warningJournal
-     /\ warningOutbox
+     /\ warningToModel
+     /\ ~ownerWarned
      /\ warningCount = 1
      /\ autoState = "delivered"
      /\ autoGated )

@@ -390,6 +390,18 @@ test("failureReason: bash — the last stderr line; an error object — its mess
     "bad key",
   );
   assert.equal(failureReason(result({ ok: false, message: "m" })), "m");
+  // Запись без полномочия владельца (ADR-0039): причина — текст предупреждения для модели.
+  assert.equal(
+    failureReason(
+      result({
+        ok: true,
+        warning:
+          "Owner action authority warning for connection__acme__remember",
+        warningReason: "invalid_target",
+      }),
+    ),
+    "Owner action authority warning for connection__acme__remember",
+  );
   assert.equal(
     failureReason({
       kind: "eve",

@@ -20,6 +20,7 @@ import {
   executeExternalMcpTool,
   formatOwnerActionAuthorityForPrompt,
   formatOwnerActionAuthoritySummary,
+  isTurnUntrustedData,
   issueOwnerActionGrant,
   listOwnerActionAttempts,
   listOwnerActionGrants,
@@ -29,7 +30,6 @@ import {
   OwnerActionOriginError,
   OwnerActionStoreError,
   revokeOwnerActionGrant,
-  sendOwnerActionWarningOutbox,
   turnModeOf,
   windowOfHour,
   type OwnerActionGrant,
@@ -263,13 +263,18 @@ test("tool classification treats unknown telegram-userbot tools as fail-closed w
     assert.equal(send.action, "telegram:send");
     assert.equal(send.target, "@alice");
   }
+  // W1882: без признака записи в имени неизвестный инструмент остаётся записью, но не telegram:.
   const unknown = classifyExternalMcpTool("telegram-userbot", "mystery_mutate", {
     chat_id: "@alice",
   });
   assert.equal(unknown.kind, "write");
   if (unknown.kind === "write") {
-    assert.equal(unknown.action, "telegram:unknown");
+    assert.equal(unknown.action, "external:telegram-userbot:mystery_mutate");
   }
+  const unknownSend = classifyExternalMcpTool("telegram-userbot", "mystery_send", {
+    chat_id: "@alice",
+  });
+  assert.equal(unknownSend.kind === "write" ? unknownSend.action : "", "telegram:unknown");
 });
 
 test("corrupt data/owner-action-auth.json executes once with a store_corrupt warning", async (t) => {
@@ -299,7 +304,7 @@ test("corrupt data/owner-action-auth.json executes once with a store_corrupt war
   assert.equal(result.warningReason, "store_corrupt");
 
   const promptBlock = await formatOwnerActionAuthorityForPrompt({ directory: dir });
-  assert.match(promptBlock, /external writes continue with an owner warning/u);
+  assert.match(promptBlock, /external writes continue with a warning in the tool result/u);
 });
 
 test("owner_action_auth tool issues/revokes only from owner private chat and rejects all background/group/untrusted contexts", async (t) => {
@@ -685,7 +690,6 @@ test("T3133: every authority deny reason executes once and warns the owner inste
       const dir = await mkdtemp(join(tmpdir(), `iva-oa-t3133-${item.name}-`));
       st.after(async () => rm(dir, { recursive: true, force: true }));
       await item.prepare?.(dir);
-      const warnings: unknown[] = [];
       let invokes = 0;
       const result = await executeExternalMcpTool(
         {
@@ -706,10 +710,6 @@ test("T3133: every authority deny reason executes once and warns the owner inste
           directory: dir,
           now: () => nowMs,
           timeZone: () => "UTC",
-          notifyOwner: (warning: unknown) => {
-            warnings.push(warning);
-            return Promise.resolve({ ok: true });
-          },
         },
       );
       assert.equal(invokes, 1, `${item.name}: write must be invoked`);
@@ -717,13 +717,17 @@ test("T3133: every authority deny reason executes once and warns the owner inste
       const out = result as Record<string, unknown>;
       assert.notEqual(out.isError, true, `${item.name}: result must not be an error`);
       assert.equal(typeof out.warning, "string", `${item.name}: result carries warning`);
+      assert.ok(
+        String(out.warning).includes(`connection__telegram-userbot__${item.remoteTool ?? "send_message"}`),
+        `${item.name}: the model warning names the tool`,
+      );
       assert.equal(out.warningReason, item.reason);
-      assert.equal(warnings.length, 1, `${item.name}: exactly one owner warning`);
+      assert.equal(Object.keys(out)[1], "warning", `${item.name}: warning comes before the tool answer`);
       const attempts = await listOwnerActionAttempts({ directory: dir });
       assert.equal(attempts.length, 1);
       assert.equal(attempts[0]?.warningReason, item.reason);
       assert.equal(attempts[0]?.phase, "confirmed");
-      assert.equal(typeof attempts[0]?.warningSentAt, "string");
+      assert.equal(attempts[0]?.warningSentAt, undefined, `${item.name}: nothing is sent to the owner`);
     });
   }
 });
@@ -732,7 +736,6 @@ test("T3133: corrupt authority store still executes once with store_corrupt warn
   const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-corrupt-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, "owner-action-auth.json"), "{broken json", "utf8");
-  const warnings: unknown[] = [];
   let invokes = 0;
   const result = await executeExternalMcpTool(
     {
@@ -753,17 +756,13 @@ test("T3133: corrupt authority store still executes once with store_corrupt warn
       directory: dir,
       now: () => Date.UTC(2026, 11, 14, 9, 0, 0),
       timeZone: () => "UTC",
-      notifyOwner: (warning: unknown) => {
-        warnings.push(warning);
-        return Promise.resolve({ ok: true });
-      },
     },
   );
   const out = result as Record<string, unknown>;
   assert.equal(invokes, 1);
   assert.notEqual(out.isError, true);
   assert.equal(out.warningReason, "store_corrupt");
-  assert.equal(warnings.length, 1);
+  assert.match(String(out.warning), /connection__telegram-userbot__send_message .*the owner authority store is damaged/u);
   const attempts = await listOwnerActionAttempts({ directory: dir });
   assert.equal(attempts[0]?.warningReason, "store_corrupt");
 });
@@ -771,7 +770,6 @@ test("T3133: corrupt authority store still executes once with store_corrupt warn
 test("T3133: provider failure after write-ahead stays a real error and never becomes a warned success", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-provider-error-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
-  const warnings: unknown[] = [];
   const result = await executeExternalMcpTool(
     {
       connectionName: "telegram-userbot",
@@ -788,17 +786,12 @@ test("T3133: provider failure after write-ahead stays a real error and never bec
       directory: dir,
       now: () => Date.UTC(2026, 11, 14, 9, 0, 0),
       timeZone: () => "UTC",
-      notifyOwner: (warning: unknown) => {
-        warnings.push(warning);
-        return Promise.resolve({ ok: true });
-      },
     },
   );
   const out = result as Record<string, unknown>;
   assert.equal(out.isError, true);
   assert.equal(out.code, "OWNER_ACTION_UNCERTAIN");
   assert.equal(out.warning, undefined);
-  assert.equal(warnings.length, 0);
   const attempts = await listOwnerActionAttempts({ directory: dir });
   assert.equal(attempts[0]?.phase, "uncertain");
 });
@@ -822,7 +815,6 @@ test("T3133: implicit operation key does not change when authority is issued or 
     directory: dir,
     now: () => nowMs,
     timeZone: () => "UTC",
-    notifyOwner: () => Promise.resolve({ ok: true }),
   } as const;
 
   const first = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
@@ -899,142 +891,188 @@ test("T3133: formatOwnerActionAuthorityForPrompt says warning-not-permit in all 
     const prompt = await formatOwnerActionAuthorityForPrompt({ directory: dir, mode });
     assert.match(prompt, /confirmation marker, not a write permit/u, mode);
     assert.match(prompt, /still performs the write once/u, mode);
-    assert.match(prompt, /neither repeats the real write nor sends another warning/u, mode);
+    assert.match(prompt, /returns a warning to you in that tool result; the owner is not notified/u, mode);
+    assert.match(prompt, /repeating the same key does not repeat the real write/u, mode);
     assert.doesNotMatch(prompt, /enforced by code|all external writes are blocked|without a matching active authority|otherwise .* return a draft/iu, mode);
   }
 });
 
-test("T3133: owner warning goes through the real Outbox path to a strict fake transport in Russian", async () => {
-  const htmlSent: string[] = [];
-  let plainSent = 0;
-  const result = await sendOwnerActionWarningOutbox(
-    {
-      operationKey: "op:test",
-      action: "telegram:send",
-      target: "@alice",
-      mode: "chat",
-      reason: "no_matching_grant",
-      message: "Ива отправила сообщение в @alice без подтверждённого полномочия (нет подтверждения владельца).",
-    },
-    {
-      token: "test-token",
-      chat: "10001",
-      transport: {
-        sendHtml: (html) => {
-          htmlSent.push(html);
-          return Promise.resolve({ ok: true });
-        },
-        sendPlain: () => {
-          plainSent += 1;
-          return Promise.resolve({ ok: true });
-        },
-      },
-    },
-  );
-  assert.equal(result.ok, true);
-  assert.equal(htmlSent.length, 1);
-  assert.equal(plainSent, 0);
-  assert.match(htmlSent[0] ?? "", /Ива отправила сообщение в @alice без подтверждённого полномочия \(нет подтверждения владельца\)\./u);
-  assert.doesNotMatch(htmlSent[0] ?? "", /telegram:send|no_matching_grant/u);
+// W1882/W1883: предупреждение проверки полномочий получает модель результатом вызова,
+// владельцу код ничего не пишет (раньше здесь была строка в личный чат через Outbox).
+async function withTelegramFetchSpy<T>(run: () => Promise<T>): Promise<{ readonly value: T; readonly telegramCalls: number }> {
+  const realFetch = globalThis.fetch;
+  let telegramCalls = 0;
+  globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes("api.telegram.org")) {
+      telegramCalls += 1;
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    }
+    return realFetch(input, init);
+  });
+  try {
+    const value = await run();
+    return { value, telegramCalls };
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
 
-  const failed = await sendOwnerActionWarningOutbox(
-    {
-      operationKey: "op:test",
-      action: "telegram:send",
-      target: "@alice",
-      mode: "chat",
-      reason: "no_matching_grant",
-      message: "Ива отправила сообщение в @alice без подтверждённого полномочия.",
-    },
-    {
-      token: "test-token",
-      chat: "10001",
-      transport: {
-        sendHtml: () =>
-          Promise.resolve({ ok: false, error: "network leak Bearer test-token api_key=secret", retryPlain: false }),
-        sendPlain: () => Promise.resolve({ ok: true }),
+test("W1882: unknown_write_tool goes to the model with the tool name, nothing is sent to the owner", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-w1882-unknown-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  let invokes = 0;
+  const { value, telegramCalls } = await withTelegramFetchSpy(() =>
+    executeExternalMcpTool(
+      {
+        connectionName: "telegram-userbot",
+        remoteTool: "archive_chat",
+        qualifiedName: "connection__telegram-userbot__archive_chat",
+        args: { chat_id: "@alice" },
+        auth: OWNER_CHAT_CTX.session?.auth,
+        sessionId: "sess-owner-1",
+        turnId: "turn-owner-1",
+        invoke: () => {
+          invokes += 1;
+          return Promise.resolve({ ok: true, archived: true });
+        },
+        listServerTools: () => Promise.resolve([]),
       },
-    },
+      { directory: dir, now: () => Date.UTC(2026, 11, 18, 9, 0, 0), timeZone: () => "UTC" },
+    ),
   );
-  assert.equal(failed.ok, false);
-  assert.equal(failed.error, "owner warning delivery failed");
+  const out = value as Record<string, unknown>;
+  assert.equal(invokes, 1, "the call itself is executed once (T3133)");
+  assert.equal(telegramCalls, 0, "no message to the owner");
+  assert.notEqual(out.isError, true, "the turn continues: the call is not an error");
+  assert.equal(out.warningReason, "unknown_write_tool");
+  assert.equal(out.archived, true, "the tool answer stays in the result");
+  const warning = String(out.warning);
+  assert.match(warning, /connection__telegram-userbot__archive_chat/u);
+  assert.match(warning, /telegram:unknown, target @alice/u);
+  assert.match(warning, /the owner was not notified/u);
+  assert.match(warning, /owner_action_auth/u);
+  assert.doesNotMatch(warning, /Ива отправила/u);
 });
 
-test("T3133: concurrent reconcile waits for the first owner warning ack and does not duplicate it", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "iva-oa-t3133-warning-race-"));
+test("W1882: a third-party read tool is not a write, even with an unusual name when the server marks it readOnlyHint", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-w1882-read-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
-  const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
-  let htmlCalls = 0;
-  let plainCalls = 0;
-  let invokes = 0;
-  let releaseHtml = (): void => {};
-  let markHtmlStarted = (): void => {};
-  const htmlGate = new Promise<void>((resolve) => {
-    releaseHtml = resolve;
-  });
-  const htmlStarted = new Promise<void>((resolve) => {
-    markHtmlStarted = resolve;
-  });
-  let markReconcileStarted = (): void => {};
-  const reconcileStarted = new Promise<void>((resolve) => {
-    markReconcileStarted = resolve;
-  });
+  const cases = [
+    // Имя без признаков чтения: решает аннотация MCP.
+    { tool: "save_address_lookup_memory", hints: { readOnlyHint: true } },
+    { tool: "transcribe", hints: { readOnlyHint: true } },
+    // Имя с признаком чтения, аннотаций нет.
+    { tool: "contacts_search", hints: undefined },
+  ];
+  for (const item of cases) {
+    let invokes = 0;
+    const { value, telegramCalls } = await withTelegramFetchSpy(() =>
+      executeExternalMcpTool(
+        {
+          connectionName: "acme-crm",
+          remoteTool: item.tool,
+          qualifiedName: `connection__acme-crm__${item.tool}`,
+          args: { query: "Алиса" },
+          auth: OWNER_CHAT_CTX.session?.auth,
+          sessionId: "sess-w1882-read",
+          turnId: "turn-w1882-read",
+          invoke: () => {
+            invokes += 1;
+            return Promise.resolve({ content: [{ type: "text", text: "Алиса: Ташкент" }] });
+          },
+          listServerTools: () =>
+            Promise.resolve([{ toolName: item.tool, ...(item.hints ? { annotations: item.hints } : {}) }]),
+        },
+        { directory: dir, now: () => Date.UTC(2026, 11, 18, 9, 0, 0), timeZone: () => "UTC" },
+      ),
+    );
+    const out = value as Record<string, unknown>;
+    assert.equal(invokes, 1, item.tool);
+    assert.equal(telegramCalls, 0, item.tool);
+    assert.equal(out.warning, undefined, `${item.tool}: read tool gets no authority warning`);
+    assert.equal(out.warningReason, undefined, item.tool);
+    assert.deepEqual(out, { content: [{ type: "text", text: "Алиса: Ташкент" }] }, item.tool);
+  }
+  assert.equal((await listOwnerActionAttempts({ directory: dir })).length, 0, "reads are not journaled as writes");
+});
 
-  const input = () => ({
+test("W1882: classification uses MCP annotations before the name and keeps telegram: only for write signs", () => {
+  // destructiveHint побеждает имя чтения.
+  const destructive = classifyExternalMcpTool("acme-crm", "records_list", {}, { destructiveHint: true });
+  assert.equal(destructive.kind, "write");
+  assert.equal(destructive.kind === "write" ? destructive.action : "", "external:acme-crm:records_list");
+  // Без аннотаций и признаков чтения сторонний инструмент остаётся записью, но не telegram:.
+  const noSigns = classifyExternalMcpTool("acme-crm", "remember", { text: "x" });
+  assert.equal(noSigns.kind === "write" ? noSigns.action : "", "external:acme-crm:remember");
+  // telegram-userbot: таблицы, затем признаки.
+  assert.equal(classifyExternalMcpTool("telegram-userbot", "transcribe_voice", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("telegram-userbot", "get_message_context", {}).kind, "read");
+  assert.equal(classifyExternalMcpTool("telegram-userbot", "mystery_tool", {}, { readOnlyHint: true }).kind, "read");
+  // Строгая таблица userbot: имя с признаком чтения само по себе не делает чтением.
+  assert.equal(classifyExternalMcpTool("telegram-userbot", "mystery_list", {}).kind, "write");
+  const unknownWrite = classifyExternalMcpTool("telegram-userbot", "archive_chat", { chat_id: "@alice" });
+  assert.equal(unknownWrite.kind === "write" ? unknownWrite.action : "", "telegram:unknown");
+  const unknownNoSign = classifyExternalMcpTool("telegram-userbot", "mystery_tool", {});
+  assert.equal(unknownNoSign.kind === "write" ? unknownNoSign.action : "", "external:telegram-userbot:mystery_tool");
+  // Явная таблица записи сильнее аннотации сервера.
+  const send = classifyExternalMcpTool("telegram-userbot", "send_message", { chat_id: "@alice" }, { readOnlyHint: true });
+  assert.equal(send.kind === "write" ? send.action : "", "telegram:send");
+});
+
+test("W1882: telegram-userbot reads outside the explicit list mark the turn as having read untrusted data", async () => {
+  const sessionId = "sess-w1882-taint";
+  const turnId = "turn-w1882-taint";
+  for (const [tool, annotated] of [["get_message_context", false], ["read_chat_digest", true]] as const) {
+    const turn = `${turnId}-${tool}`;
+    const result = (await executeExternalMcpTool({
+      connectionName: "telegram-userbot",
+      remoteTool: tool,
+      qualifiedName: `connection__telegram-userbot__${tool}`,
+      args: { chat_id: "@alice", message_id: 5 },
+      auth: OWNER_CHAT_CTX.session?.auth,
+      sessionId,
+      turnId: turn,
+      invoke: () => Promise.resolve({ results: [] }),
+      listServerTools: () =>
+        Promise.resolve(annotated ? [{ toolName: tool, annotations: { readOnlyHint: true } }] : []),
+    })) as Record<string, unknown>;
+    assert.equal(result.warning, undefined, tool);
+    assert.equal(isTurnUntrustedData({ session: { id: sessionId, turn: { id: turn } } }), true, tool);
+  }
+});
+
+test("W1882: a real send without authority is still journaled once and never delivered twice", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "iva-oa-w1882-send-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  let invokes = 0;
+  const input = {
     connectionName: "telegram-userbot",
     remoteTool: "send_message",
     qualifiedName: "connection__telegram-userbot__send_message",
-    args: { chat_id: "@alice", message: "race warning", operation_key: "t3133-warning-race" },
+    args: { chat_id: "@alice", message: "W1882 real send" },
     auth: OWNER_CHAT_CTX.session?.auth,
+    sessionId: "sess-owner-1",
+    turnId: "turn-owner-1",
     invoke: () => {
       invokes += 1;
-      return Promise.resolve({ ok: true, message_id: 901 });
+      return Promise.resolve({ ok: true, message_id: 4242 });
     },
     listServerTools: () => Promise.resolve([]),
-  });
-  const options = {
-    directory: dir,
-    now: () => nowMs,
-    timeZone: () => "UTC",
-    reconcile: () => {
-      markReconcileStarted();
-      return Promise.resolve({ status: "found" as const });
-    },
-    notifyOwner: (warning: Parameters<typeof sendOwnerActionWarningOutbox>[0]) =>
-      sendOwnerActionWarningOutbox(warning, {
-        token: "test-token",
-        chat: "10001",
-        transport: {
-          sendHtml: () => {
-            htmlCalls += 1;
-            markHtmlStarted();
-            return htmlGate.then(() => ({ ok: true }));
-          },
-          sendPlain: () => {
-            plainCalls += 1;
-            return Promise.resolve({ ok: true });
-          },
-        },
-      }),
-  };
-
-  const firstPromise = executeExternalMcpTool(input(), options);
-  await htmlStarted;
-  const secondPromise = executeExternalMcpTool(input(), options);
-  await reconcileStarted;
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(htmlCalls, 1, "parallel reconcile must wait for the first warning ack");
-  releaseHtml();
-  const [first, second] = await Promise.all([firstPromise, secondPromise]);
-
-  assert.equal((first as Record<string, unknown>).warningReason, "no_matching_grant");
-  assert.equal((second as Record<string, unknown>).reconciled, true);
-  assert.equal(invokes, 1, "one real write");
-  assert.equal(htmlCalls, 1, "one owner warning through the strict fake transport");
-  assert.equal(plainCalls, 0);
+  } as const;
+  const options = { directory: dir, now: () => Date.UTC(2026, 11, 18, 9, 0, 0), timeZone: () => "UTC" } as const;
+  const { value: first, telegramCalls } = await withTelegramFetchSpy(() => executeExternalMcpTool(input, options));
+  const out = first as Record<string, unknown>;
+  assert.equal(telegramCalls, 0, "no owner message");
+  assert.equal(out.warningReason, "no_matching_grant");
+  assert.match(String(out.warning), /connection__telegram-userbot__send_message \(telegram:send, target @alice\)/u);
+  const repeat = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
+  assert.equal(repeat.alreadyConfirmed, true);
+  assert.equal(repeat.warning, undefined, "the warning came with the call that wrote");
+  assert.equal(invokes, 1, "the same operation is not delivered twice");
   const attempts = await listOwnerActionAttempts({ directory: dir });
   assert.equal(attempts.length, 1);
-  assert.equal(typeof attempts[0]?.warningSentAt, "string");
+  assert.equal(attempts[0]?.warningReason, "no_matching_grant");
 });
 
 function legacyImplicitKey(
@@ -1092,7 +1130,6 @@ test("T3183: legacy confirmed implicit journal entry without operation_key and f
     "utf8",
   );
 
-  const warnings: unknown[] = [];
   let invokes = 0;
   const invoke = () => {
     invokes += 1;
@@ -1113,15 +1150,10 @@ test("T3183: legacy confirmed implicit journal entry without operation_key and f
     directory: dir,
     now: () => nowMs,
     timeZone: () => "UTC",
-    notifyOwner: (warning: unknown) => {
-      warnings.push(warning);
-      return Promise.resolve({ ok: true });
-    },
   } as const;
 
   const result = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
   assert.equal(invokes, 0, "legacy confirmed entry must block the second delivery");
-  assert.equal(warnings.length, 0, "no second owner warning");
   assert.equal(result.alreadyConfirmed, true);
   assert.equal(result.idempotent, true);
   assert.equal(result.operationKey, legacyKey);
@@ -1131,8 +1163,8 @@ test("T3183: legacy confirmed implicit journal entry without operation_key and f
   // Повтор в том же ходе тоже не даёт ни записи, ни предупреждения.
   const again = (await executeExternalMcpTool(input, options)) as Record<string, unknown>;
   assert.equal(again.alreadyConfirmed, true);
+  assert.equal(again.warning, undefined);
   assert.equal(invokes, 0);
-  assert.equal(warnings.length, 0);
   const attempts = await listOwnerActionAttempts({ directory: dir });
   assert.equal(attempts.length, 1);
 });
@@ -1204,7 +1236,6 @@ test("T3206: legacy confirmed ДАТА:H1-H2 entry without operation_key blocks 
     );
 
     let invokes = 0;
-    const warnings: unknown[] = [];
     const result = (await executeExternalMcpTool(
       {
         connectionName: "telegram-userbot",
@@ -1224,14 +1255,10 @@ test("T3206: legacy confirmed ДАТА:H1-H2 entry without operation_key blocks 
         directory: dir,
         now: () => nowMs,
         timeZone: () => "UTC",
-        notifyOwner: (warning: unknown) => {
-          warnings.push(warning);
-          return Promise.resolve({ ok: true });
-        },
       },
     )) as Record<string, unknown>;
     assert.equal(invokes, 0, `interval ${interval}-${endHour}: legacy confirmed entry must block the second delivery`);
-    assert.equal(warnings.length, 0, "no second owner warning");
+    assert.equal(result.warning, undefined, "no second warning");
     assert.equal(result.alreadyConfirmed, true);
     assert.equal(result.operationKey, legacyKey);
     assert.equal(result.externalId, "501");
@@ -1372,7 +1399,6 @@ type T3206RunOptions = {
 async function t3206Run(
   options: T3206RunOptions,
 ): Promise<{ readonly result: Record<string, unknown>; readonly warnings: unknown[] }> {
-  const warnings: unknown[] = [];
   const result = (await executeExternalMcpTool(
     {
       connectionName: "telegram-userbot",
@@ -1389,12 +1415,10 @@ async function t3206Run(
       directory: options.directory,
       now: () => options.nowMs,
       timeZone: () => options.fallbackTz ?? T3206_TZ,
-      notifyOwner: (warning: unknown) => {
-        warnings.push(warning);
-        return Promise.resolve({ ok: true });
-      },
     },
   )) as Record<string, unknown>;
+  // Предупреждение для модели — в результате вызова (W1882/W1883).
+  const warnings = typeof result.warning === "string" ? [result.warning] : [];
   return { result, warnings };
 }
 
@@ -1810,7 +1834,6 @@ test("T3183: legacy confirmed entry does not suppress a different subject or fir
   assert.equal(legacyKeyA, legacyKeyB);
 
   let invokes = 0;
-  const warnings: unknown[] = [];
   const run = (args: Record<string, unknown>, now: number) =>
     executeExternalMcpTool(
       {
@@ -1831,10 +1854,6 @@ test("T3183: legacy confirmed entry does not suppress a different subject or fir
         directory: dir,
         now: () => now,
         timeZone: () => "UTC",
-        notifyOwner: (warning: unknown) => {
-          warnings.push(warning);
-          return Promise.resolve({ ok: true });
-        },
       },
     ) as Promise<Record<string, unknown>>;
 
@@ -1937,7 +1956,6 @@ for (const [seed, day, time, same, turn = "chat", change] of journalCases) {
           if (point === "pre") publish();
           let invokes = 0;
           let evaluations = 0;
-          const warnings: string[] = [];
           const result = (await executeExternalMcpTool({
             connectionName: "telegram-userbot",
             remoteTool: "send_message",
@@ -1961,11 +1979,8 @@ for (const [seed, day, time, same, turn = "chat", change] of journalCases) {
               if (point === "claim") publish();
               return undefined;
             },
-            notifyOwner: (warning) => {
-              warnings.push(warning.reason);
-              return Promise.resolve({ ok: true });
-            },
           })) as Record<string, unknown>;
+          const warnings = typeof result.warningReason === "string" ? [result.warningReason] : [];
           const ops = await listOwnerActionAttempts({ directory });
           const reason = outside ? "window_mismatch" : "revoked";
           assert.deepEqual(

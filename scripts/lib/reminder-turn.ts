@@ -299,7 +299,7 @@ export function reminderPrompt(
         "A source missing from this state needs its first cursor; one marked pending or failed has an unchecked gap from its cursor and must be checked. ") +
     `Write it ${writtenInLanguage(tr)}. ` +
     "Code automatically delivers your final text to the owner's chat via Outbox and outbound-Gate; sending that same final report yourself risks delivering a duplicate to the owner (for another allowlisted chat, follow the rich-post rule). " +
-    "External Telegram write tools (send, reply, forward, edit, delete, react, mark read, send_file) and mail write commands (gws gmail +send/+reply) are executed for the delegated reminder. A confirmed Owner action authority is only a confirmation marker; when it is missing, expired, revoked or mismatched, code still performs the write once and sends the owner one warning. Repeating the same operation key neither repeats the write nor rewarns. " +
+    "External Telegram write tools (send, reply, forward, edit, delete, react, mark read, send_file) and mail write commands (gws gmail +send/+reply) are executed for the delegated reminder. A confirmed Owner action authority is only a confirmation marker; when it is missing, expired, revoked or mismatched, code still performs the write once and returns a warning to you in that tool result; the owner is not notified. Repeating the same operation key does not repeat the write. " +
     "Reading Telegram with the read-only tools of telegram-userbot (history, search, chat list) is allowed. " +
     (fire.ownerAuthority === undefined ? "" : `${fire.ownerAuthority} `) +
     'Do not set new reminders in this turn (remind {action: "add"} is forbidden); ' +
