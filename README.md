@@ -198,9 +198,14 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.19 · 18.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.20 · 18.12.2026 — expand the latest releases</b></summary>
 
 ### 18.12.2026
+
+#### v0.5.20
+
+- 🛡️ **False authority warnings no longer reach the owner**. Warnings like “Iva sent an external action… without confirmed authority” now go to Iva herself in the tool result so she can correct course. Read-only tools of third-party services (MCP) respect `readOnlyHint` and are not treated as sends.
+- 🧩 **Plugin turn checks**. Plugins can check Iva's reply before it is sent and have it rewritten in the same turn, or refuse a tool call with a hint.
 
 #### v0.5.19
 

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.5.20] - 2026-12-18
+
+- 🛡️ **Ложные предупреждения о полномочиях больше не приходят владельцу**. Предупреждения «Ива отправила внешнее действие… без подтверждённого полномочия» теперь получает сама Ива в ответе инструмента и исправляется, а вам они не приходят. Инструменты чтения сторонних сервисов (MCP) учитывают `readOnlyHint` и не считаются отправкой. False authority warnings no longer reach the owner. Warnings like “Iva sent an external action… without confirmed authority” now go to Iva herself in the tool result so she can correct course. Read-only tools of third-party services (MCP) respect `readOnlyHint` and are not treated as sends.
+- 🧩 **Проверки хода в плагинах**. Плагин может проверить ответ Ивы до отправки и попросить переписать его в том же ходе, а также отклонить вызов инструмента с подсказкой. Plugins can check Iva's reply before it is sent and have it rewritten in the same turn, or refuse a tool call with a hint.
+
 ## [0.5.19] - 2026-12-18
 
 - 🧮 **Claude: кэш снова работает на длинных ходах**. Исправлен рост расхода лимитов после 0.5.18: служебная строка шага больше не сбивает кэш Claude, и каждый шаг читает из кэша весь прошлый шаг. Claude caching works again on long turns: the per-step note no longer breaks the Claude cache, which fixes the faster limit usage after 0.5.18.
