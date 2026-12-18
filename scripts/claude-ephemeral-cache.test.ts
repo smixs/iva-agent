@@ -14,7 +14,8 @@ import { pinMessageBreakpoint } from "../agent/lib/claude-admission.ts";
 import { claudeHistory, claudeStableQuery } from "../agent/lib/claude-cli.ts";
 
 process.env.MODEL_PROVIDER = "ollama";
-const { makeTextModel, withReplayableReasoning } = await import("../agent/provider.ts");
+const { makeTextModel, withReplayableReasoning } =
+  await import("../agent/provider.ts");
 
 const usage = {
   inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
@@ -26,7 +27,11 @@ async function prompts(calls: number): Promise<LanguageModelV4Prompt[]> {
   try {
     const seen: LanguageModelV4Prompt[] = [];
     const model = withReplayableReasoning(
-      makeTextModel({ provider: "claude", model: "test", chatModelSeesImages: () => Promise.resolve(false) }),
+      makeTextModel({
+        provider: "claude",
+        model: "test",
+        chatModelSeesImages: () => Promise.resolve(false),
+      }),
       false,
     );
     const mock = new MockLanguageModelV4({
@@ -36,16 +41,31 @@ async function prompts(calls: number): Promise<LanguageModelV4Prompt[]> {
         const parts =
           i < calls
             ? [
-                { type: "tool-call", toolCallId: `toolu_${i}`, toolName: "lookup", input: JSON.stringify({ n: i }) },
-                { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" }, usage },
+                {
+                  type: "tool-call",
+                  toolCallId: `toolu_${i}`,
+                  toolName: "lookup",
+                  input: JSON.stringify({ n: i }),
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: "tool_use" },
+                  usage,
+                },
               ]
             : [
                 { type: "text-start", id: "t" },
                 { type: "text-delta", id: "t", delta: "done" },
                 { type: "text-end", id: "t" },
-                { type: "finish", finishReason: { unified: "stop", raw: "end_turn" }, usage },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "end_turn" },
+                  usage,
+                },
               ];
-        return Promise.resolve({ stream: convertArrayToReadableStream(parts as never[]) });
+        return Promise.resolve({
+          stream: convertArrayToReadableStream(parts as never[]),
+        });
       },
     });
     Object.assign(model, { doStream: mock.doStream.bind(mock) });
@@ -75,7 +95,11 @@ async function prompts(calls: number): Promise<LanguageModelV4Prompt[]> {
       brokerUrl: "http://127.0.0.1:0",
       compaction: { compactionEpoch: 0 },
       resolveStepModel: () =>
-        Promise.resolve({ model, contextWindowTokens: 200_000, compactionThresholdTokens: 160_000 }),
+        Promise.resolve({
+          model,
+          contextWindowTokens: 200_000,
+          compactionThresholdTokens: 160_000,
+        }),
       maxSteps: calls + 2,
       emit: () => undefined,
     });
@@ -87,17 +111,25 @@ async function prompts(calls: number): Promise<LanguageModelV4Prompt[]> {
 }
 
 /** Блоки провода до метки кэша включительно: CLI ставит метку на последний блок, реле переносит. */
-function cachedPrefix(prompt: LanguageModelV4Prompt): { cached: string[]; all: string[] } {
+function cachedPrefix(prompt: LanguageModelV4Prompt): {
+  cached: string[];
+  all: string[];
+} {
   const { frames } = claudeHistory(prompt);
-  const messages = frames.map((f) => ({ role: f.message.role, content: structuredClone(f.message.content) }));
+  const messages = frames.map((f) => ({
+    role: f.message.role,
+    content: structuredClone(f.message.content),
+  }));
   const last = messages.at(-1)!.content as Array<Record<string, unknown>>;
-  last[last.length - 1]!.cache_control = { type: "ephemeral" };
+  last[last.length - 1].cache_control = { type: "ephemeral" };
   const pinned = JSON.parse(
     pinMessageBreakpoint(
       Buffer.from(JSON.stringify({ messages })),
-      claudeStableQuery(prompt, frames) as never,
+      claudeStableQuery(prompt, frames),
     ).toString("utf8"),
-  ) as { messages: Array<{ role: string; content: Array<Record<string, unknown>> }> };
+  ) as {
+    messages: Array<{ role: string; content: Array<Record<string, unknown>> }>;
+  };
   const all: string[] = [];
   let mark = -1;
   pinned.messages.forEach((m, mi) =>
@@ -118,8 +150,8 @@ test("the Claude cache prefix of every step survives into the next step despite 
     "the meter must be on the wire for this regression to mean anything",
   );
   for (let step = 1; step < seen.length - 1; step += 1) {
-    const now = cachedPrefix(seen[step]!);
-    const next = cachedPrefix(seen[step + 1]!);
+    const now = cachedPrefix(seen[step]);
+    const next = cachedPrefix(seen[step + 1]);
     assert.deepEqual(
       next.all.slice(0, now.cached.length),
       now.cached,

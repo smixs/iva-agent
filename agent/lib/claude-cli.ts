@@ -631,12 +631,15 @@ export function claudeStableQuery(
   for (let i = prompt.length - 1; i >= 0; i -= 1) {
     const message = prompt[i];
     if (message === undefined || message.role !== "user") break;
-    const ephemeral = (message.providerOptions as { iva?: { ephemeral?: unknown } } | undefined)
-      ?.iva?.ephemeral;
+    const ephemeral = (
+      message.providerOptions as { iva?: { ephemeral?: unknown } } | undefined
+    )?.iva?.ephemeral;
     if (ephemeral !== true) break;
     tail += userBlocks(message.content).length;
   }
-  return tail > 0 && tail < content.length ? content.slice(0, content.length - tail) : content;
+  return tail > 0 && tail < content.length
+    ? content.slice(0, content.length - tail)
+    : content;
 }
 
 // ─── Ответ модели → то, что видит eve ───────────────────────────────────────────────────
