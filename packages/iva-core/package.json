@@ -33,6 +33,7 @@
     "./core/tool-loop": "./src/tool-loop.ts",
     "./core/step-ceiling": "./src/step-ceiling.ts",
     "./core/turn-outcome": "./src/turn-outcome.ts",
+    "./core/turn-checks": "./src/turn-checks.ts",
     "./core/server": "./src/server.ts",
     "./package.json": "./package.json"
   }
