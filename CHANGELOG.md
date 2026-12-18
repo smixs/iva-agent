@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.5.19] - 2026-12-18
+
+- 🧮 **Claude: кэш снова работает на длинных ходах**. Исправлен рост расхода лимитов после 0.5.18: служебная строка шага больше не сбивает кэш Claude, и каждый шаг читает из кэша весь прошлый шаг. Claude caching works again on long turns: the per-step note no longer breaks the Claude cache, which fixes the faster limit usage after 0.5.18.
+- 🌐 **Ссылки и часовой пояс**. `web_fetch` проходит перенаправления в пределах того же сайта, а часовой пояс, заданный только через `TZ`, теперь учитывается. `web_fetch` follows same-site redirects, and a time zone set only through `TZ` is honoured.
+
 ## [0.5.18] - 2026-12-16
 
 - 💬 **Уточнения в Telegram сохраняют порядок**. Если Ива задала вопрос, другие сообщения в очереди дождутся вашего ответа. Ответить можно кнопкой или текстом. When Iva asks a question, you can tap a button or type your answer. Iva then picks up the messages waiting in the queue.
