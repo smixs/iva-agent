@@ -46,6 +46,7 @@ const io = () => ({
   busy: () => false,
   launch: () => Promise.resolve({ ok: true, msg: "" }),
   report: () => Promise.resolve(),
+  wake: () => Promise.resolve(),
   log: () => {},
 });
 function putActive(d: string, extra: Record<string, unknown> = {}) {

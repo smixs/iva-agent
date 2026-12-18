@@ -39,8 +39,10 @@ export type TelegramMediaEffects = {
     body?: { file_id: string },
     options?: { readonly signal?: AbortSignal },
   ) => Promise<{ body: unknown; ok?: boolean; status?: number }>;
-  // Служебная реплика самого канала (файл >20MB, сбой обработки) — мимо Outbox, но
-  // не мимо гейта: отправку канал обязан отдать через noticeSender (см. outbox.ts).
+  // Служебная реплика самого канала (нечитаемое сообщение, нет доступа) — мимо Outbox,
+  // но не мимо гейта: отправку канал обязан отдать через noticeSender (см. outbox.ts).
+  // Медиа-шаг ею не пользуется: файл >20 МБ и сбой обработки идут модели строкой
+  // контекста, и человеку отвечает она сама (ADR-0023, ADR-0035).
   readonly sendMessage: NoticeSend;
   readonly describeImage: (
     bytes: ArrayBuffer,
@@ -60,8 +62,8 @@ export type TelegramMediaPart = {
 export const DOWNLOAD_ATTEMPT_TIMEOUT_MS = 20_000;
 export const DOWNLOAD_MAX_ATTEMPTS = 3;
 // Общий бюджет скачивания вложений одного входящего апдейта/пачки (specs/TelegramMedia.tla):
-// строго короче окна прямого приёма моста (90 с), чтобы повторы и уведомление о сбое
-// завершались внутри одного POST без ложного таймаута и склейки повторных POST.
+// строго короче окна прямого приёма моста (90 с), чтобы повторы завершались внутри
+// одного POST без ложного таймаута и склейки повторных POST.
 export const DOWNLOAD_BUDGET_MS = Math.min(
   DOWNLOAD_ATTEMPT_TIMEOUT_MS * DOWNLOAD_MAX_ATTEMPTS,
   TELEGRAM_DIRECT_ACCEPTANCE_TIMEOUT_MS - 10_000,
@@ -74,7 +76,6 @@ export type TelegramMediaBudget = {
   readonly startedAt: number;
   readonly now: () => number;
   readonly turnKey?: string;
-  notifiedFailure: boolean;
   spentTimeoutMs: number;
 };
 
@@ -95,7 +96,6 @@ export function createTelegramMediaBudget(
     startedAt: now(),
     now,
     turnKey: options.turnKey,
-    notifiedFailure: false,
     spentTimeoutMs: 0,
   };
 }
@@ -516,20 +516,8 @@ export async function processMediaPart(
               `${dailyPrefix}${tr("(file >20MB — Telegram won't hand it to bots)", "(файл >20MB — Telegram не отдаёт его ботам)")}${capSuffix}`,
             );
           }
-          try {
-            await effects.sendMessage(
-              tr(
-                "The file is over 20 MB — Telegram won't hand such files to bots. " +
-                  "I saved the caption; send the file another way (a link or in parts).",
-                "Файл больше 20 МБ — Telegram не отдаёт такие ботам. " +
-                  "Подпись сохранил; перешли файл иначе (ссылкой/частями).",
-              ),
-            );
-          } catch (error) {
-            console.error(
-              `[telegram] не смог отправить предупреждение о файле >20 МБ: ${String(error)}`,
-            );
-          }
+          // Владельцу система сама не пишет: факт и подпись идут модели, и она отвечает
+          // человеку в этом же ходе (ADR-0023, ADR-0035).
           const context = [
             contextPrefix +
               tr(
@@ -749,34 +737,16 @@ export async function processMediaPart(
         budgetMs: mediaBudget.budgetMs,
       },
     );
-    if (!mediaBudget.notifiedFailure) {
-      const notice = downloadError?.timedOut
-        ? tr(
-            `Couldn't process the entry: ${contextDetail}. Please send it again.`,
-            `Не смог обработать запись: ${contextDetail}. Пришли файл ещё раз.`,
-          )
-        : tr(
-            `Couldn't process the entry: ${contextDetail}`,
-            `Не смог обработать запись: ${contextDetail}`,
-          );
-      try {
-        await effects.sendMessage(notice);
-        mediaBudget.notifiedFailure = true;
-      } catch (sendError) {
-        console.error(
-          `[telegram] не смог отправить сообщение о сбое обработки записи: ${String(sendError)}`,
-        );
-      }
-    }
-    return {
-      kind: "error",
-      context: [
-        contextPrefix +
-          tr(
-            `${tag} could not be processed: ${contextDetail}`,
-            `${tag} не удалось обработать: ${contextDetail}`,
-          ),
-      ],
-    };
+    // Сбой — в Trace (выше) и модели строкой контекста вместе с подписью: системного
+    // сообщения владельцу нет, ход не падает, отвечает человеку модель (ADR-0023, ADR-0035).
+    const context = [
+      contextPrefix +
+        tr(
+          `${tag} could not be processed: ${contextDetail}`,
+          `${tag} не удалось обработать: ${contextDetail}`,
+        ),
+    ];
+    if (caption) context.push(sanitizeInbound(caption).text);
+    return { kind: "error", context };
   }
 }

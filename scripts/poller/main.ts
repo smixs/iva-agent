@@ -17,7 +17,10 @@ import {
   type TelegramUpdateBatchItem,
 } from "../lib/telegram-queue.ts";
 import { alertOnce, alertResolved } from "../lib/notice-policy.ts";
-import { notificationChat } from "../../packages/notification-chat/index.ts";
+import {
+  notificationChat,
+  ownerChat,
+} from "../../packages/notification-chat/index.ts";
 import { redactSecretValues } from "../../packages/secret-redaction/index.ts";
 import { tr } from "#lib/i18n.ts";
 import {
@@ -869,6 +872,28 @@ export async function main({
           const chat = notificationChat();
           if (!chat || !(await reply(chat, text)))
             throw new Error("Deferred command report failed");
+        },
+        // Неудачу отложенной команды читает модель в личном чате владельца — тем же
+        // системным сообщением, что исход помощника (helper-outcomes.ts).
+        wake: async (id, text) => {
+          const owner = ownerChat();
+          if (!owner) throw new Error("owner chat is missing");
+          // Помощники занимают 2^52 + 24 бита, отложенные команды — следующий диапазон.
+          const updateId = 2 ** 52 + 2 ** 32 + parseInt(id.slice(0, 8), 16);
+          const admitted = await admitTelegramUpdate({
+            update_id: updateId,
+            message: {
+              message_id: updateId,
+              date: Math.floor(Date.now() / 1000),
+              from: { id: Number(owner), is_bot: false, first_name: "Owner" },
+              chat: { id: Number(owner), type: "private" },
+              text,
+            },
+          });
+          if (admitted !== "owned")
+            throw new Error(
+              `deferred command outcome not admitted: ${admitted}`,
+            );
         },
         log,
       });

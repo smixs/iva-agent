@@ -13,8 +13,23 @@ const requestSchema = z.object({
   result: z.boolean().optional(),
   reportAttempts: z.number().int().nonnegative().optional(),
 });
-const resultText = (ok: boolean) => (ok ? "выполнено" : "ошибка выполнения");
 const pendingPath = (dir: string) => join(dir, "deferred-command.json");
+const outputPath = (dir: string, id: string) =>
+  join(dir, `deferred-command.${id}.log`);
+// Неудача или неизвестный исход — не системная строка владельцу, а ход модели в его чате:
+// так же, как исход помощника (ADR-0023: фоновые ходы сохраняют понятный исход; ADR-0035:
+// любая ошибка будит модель, сбой — в Trace). Текст читает модель, а не владелец.
+export function deferredFailurePrompt(
+  argv: readonly string[],
+  result: boolean | undefined,
+  log: string,
+): string {
+  const what =
+    result === undefined
+      ? "исполнение не подтверждено: процесс команды оборвался до записи итога, проверь iva status"
+      : "завершилась ошибкой";
+  return `Отложенная команда «iva ${argv.join(" ")}» ${what}; журнал: ${log}. Это системное событие о конце команды, а не просьба владельца: прочитай журнал, коротко скажи владельцу, что случилось и что делать; команду сам не повторяй.`;
+}
 const activePath = (dir: string) => join(dir, "deferred-command.active.json");
 const identity = (pid: number) =>
   execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
@@ -134,7 +149,7 @@ export async function executeDeferred(dir: string, root: string, id: string) {
   if (!request) return;
   while (await activityBusy(dir))
     await new Promise((resolve) => setTimeout(resolve, 250));
-  const output = join(dir, `deferred-command.${id}.log`);
+  const output = outputPath(dir, id);
   const env = { ...process.env, ASSISTANT_DATA_DIR: dir, IVA_AGENT_TURN: "" };
   const cli = (argv: readonly string[]) =>
     new Promise<boolean>((resolve) => {
@@ -152,9 +167,11 @@ export async function executeDeferred(dir: string, root: string, id: string) {
       }
     });
   const result = await cli(request.argv);
-  if (!result) console.error("deferred command failed:", output);
   await save(activePath(dir), { ...request, result });
-  if (await cli(["notify", `${request.argv[0]}: ${resultText(result)}.`]))
+  // Неудачу доводит до модели Bridge (activeOutstanding): системного «ошибка выполнения»
+  // владельцу нет. Успех уходит короткой строкой и тогда, когда Bridge лежит (stop).
+  if (!result) console.error("deferred command failed:", output);
+  else if (await cli(["notify", `${request.argv[0]}: выполнено.`]))
     fs.rmSync(activePath(dir));
   else console.error("deferred command report pending:", id);
 }
@@ -162,19 +179,40 @@ type DeferredIo = {
   busy: () => boolean;
   launch: (argv: readonly string[]) => Promise<{ ok: boolean; msg: string }>;
   report: (text: string) => Promise<unknown>;
+  /** Неудача или неизвестный исход: ход модели в чате владельца, а не строка владельцу. */
+  wake: (id: string, text: string) => Promise<unknown>;
   log?: (...parts: unknown[]) => void;
 };
 async function activeOutstanding(dir: string, io: DeferredIo) {
   const log = io.log ?? console.error;
   const report = async (active: z.infer<typeof requestSchema>) => {
-    const outcome =
-      active.result === undefined
-        ? "исполнение не подтверждено; проверь iva status"
-        : resultText(active.result);
     active.reportAttempts = (active.reportAttempts ?? 0) + 1;
     await save(activePath(dir), active);
+    const logFile = outputPath(dir, active.id);
+    if (active.result !== true && active.reportAttempts === 1) {
+      const { appendTrace } = await import("#lib/trace.ts");
+      appendTrace(
+        {
+          kind: "deferred",
+          name: "failed",
+          source: "bridge",
+          data: {
+            command: active.argv[0],
+            outcome: active.result === undefined ? "unconfirmed" : "failed",
+            log: logFile,
+          },
+        },
+        { dir },
+      );
+    }
     try {
-      await io.report(`${active.argv.join(" ")}: ${outcome}.`);
+      if (active.result === true)
+        await io.report(`${active.argv.join(" ")}: выполнено.`);
+      else
+        await io.wake(
+          active.id,
+          deferredFailurePrompt(active.argv, active.result, logFile),
+        );
     } catch (error) {
       if (active.reportAttempts < 10) throw error;
       await quarantine(

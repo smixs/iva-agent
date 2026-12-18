@@ -1035,7 +1035,9 @@ await test("огромная подпись к медиа усекается г�
   assert.equal(result.context[1].length, 50_000);
 });
 
-await test("сорванное медиа гасит ранний статус и не диспатчит ход", async (t) => {
+// ADR-0023, ADR-0035: сбой медиа — не системный ответ владельцу, а строка контекста хода;
+// человеку отвечает модель.
+await test("сорванное медиа становится ходом: модель получает причину, системного сообщения нет", async (t) => {
   muteErrors(t);
   const { calls, effects } = harness({
     request: () => Promise.reject(new Error("getFile 500 1:test-token")),
@@ -1051,15 +1053,48 @@ await test("сорванное медиа гасит ранний статус �
     effects,
   );
 
-  assert.equal(result, null);
+  assert.ok(result?.context);
   assert.equal(calls.accepted, 1);
-  assert.equal(calls.abandoned, 1);
-  assert.equal(calls.sent.length, 1);
-  assert.match(calls.sent[0], /Couldn't process the entry/u);
-  assert.doesNotMatch(calls.sent[0], /1:test-token/u);
+  assert.equal(calls.abandoned, 0);
+  assert.deepEqual(calls.sent, []);
+  const context = result.context.join("\n");
+  assert.match(context, /\[voice\] could not be processed: getFile 500/u);
+  assert.doesNotMatch(context, /1:test-token/u);
 });
 
-await test("ключ из сорванного медиа доезжает до чата отредактированным", async (t) => {
+await test("файл больше 20 МБ становится ходом: модель получает факт и подпись, системного сообщения нет", async () => {
+  const { calls, effects } = harness({
+    request: () =>
+      Promise.resolve({
+        body: { description: "Bad Request: file is too big" },
+      }),
+  });
+
+  const result = await inbound.runTelegramInbound(
+    message({
+      message_id: 71,
+      chat: { id: 77, type: "private" },
+      from: { id: 42, is_bot: false },
+      caption: "вот архив",
+      document: {
+        file_id: "F71",
+        file_unique_id: "U71",
+        file_name: "huge.zip",
+        mime_type: "application/zip",
+      },
+    }),
+    effects,
+  );
+
+  assert.ok(result?.context);
+  assert.equal(calls.abandoned, 0);
+  assert.deepEqual(calls.sent, []);
+  const context = result.context.join("\n");
+  assert.match(context, /\[document\] the file was over 20 MB/u);
+  assert.match(context, /вот архив/u);
+});
+
+await test("ключ из сорванного медиа доезжает до модели отредактированным", async (t) => {
   muteErrors(t);
   const planted = `api_key=${"z".repeat(24)}`;
   const { calls, effects } = harness({
@@ -1076,10 +1111,10 @@ await test("ключ из сорванного медиа доезжает до 
     effects,
   );
 
-  assert.equal(result, null);
-  assert.equal(calls.sent.length, 1);
-  assert.doesNotMatch(calls.sent[0], /zzzz/u);
-  assert.match(calls.sent[0], /\[REDACTED\]/u);
+  assert.deepEqual(calls.sent, []);
+  const context = result?.context?.join("\n") ?? "";
+  assert.doesNotMatch(context, /zzzz/u);
+  assert.match(context, /\[REDACTED\]/u);
 });
 
 await test("склейка частей: чистый текст-носитель не дублируется, порядок частей сохраняется", async (t) => {

@@ -763,7 +763,7 @@ await test("временное зависание скачивания повт�
   assert.equal(calls.sent.length, 0);
 });
 
-await test("постоянное зависание укладывается в 3×20 с, шлёт одно предупреждение и пишет inbound/media.failed в trace", async (t) => {
+await test("постоянное зависание укладывается в 3×20 с, отдаёт причину модели без системного сообщения и пишет inbound/media.failed в trace", async (t) => {
   mkdirSync(join(root, "data"), { recursive: true });
   const beforeTrace = readMediaFailedTrace().length;
   const deadlines = mockAttemptTimeouts(t, 15);
@@ -784,17 +784,19 @@ await test("постоянное зависание укладывается в 
   const { calls, effects } = harness();
   const part = await media.processMediaPart(
     effects,
-    { message_id: 31, chat: { id: 7 } },
+    { message_id: 31, chat: { id: 7 }, caption: "счёт за май" },
     item,
   );
 
   assert.equal(part.kind, "error");
   assert.deepEqual(deadlines, [20_000, 20_000, 20_000]);
-  assert.equal(calls.sent.length, 1);
-  assert.match(
-    calls.sent[0],
-    /Couldn't process the entry: Telegram did not return the file after 3 attempts \(20s each\)\. Please send it again\./u,
-  );
+  // ADR-0023/0035: ошибка уходит модели строкой контекста вместе с подписью, владельцу
+  // система сама не пишет.
+  assert.equal(calls.sent.length, 0);
+  assert.deepEqual(part.context, [
+    "[photo] could not be processed: Telegram did not return the file after 3 attempts (20s each)",
+    "счёт за май",
+  ]);
   const afterTrace = readMediaFailedTrace().slice(beforeTrace);
   assert.equal(afterTrace.length, 1);
   assert.equal(afterTrace[0].turn, "tg:7:31");
@@ -807,7 +809,7 @@ await test("постоянное зависание укладывается в 
   assert.equal(afterTrace[0].data.budgetMs, 60_000);
 });
 
-await test("общий бюджет пачки ограничивает суммарное ожидание 60 с и шлёт не больше одного предупреждения", async (t) => {
+await test("общий бюджет пачки ограничивает суммарное ожидание 60 с, а сбои идут модели без системных сообщений", async (t) => {
   mkdirSync(join(root, "data"), { recursive: true });
   const beforeTrace = readMediaFailedTrace().length;
   const deadlines = mockAttemptTimeouts(t, 15);
@@ -847,7 +849,9 @@ await test("общий бюджет пачки ограничивает сумм
     "второй файл не должен тратить сеть сверх 60 с",
   );
   assert.deepEqual(deadlines, [20_000, 20_000, 20_000]);
-  assert.equal(calls.sent.length, 1, "одно предупреждение на всю пачку");
+  assert.equal(calls.sent.length, 0, "системных сообщений нет");
+  assert.match(first.context.join("\n"), /could not be processed/u);
+  assert.match(second.context.join("\n"), /could not be processed/u);
   const afterTrace = readMediaFailedTrace().slice(beforeTrace);
   assert.equal(afterTrace.length, 2);
   assert.equal(afterTrace[0].data.stage, "getFile");
