@@ -351,22 +351,23 @@ void test(
     });
     assert.equal(turn2Response.status, 200);
 
-    await until(
-      () =>
-        provider.requests.some(
-          (body) =>
-            !body.includes(SUMMARY_PROMPT) && body.includes(overlapTurn2Marker),
-        ),
-      15_000,
-      "overlap turn 2 did not reach provider while compaction was held",
-    );
+    // Turn 2 owns parentWritable from turn.started. Its history is over the threshold, so it
+    // waits for the in-flight background pass instead of sending an over-threshold prompt.
     await until(
       async () =>
         (await readSessionTrace(overlapSessionId)).filter(
-          (event) => event.name === "step.started",
+          (event) => event.name === "turn.started",
         ).length >= 2,
-      10_000,
-      "overlap turn 2 did not emit step.started while holding parentWritable",
+      15_000,
+      "overlap turn 2 did not start while compaction was held",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.ok(
+      !provider.requests.some(
+        (body) =>
+          !body.includes(SUMMARY_PROMPT) && body.includes(overlapTurn2Marker),
+      ),
+      "overlap turn 2 sent an over-threshold prompt while compaction was in flight",
     );
 
     // Complete background compaction while turn 2 actively holds parentWritable.
@@ -378,6 +379,23 @@ void test(
         ),
       10_000,
       "compaction.completed did not reach trace hook while next turn held parentWritable",
+    );
+    await until(
+      () =>
+        provider.requests.some(
+          (body) =>
+            !body.includes(SUMMARY_PROMPT) && body.includes(overlapTurn2Marker),
+        ),
+      15_000,
+      "overlap turn 2 did not reach provider after compaction settled",
+    );
+    await until(
+      async () =>
+        (await readSessionTrace(overlapSessionId)).filter(
+          (event) => event.name === "step.started",
+        ).length >= 2,
+      10_000,
+      "overlap turn 2 did not emit step.started after compaction settled",
     );
 
     // Release turn 2 and verify it completes cleanly without stream corruption.
