@@ -813,7 +813,16 @@ export async function runToolLoop(input: RunToolLoopInput): Promise<RunToolLoopR
     const callMessages: ModelMessage[] =
       ephemeralParts.length === 0
         ? messages
-        : [...messages, { role: "user", content: ephemeralParts.join("\n") }];
+        : [
+            ...messages,
+            {
+              role: "user",
+              content: ephemeralParts.join("\n"),
+              // Служебная приписка шага: её нет в истории следующего шага, поэтому метка
+              // кэша Claude не должна стоять на ней (см. claudeStableQuery).
+              providerOptions: { iva: { ephemeral: true } },
+            },
+          ];
 
     let stepText = "";
     let stepFinishReason = "stop";

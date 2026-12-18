@@ -616,6 +616,32 @@ function toolInput(input: unknown): unknown {
   }
 }
 
+/**
+ * Блоки последнего user-кадра без эфемерного хвоста (providerOptions.iva.ephemeral): метр и
+ * заметки потолка живут один шаг, и метка кэша на них пишет префикс, которого в следующем шаге
+ * уже нет. Без хвоста реле ставит метку на последний устойчивый блок (tool_result).
+ */
+export function claudeStableQuery(
+  prompt: LanguageModelV4Prompt,
+  frames: readonly ClaudeFrame[],
+): ClaudeBlock[] | undefined {
+  const content = frames.at(-1)?.message.content;
+  if (content === undefined) return undefined;
+  let tail = 0;
+  for (let i = prompt.length - 1; i >= 0; i -= 1) {
+    const message = prompt[i];
+    if (message === undefined || message.role !== "user") break;
+    const ephemeral = (
+      message.providerOptions as { iva?: { ephemeral?: unknown } } | undefined
+    )?.iva?.ephemeral;
+    if (ephemeral !== true) break;
+    tail += userBlocks(message.content).length;
+  }
+  return tail > 0 && tail < content.length
+    ? content.slice(0, content.length - tail)
+    : content;
+}
+
 // ─── Ответ модели → то, что видит eve ───────────────────────────────────────────────────
 
 /** Собирает содержимое шага из сообщений модели: текст, вызовы инструментов и расход. */
@@ -1244,7 +1270,7 @@ async function runCall(context: RunContext): Promise<void> {
     const admission = await startAdmission(
       run.upstream,
       run.silenceMs,
-      prepared.frames.at(-1)?.message.content,
+      claudeStableQuery(options.prompt, prepared.frames),
     );
     session.adopt(admission);
     assertLive(options.abortSignal);

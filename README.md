@@ -198,7 +198,14 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.18 · 16.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.19 · 18.12.2026 — expand the latest releases</b></summary>
+
+### 18.12.2026
+
+#### v0.5.19
+
+- 🧮 **Claude caching works again on long turns**. The per-step note no longer breaks the Claude cache, which fixes the faster limit usage after 0.5.18.
+- 🌐 **Links and time zone**. `web_fetch` follows same-site redirects, and a time zone set only through `TZ` is honoured.
 
 ### 16.12.2026
 

@@ -46,7 +46,9 @@ export default defineInstrumentation({
     // Nitro's schedule runner reads the process timezone. Validate before assigning TZ:
     // process.env stringifies every value, and an unknown zone would make every Intl
     // consumer throw a RangeError.
-    const rawTz = process.env.ASSISTANT_TIMEZONE;
+    // A zone named only as TZ= is the owner's zone too: reading it as UTC moved every
+    // reminder and "now" by the zone's offset.
+    const rawTz = process.env.ASSISTANT_TIMEZONE?.trim() || process.env.TZ?.trim();
     const { canonical: tz, exported, invalid } = processTimeZone(rawTz);
     if (invalid) {
       log(
