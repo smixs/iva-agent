@@ -725,7 +725,17 @@ test("silent stickers and animations stay silent with and without a quote", asyn
   }
 });
 
-test("media failure replies redact the exact Telegram bot token", async () => {
+// Сбой медиа уходит модели строкой контекста, системного сообщения человеку нет
+// (ADR-0023, ADR-0035): токен бота замаскирован в контексте модели и не уходит в чат.
+const sentTexts = (from: number) =>
+  apiCalls
+    .slice(from)
+    .filter(({ url }) => url.endsWith("/sendMessage"))
+    .map(
+      ({ init }) => (JSON.parse(init.body as string) as SendMessageBody).text,
+    );
+
+test("media failure goes to the model with the exact Telegram bot token redacted, no system message", async () => {
   const token = telegramBotToken;
   const tokenPrefix = token.slice(0, 5);
   const before = apiCalls.length;
@@ -753,27 +763,27 @@ test("media failure replies redact the exact Telegram bot token", async () => {
     );
     assert.equal(sends.length, 1);
     const modelContext = sends[0][0].context.join("\n");
+    assert.match(modelContext, /could not be processed: x+\*\*\*/u);
     assert.equal(modelContext.includes(token), false);
     assert.equal(modelContext.includes(tokenPrefix), false);
-    assert.match(modelContext, /\*\*\*/u);
   } finally {
     getFileFailure = noGetFileFailure;
   }
 
-  const call = apiCalls.slice(before).find(({ url, init }) => {
-    if (!url.endsWith("/sendMessage")) return false;
-    return (JSON.parse(init.body as string) as SendMessageBody).text.includes(
-      "Couldn't process the entry",
-    );
-  });
-  assert.ok(call, "the user receives a media failure message");
-  const body = JSON.parse(call.init.body as string) as SendMessageBody;
-  assert.equal(body.text.includes(token), false);
-  assert.equal(body.text.includes(tokenPrefix), false);
-  assert.match(body.text, /\*\*\*/u);
+  const sent = sentTexts(before);
+  assert.equal(
+    sent.some((text) => text.includes("Couldn't process the entry")),
+    false,
+    "no system media failure message to the user",
+  );
+  assert.equal(
+    sent.some((text) => text.includes(token) || text.includes(tokenPrefix)),
+    false,
+  );
 });
 
-test("media failure handles null and undefined thrown values", async () => {
+test("media failure handles null and undefined thrown values: the model gets a turn, no system message", async () => {
+  const before = apiCalls.length;
   try {
     for (const [index, thrown] of [null, undefined].entries()) {
       getFileFailure = thrown;
@@ -789,11 +799,16 @@ test("media failure handles null and undefined thrown values", async () => {
           },
         }),
       );
-      assert.equal(sends.length, 0);
+      assert.equal(sends.length, 1);
+      assert.match(
+        sends[0][0].context.join("\n"),
+        new RegExp(`could not be processed: ${String(thrown)}`, "u"),
+      );
     }
   } finally {
     getFileFailure = noGetFileFailure;
   }
+  assert.deepEqual(sentTexts(before), []);
 });
 
 test("queued context marks truncation and points to the byte-complete daily record", async () => {

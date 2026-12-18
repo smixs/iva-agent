@@ -5,7 +5,9 @@
 //
 // Читаются два последних дневных файла: имя дня — в поясе владельца, `ts` — UTC, поэтому сутки
 // лежат в двух файлах. Сбой — `eve.turn.failed`/`step.failed`, `eve.action.result` с
-// `failure`, `outbox.failed`, `stop.failed` и `guard.repeat_stop`. Не сбой: `gate.*`,
+// `failure`, `outbox.failed`, `stop.failed`, `guard.repeat_stop`, `reminder.preflight_failed`,
+// `inbound.media.failed` (файл не скачался или не разобрался) и `deferred.failed` (отложенная
+// команда упала): модель видит такой сбой в своём ходе, а повторы — Insight (ADR-0035). Не сбой: `gate.*`,
 // `bridge.dropped`, Стоп владельца, `tool.rejected` (тот же вызов уже есть строкой
 // `action.result` с ходом) и всё в сессиях самого Insight — иначе его же ошибка завтра стала бы
 // причиной в списке.
@@ -126,6 +128,10 @@ function reasonText(kind: string, name: string, data: Line): string {
   if (kind === "guard") return text(data.errorHead);
   if (kind === "reminder" && name === "preflight_failed")
     return text(data.reason) || text(data.error);
+  if (kind === "inbound" && name === "media.failed") return text(data.reason);
+  // Текст ошибки — в журнале команды, он и есть причина для разбора.
+  if (kind === "deferred" && name === "failed")
+    return text(data.log) ? `log ${text(data.log)}` : "";
   if (kind === "eve" && name === "action.result")
     return text(data.error) || resultReason(data.result);
   if (kind === "eve") return text(data.message);
@@ -176,6 +182,18 @@ const CAUSES: Readonly<Record<string, (data: Line) => Cause | null>> = {
       text(data.reminderId) ? `preflight ${text(data.reminderId)}` : "preflight",
     ),
     kind: "failed",
+  }),
+  "inbound.media.failed": (data) => ({
+    where: label(text(data.tag) ? `media ${text(data.tag)}` : "media"),
+    kind: label(
+      data.timedOut === true ? "timeout" : text(data.stage) || "failed",
+    ),
+  }),
+  "deferred.failed": (data) => ({
+    where: label(
+      text(data.command) ? `deferred iva ${text(data.command)}` : "deferred",
+    ),
+    kind: label(text(data.outcome) || "failed"),
   }),
 };
 
