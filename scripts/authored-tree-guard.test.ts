@@ -173,8 +173,6 @@ test("the authored tree has only its explicit shared-package edges", () => {
       "agent/lib/model-auth-state.ts -> ../../packages/alert-state/index.ts",
       "agent/lib/model-provider.ts -> ../../packages/antigravity-command/index.ts",
       "agent/lib/model-provider.ts -> @iva/opencode-protocol",
-      // Owner-action warnings go to the owner's personal chat via Outbox (ADR-0039).
-      "agent/lib/owner-action-auth.ts -> ../../packages/notification-chat/index.ts",
       "agent/lib/plugin-reader.ts -> ../../packages/guards/index.ts",
       "agent/lib/plugin-store.ts -> ../../packages/guards/index.ts",
       "agent/lib/process-timezone.ts -> ../../packages/timezone/index.ts",
