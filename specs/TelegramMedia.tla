@@ -18,7 +18,11 @@
 \* Switches (production values in TelegramMedia.cfg; each mutant flips one):
 \*   BoundGetFile        getFile carries the same attempt AbortSignal (FALSE -> unbounded hang)
 \*   ShareBatchBudget    all parts in a batch share BatchBudget (FALSE -> each part gets full budget)
-\*   NotifyAndTrace      failed media sends one owner notice and writes inbound/media.failed trace
+\*   TraceFailures       every failed part writes one inbound/media.failed trace event
+\*   FailureToModel      a failed or too-big part becomes a context line of the turn, the turn
+\*                       starts and the owner gets no system notice (ADR-0023, ADR-0035);
+\*                       FALSE is the code before 0.5.21: one owner notice per batch and no
+\*                       turn for a single failed or too-big file
 \*   RetryTransientOnly  only transient errors (timeout/5xx/network) retry; permanent (too_big/4xx) do not
 
 EXTENDS Naturals, FiniteSets
@@ -31,7 +35,8 @@ CONSTANTS
   BatchBudget,
   BoundGetFile,
   ShareBatchBudget,
-  NotifyAndTrace,
+  TraceFailures,
+  FailureToModel,
   RetryTransientOnly
 
 ASSUME NumParts \in {1, 2}
@@ -39,7 +44,8 @@ ASSUME AcceptDeadline \in Nat \ {0}
 ASSUME AttemptTimeout \in Nat \ {0}
 ASSUME MaxAttempts \in Nat \ {0}
 ASSUME BatchBudget \in Nat \ {0}
-ASSUME {BoundGetFile, ShareBatchBudget, NotifyAndTrace, RetryTransientOnly} \subseteq BOOLEAN
+ASSUME {BoundGetFile, ShareBatchBudget, TraceFailures, FailureToModel,
+        RetryTransientOnly} \subseteq BOOLEAN
 
 Parts == 1..NumParts
 
@@ -56,13 +62,15 @@ VARIABLES
   posts,              \* number of poller POSTs sent for this update
   pollerTimedOut,     \* TRUE if elapsed reached/exceeded AcceptDeadline before server replied
   inbox,              \* "owned" | "acked"
-  turnStarted,        \* TRUE if eve accepted a turn (at least one part ok)
-  ownerFailNotices,   \* count of media failure notices sent to owner for this batch
+  turnStarted,        \* TRUE if eve accepted a turn
+  modelSees,          \* parts whose failure or too-big fact is a context line of the turn
+  ownerFailNotices,   \* count of system media failure notices sent to owner for this batch
   traceMediaFailed    \* count of inbound/media.failed trace events written
 
 vars == <<phase, partIdx, attempt, elapsed, partElapsed, partOutcome,
           transientFaults, hadPermanent, permanentRetried, posts,
-          pollerTimedOut, inbox, turnStarted, ownerFailNotices, traceMediaFailed>>
+          pollerTimedOut, inbox, turnStarted, modelSees, ownerFailNotices,
+          traceMediaFailed>>
 
 Min(a, b) == IF a <= b THEN a ELSE b
 
@@ -90,6 +98,7 @@ Init ==
   /\ pollerTimedOut = FALSE
   /\ inbox = "owned"
   /\ turnStarted = FALSE
+  /\ modelSees = {}
   /\ ownerFailNotices = 0
   /\ traceMediaFailed = 0
 
@@ -102,7 +111,7 @@ PollerPost ==
   /\ attempt' = 1
   /\ UNCHANGED <<partIdx, elapsed, partElapsed, partOutcome, transientFaults,
                  hadPermanent, permanentRetried, pollerTimedOut, inbox,
-                 turnStarted, ownerFailNotices, traceMediaFailed>>
+                 turnStarted, modelSees, ownerFailNotices, traceMediaFailed>>
 
 \* Advance to the next part or finish the inbound update and reply to Poller.
 FinishPart(outcome, newElapsed, newPartElapsed, newFaults, isPermanentFail, newNotices, newTrace) ==
@@ -111,7 +120,10 @@ FinishPart(outcome, newElapsed, newPartElapsed, newFaults, isPermanentFail, newN
       timedOut == pollerTimedOut \/ (newElapsed >= AcceptDeadline)
       allDone == nextPart > NumParts
       anyOk == \E i \in Parts : nextOutcomes[i] = "ok"
+      \* Before 0.5.21 only a batch carried failure lines to the model; a single file did not.
+      toModel == outcome # "ok" /\ (FailureToModel \/ NumParts > 1)
   IN /\ partOutcome' = nextOutcomes
+     /\ modelSees' = IF toModel THEN modelSees \cup {partIdx} ELSE modelSees
      /\ elapsed' = newElapsed
      /\ transientFaults' = newFaults
      /\ hadPermanent' = (hadPermanent \/ isPermanentFail)
@@ -125,19 +137,20 @@ FinishPart(outcome, newElapsed, newPartElapsed, newFaults, isPermanentFail, newN
              /\ attempt' = 0
              /\ partElapsed' = 0
              /\ inbox' = "acked"
-             /\ turnStarted' = anyOk
+             /\ turnStarted' = (anyOk \/ FailureToModel \/ NumParts > 1)
         ELSE /\ phase' = "getfile"
              /\ partIdx' = nextPart
              /\ attempt' = 1
              /\ partElapsed' = 0
              /\ UNCHANGED <<inbox, turnStarted>>
 
-\* Record a failed part: at most one owner failure notice per batch + one trace event per failed part.
+\* Record a failed part: one trace event per failed part; the old code also sent the owner
+\* one system notice per batch.
 FailCurrentPart(newElapsed, newPartElapsed, newFaults, isPermanentFail) ==
   LET nextNotices ==
-        IF NotifyAndTrace /\ ownerFailNotices = 0 THEN 1 ELSE ownerFailNotices
+        IF ~FailureToModel /\ ownerFailNotices = 0 THEN 1 ELSE ownerFailNotices
       nextTrace ==
-        IF NotifyAndTrace THEN traceMediaFailed + 1 ELSE traceMediaFailed
+        IF TraceFailures THEN traceMediaFailed + 1 ELSE traceMediaFailed
   IN FinishPart("failed", newElapsed, newPartElapsed, newFaults, isPermanentFail, nextNotices, nextTrace)
 
 \* Before calling getFile, if the shared batch budget is already exhausted, fail immediately.
@@ -155,7 +168,7 @@ GetFileOk ==
   /\ phase' = "download"
   /\ UNCHANGED <<partIdx, attempt, elapsed, partElapsed, partOutcome,
                  transientFaults, hadPermanent, permanentRetried, posts,
-                 pollerTimedOut, inbox, turnStarted, ownerFailNotices, traceMediaFailed>>
+                 pollerTimedOut, inbox, turnStarted, modelSees, ownerFailNotices, traceMediaFailed>>
 
 \* getFile returns "file is too big" (>20 MB): permanent, never retried.
 GetFileTooBig ==
@@ -167,9 +180,11 @@ GetFileTooBig ==
           /\ permanentRetried' = TRUE
           /\ UNCHANGED <<phase, partIdx, elapsed, partElapsed, partOutcome,
                          transientFaults, posts, pollerTimedOut, inbox,
-                         turnStarted, ownerFailNotices, traceMediaFailed>>
+                         turnStarted, modelSees, ownerFailNotices, traceMediaFailed>>
      ELSE /\ FinishPart("too_big", elapsed, partElapsed, transientFaults, FALSE,
-                        ownerFailNotices, traceMediaFailed)
+                        IF FailureToModel THEN ownerFailNotices
+                        ELSE Min(ownerFailNotices + 1, NumParts),
+                        traceMediaFailed)
           /\ UNCHANGED permanentRetried
 
 \* getFile returns a permanent 4xx (not 408/429) error: never retried in fixed model.
@@ -182,7 +197,7 @@ GetFilePermanentError ==
           /\ permanentRetried' = TRUE
           /\ UNCHANGED <<phase, partIdx, elapsed, partElapsed, partOutcome,
                          transientFaults, posts, pollerTimedOut, inbox,
-                         turnStarted, ownerFailNotices, traceMediaFailed>>
+                         turnStarted, modelSees, ownerFailNotices, traceMediaFailed>>
      ELSE /\ FailCurrentPart(elapsed, partElapsed, transientFaults, TRUE)
           /\ UNCHANGED permanentRetried
 
@@ -205,7 +220,7 @@ GetFileTransientStall ==
              /\ posts' = IF (pollerTimedOut \/ newElapsed >= AcceptDeadline) /\ posts = 1
                          THEN 2 ELSE posts
              /\ UNCHANGED <<phase, partIdx, partOutcome, hadPermanent, permanentRetried,
-                            inbox, turnStarted, ownerFailNotices, traceMediaFailed>>
+                            inbox, turnStarted, modelSees, ownerFailNotices, traceMediaFailed>>
         ELSE /\ FailCurrentPart(newElapsed, newPartElapsed, newFaults, FALSE)
              /\ UNCHANGED permanentRetried
 
@@ -226,7 +241,7 @@ DownloadPermanentError ==
           /\ permanentRetried' = TRUE
           /\ UNCHANGED <<partIdx, elapsed, partElapsed, partOutcome,
                          transientFaults, posts, pollerTimedOut, inbox,
-                         turnStarted, ownerFailNotices, traceMediaFailed>>
+                         turnStarted, modelSees, ownerFailNotices, traceMediaFailed>>
      ELSE /\ FailCurrentPart(elapsed, partElapsed, transientFaults, TRUE)
           /\ UNCHANGED permanentRetried
 
@@ -249,7 +264,7 @@ DownloadTransientStall ==
              /\ posts' = IF (pollerTimedOut \/ newElapsed >= AcceptDeadline) /\ posts = 1
                          THEN 2 ELSE posts
              /\ UNCHANGED <<partIdx, partOutcome, hadPermanent, permanentRetried,
-                            inbox, turnStarted, ownerFailNotices, traceMediaFailed>>
+                            inbox, turnStarted, modelSees, ownerFailNotices, traceMediaFailed>>
         ELSE /\ FailCurrentPart(newElapsed, newPartElapsed, newFaults, FALSE)
              /\ UNCHANGED permanentRetried
 
@@ -288,6 +303,7 @@ TypeOK ==
   /\ pollerTimedOut \in BOOLEAN
   /\ inbox \in {"owned", "acked"}
   /\ turnStarted \in BOOLEAN
+  /\ modelSees \subseteq Parts
   /\ ownerFailNotices \in 0..NumParts
   /\ traceMediaFailed \in 0..NumParts
 
@@ -305,14 +321,19 @@ SingleTransientBlinkCannotExhaust ==
   (phase = "done" /\ NumParts = 1 /\ partOutcome[1] = "failed" /\ ~hadPermanent)
     => transientFaults >= 2
 
-\* (3) No silent media failure and no batch notice spam: if any part failed, owner receives
-\* exactly one failure notice and trace records every failed part.
+\* (3) No silent media failure: trace records every failed part.
 NoSilentMediaLoss ==
   LET failedCount == Cardinality({i \in Parts : partOutcome[i] = "failed"})
-  IN phase = "done" =>
-       /\ (failedCount > 0 => ownerFailNotices = 1)
-       /\ (failedCount = 0 => ownerFailNotices = 0)
-       /\ traceMediaFailed = failedCount
+  IN phase = "done" => traceMediaFailed = failedCount
+
+\* (3a) The error goes to the model, not to the owner (ADR-0023, ADR-0035): once done, the turn
+\* has started, every failed or too-big part is a context line of it, and the system sent the
+\* owner no notice of its own.
+ErrorReachesModel ==
+  phase = "done" =>
+    /\ turnStarted
+    /\ \A i \in Parts : partOutcome[i] \in {"failed", "too_big"} => i \in modelSees
+    /\ ownerFailNotices = 0
 
 \* (4) Permanent errors (too_big, non-retryable 4xx) are never retried.
 NoRetryOnPermanentError == ~permanentRetried

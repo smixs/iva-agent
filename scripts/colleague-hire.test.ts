@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -3183,7 +3184,30 @@ test("п.3b: when ip-as-logo is unavailable, colleague is hired without photo an
     assert.equal(hired.status, "hired");
     assert.equal(hired.avatarSet, false);
     assert.equal(uploadedCount, 0);
-    assert.match(ownerNotices[0] ?? "", /без фото/u);
+    // Неудача аватарки — не строка владельцу, а событие Trace (ADR-0035).
+    assert.equal(ownerNotices.length, 1);
+    assert.match(ownerNotices[0] ?? "", /Наняла коллегу .*Можно писать ему\./u);
+    assert.doesNotMatch(ownerNotices[0] ?? "", /фото|аватар/iu);
+    const avatarTrace = readdirSync(join(dir, "trace"))
+      .flatMap((name) =>
+        readFileSync(join(dir, "trace", name), "utf8")
+          .trim()
+          .split("\n"),
+      )
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            kind: string;
+            name: string;
+            data: Record<string, unknown>;
+          },
+      )
+      .filter(
+        (line) => line.kind === "colleague" && line.name === "avatar_failed",
+      );
+    assert.equal(avatarTrace.length, 1);
+    assert.equal(avatarTrace[0]?.data.botId, SECOND_BOT_ID);
+    assert.equal(avatarTrace[0]?.data.attempts, 1);
 
     const beforeRetry = parseColleaguesConfig(
       JSON.parse(readFileSync(localSettings, "utf8")) as unknown,

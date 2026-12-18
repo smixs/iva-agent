@@ -1347,10 +1347,13 @@ async function night(manual: string | undefined): Promise<number> {
     call = await import("./night-call.ts");
     Object.assign(call.nightCeiling.limits, nightSettings.values);
   } catch (error) {
+    // Сырая ошибка — в журнал запуска; Alert говорит словами, что сломано и что делать, а
+    // его суть не меняется от текста ошибки: дроссель ADR-0007 держит раз в неделю.
+    console.error(`memory-night: the model did not start: ${String(error)}`);
     await notify(
       "night-model",
-      `Night memory cannot start the model: ${String(error)}`,
-      `Ночная память не запускает модель: ${String(error)}`,
+      "Night memory could not start the model, so the days were not processed. Run iva doctor; the reason is in the run log (iva jobs status).",
+      "Ночная память не смогла запустить модель, и дни не разобраны. Выполни iva doctor; причина — в журнале запуска (iva jobs status).",
     );
     throw error;
   }

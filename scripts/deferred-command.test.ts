@@ -48,6 +48,7 @@ async function executeDeferred(dir: string, root: string, id: string) {
     busy: () => false,
     launch: () => Promise.resolve({ ok: true, msg: "reserved" }),
     report: () => Promise.resolve(),
+    wake: () => Promise.resolve(),
   });
   return executeClaimed(dir, root, id);
 }
@@ -147,6 +148,7 @@ void test("idle gate, repeated requests, concurrent launches and Bridge restart 
       reports.push(text);
       return Promise.resolve();
     },
+    wake: () => Promise.reject(new Error("a successful command wakes nobody")),
   };
   assert.equal(await reconcileDeferred(dir, io), true);
   assert.equal(launches, 0);
@@ -178,6 +180,7 @@ void test("detached runner survives an actual Bridge process exit before executi
     busy: () => false,
     launch: () => Promise.resolve({ ok: true, msg: "reserved" }),
     report: () => Promise.resolve(),
+    wake: () => Promise.resolve(),
   });
   const moduleUrl = new URL("./lib/deferred-command.ts", import.meta.url).href;
   const bridge = `import {spawn} from 'node:child_process'; const child=spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(`await new Promise(r=>setTimeout(r,100)); const {executeDeferred}=await import(${JSON.stringify(moduleUrl)}); await executeDeferred(${JSON.stringify(dir)},${JSON.stringify(dir)},${JSON.stringify(id)});`)}],{detached:true,stdio:'ignore'}); child.unref();`;
@@ -206,17 +209,29 @@ void test("detached runner survives an actual Bridge process exit before executi
       reports.push(text);
       return Promise.resolve();
     },
+    wake: () => Promise.reject(new Error("a successful command wakes nobody")),
   });
   assert.equal(reports.length, 1);
   assert.equal(readFileSync(join(dir, "calls"), "utf8").trim(), '["restart"]');
 });
 
-void test("failed and interrupted executors are reported once without replay", async (t) => {
+// ADR-0023, ADR-0035: неудача отложенной команды не уходит владельцу системной строкой
+// «ошибка выполнения» — она пишется в Trace и будит модель в чате владельца.
+void test("failed and interrupted executors wake the model once, write Trace and send no system text", async (t) => {
   const dir = fixture(t);
+  const before = process.env.NOTIFY_OK;
+  process.env.NOTIFY_OK = "1";
+  t.after(() => {
+    if (before === undefined) delete process.env.NOTIFY_OK;
+    else process.env.NOTIFY_OK = before;
+  });
   await deferCommand(dir, ["update", "--fail"]);
-  await executeDeferred(dir, dir, request(dir).id);
+  const failedId = request(dir).id;
+  await executeDeferred(dir, dir, failedId);
+  assert.equal(existsSync(join(dir, "reports")), false, "no notify on failure");
   markRunnerExited(dir);
   const reports: string[] = [];
+  const wakes: [string, string][] = [];
   const io = {
     busy: () => false,
     launch: () => Promise.reject(new Error("claimed request")),
@@ -224,9 +239,20 @@ void test("failed and interrupted executors are reported once without replay", a
       reports.push(text);
       return Promise.resolve();
     },
+    wake: (id: string, text: string) => {
+      wakes.push([id, text]);
+      return Promise.resolve();
+    },
   };
   await reconcileDeferred(dir, io);
-  assert.match(reports[0], /ошибка выполнения/);
+  assert.deepEqual(reports, []);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0][0], failedId);
+  assert.match(wakes[0][1], /«iva update --fail» завершилась ошибкой/u);
+  assert.ok(
+    wakes[0][1].includes(join(dir, `deferred-command.${failedId}.log`)),
+  );
+  assert.doesNotMatch(wakes[0][1], /ошибка выполнения/u);
   writeFileSync(
     active(dir),
     JSON.stringify({
@@ -238,8 +264,31 @@ void test("failed and interrupted executors are reported once without replay", a
   );
   await reconcileDeferred(dir, io);
   await reconcileDeferred(dir, io);
-  assert.equal(reports.length, 2);
-  assert.match(reports[1], /исполнение не подтверждено/);
+  assert.deepEqual(reports, []);
+  assert.equal(wakes.length, 2);
+  assert.match(wakes[1][1], /«iva restart» исполнение не подтверждено/u);
+  const trace = readdirSync(join(dir, "trace"))
+    .flatMap((name) =>
+      readFileSync(join(dir, "trace", name), "utf8")
+        .trim()
+        .split("\n"),
+    )
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          kind: string;
+          name: string;
+          data: Record<string, unknown>;
+        },
+    )
+    .filter((line) => line.kind === "deferred");
+  assert.deepEqual(
+    trace.map((line) => [line.name, line.data.command, line.data.outcome]),
+    [
+      ["failed", "update", "failed"],
+      ["failed", "restart", "unconfirmed"],
+    ],
+  );
 });
 
 void test("command selection preserves arbitrary argument tails and excludes read commands", () => {
@@ -357,6 +406,7 @@ void test("persistent requests obey the idle and at-most-once invariants across 
         const io = {
           busy: () => busy,
           report: async () => {},
+          wake: async () => {},
           launch: async (argv: readonly string[]) => {
             assert.equal(busy, false);
             assert.equal(executed.has(argv[1]), false);

@@ -967,7 +967,7 @@ export async function runTelegramInbound(
   // 2. Любой присланный файл (фото/документ/голос/аудио/видео/кружок/анимация/стикер).
   // uploadPolicy "disabled" → message.attachments пуст; берём ВСЁ из raw сами.
   // Общий бюджет скачивания на весь апдейт/пачку держит все медиа внутри окна приёма
-  // моста (specs/TelegramMedia.tla) и отправляет не больше одного предупреждения владельцу.
+  // моста (specs/TelegramMedia.tla). Сбой и файл >20 МБ идут модели контекстом хода.
   const mediaBudget = createTelegramMediaBudget({
     turnKey: `tg:${message.chat.id}:${message.messageId}`,
   });
@@ -996,7 +996,9 @@ export async function runTelegramInbound(
       budget: mediaBudget,
       source: mediaForwardLabel(raw),
     });
-    if (result.kind !== "context") {
+    // Хода нет только у молчаливого стикера. Сбой обработки и файл >20 МБ — обычный
+    // ход: модель получает причину и подпись и сама отвечает человеку (ADR-0023, ADR-0035).
+    if (result.kind === "silent") {
       await effects.onAbandoned();
       return null;
     }
