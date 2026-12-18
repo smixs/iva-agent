@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 🗣️ **Об ошибках файлов и команд вам отвечает сама Ива**. Если голосовое, фото или файл не скачались, файл больше 20 МБ или упала команда, которую Ива запустила после ответа (`iva update`, `iva restart`), причину теперь получает Ива и объясняет её вам сама, вместо служебной фразы бота. Повторяющиеся такие сбои попадают в ежедневный разбор Insight. When a voice note, photo or file cannot be downloaded, a file is over 20 MB, or a command Iva started after replying fails, Iva now gets the reason and explains it to you herself instead of a canned bot message. Repeated failures of this kind reach the daily Insight review.
+
 ## [0.5.20] - 2026-12-18
 
 - 🛡️ **Ложные предупреждения о полномочиях больше не приходят владельцу**. Предупреждения «Ива отправила внешнее действие… без подтверждённого полномочия» теперь получает сама Ива в ответе инструмента и исправляется, а вам они не приходят. Инструменты чтения сторонних сервисов (MCP) учитывают `readOnlyHint` и не считаются отправкой. False authority warnings no longer reach the owner. Warnings like “Iva sent an external action… without confirmed authority” now go to Iva herself in the tool result so she can correct course. Read-only tools of third-party services (MCP) respect `readOnlyHint` and are not treated as sends.
