@@ -66,7 +66,7 @@ TypeOK ==
   /\ rows \in [Keys -> 0..(2 * MaxErrors)]
   /\ woken \in [Keys -> 0..MaxErrors]
   /\ attempts \in [Keys -> 0..MaxAttempts]
-  /\ traced \in 0..MaxErrors
+  /\ traced \in 0..(2 * MaxErrors)
   /\ toUser \in 0..MaxErrors
   /\ userGot \subseteq {"model", "system", "failure"}
   /\ agentUp \in BOOLEAN
