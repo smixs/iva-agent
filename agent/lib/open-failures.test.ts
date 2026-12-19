@@ -29,6 +29,18 @@ import {
   type Reminder,
 } from "./reminder-store.ts";
 import { tempDir } from "../../scripts/fixtures/temp-dir.ts";
+import { agentWakeUpdateId } from "./agent-wake-store.ts";
+
+/** Ход-пробуждение: сообщение моста в чате владельца с номером из диапазона пробуждений. */
+const turnAuth = (authenticator: string, attributes: Record<string, string>) => {
+  const principal = { authenticator, principalId: "owner", attributes };
+  return { session: { auth: { initiator: principal, current: principal } } };
+};
+const WAKE_CTX = turnAuth("telegram-webhook", {
+  chat_id: "42",
+  chat_type: "private",
+  message_id: String(agentWakeUpdateId("00000000000001-abcdef12")),
+});
 
 const NOW = Date.UTC(2026, 8, 13, 12, 0, 0);
 const HOUR = 60 * 60 * 1000;
@@ -249,7 +261,7 @@ test("битая таблица фактов приходит в ход текс
     const instruction = await import("../instructions/40-open-failures.ts");
     const resolve = instruction.default.events["turn.started"];
     assert.ok(resolve, "инструкция слушает turn.started");
-    const resolved = await resolve(null, {} as never);
+    const resolved = await resolve(null, WAKE_CTX as never);
     const markdown = (resolved as { markdown?: string } | null)?.markdown ?? "";
     assert.match(markdown, /Источник провалов не читается/u);
     assert.match(markdown, /jobs\.json/u);
@@ -280,7 +292,7 @@ test("динамическая инструкция 40-open-failures несёт 
     const instruction = await import("../instructions/40-open-failures.ts");
     const resolve = instruction.default.events["turn.started"];
     assert.ok(resolve, "инструкция слушает turn.started");
-    const resolved = await resolve(null, {} as never);
+    const resolved = await resolve(null, WAKE_CTX as never);
     const markdown = (resolved as { markdown?: string } | null)?.markdown ?? "";
     assert.match(markdown, /^## Незакрытые провалы\n/u);
     assert.match(markdown, /memory-night.*exited 2/u);
@@ -421,7 +433,7 @@ test("T2307 P1: провал команды в commandFile виден в openFai
     const instruction = await import("../instructions/40-open-failures.ts");
     const resolve = instruction.default.events["turn.started"];
     assert.ok(resolve, "инструкция слушает turn.started");
-    const resolved = await resolve(null, {} as never);
+    const resolved = await resolve(null, WAKE_CTX as never);
     const markdown = (resolved as { markdown?: string } | null)?.markdown ?? "";
     const bullets = markdown
       .split("\n")
@@ -433,6 +445,53 @@ test("T2307 P1: провал команды в commandFile виден в openFai
     );
     assert.match(bullets[0] ?? "", /reminder-c-abandoned/u);
     assert.match(bullets[0] ?? "", /abandoned: failed after 3 retries/u);
+  } finally {
+    if (previous === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = previous;
+  }
+});
+
+test("W1897: блок «Незакрытые провалы» есть только в ходе-пробуждении; чат, Brief, Watch, Insight, напоминание и помощник его не видят", async () => {
+  const dir = tempDir("noerr3-turns-");
+  const now = Date.now();
+  await recordFact(
+    jobFactsFile(dir),
+    fact({
+      ok: false,
+      error: "exited 2",
+      startedAt: now - 2000,
+      finishedAt: now - 1000,
+    }),
+    now,
+  );
+  const previous = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = dir;
+  try {
+    const instruction = await import("../instructions/40-open-failures.ts");
+    const resolve = instruction.default.events["turn.started"];
+    assert.ok(resolve, "инструкция слушает turn.started");
+    const markdownOf = async (ctx: unknown) =>
+      ((await resolve(null, ctx as never)) as { markdown?: string } | null)
+        ?.markdown ?? "";
+    const wake = await markdownOf(WAKE_CTX);
+    assert.match(wake, /^## Незакрытые провалы\n/u);
+    assert.match(wake, /memory-night.*exited 2/u);
+    const silent: Record<string, unknown> = {
+      chat: turnAuth("telegram-webhook", {
+        chat_id: "42",
+        chat_type: "private",
+        message_id: "1771",
+      }),
+      helper: turnAuth("iva-bearer", { iva_turn: "helper" }),
+      empty: {},
+    };
+    for (const kind of ["brief", "watch", "insight", "reminder", "signal", "alert"])
+      silent[kind] = turnAuth("iva-bearer", { iva_turn: kind });
+    for (const [kind, ctx] of Object.entries(silent)) {
+      const markdown = await markdownOf(ctx);
+      assert.equal(markdown, "", `${kind}: блока сбоев нет`);
+      assert.doesNotMatch(markdown, /memory-night|exited 2/u, kind);
+    }
   } finally {
     if (previous === undefined) delete process.env.ASSISTANT_DATA_DIR;
     else process.env.ASSISTANT_DATA_DIR = previous;

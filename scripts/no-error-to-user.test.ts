@@ -180,7 +180,7 @@ const FAILURE_TEXT_READERS: Readonly<Record<string, string>> = {
   "scripts/setup/": "terminal: the installer",
   "agent/lib/agent-wake-store.ts": "agent: the wake prompt",
   "agent/lib/open-failures.ts":
-    "agent: the open failures block of the system prompt",
+    "agent: the open failures block of the wake turn",
   "agent/lib/repeat-guard.ts": "agent: the repeat guard hint",
   "agent/lib/telegram-media.ts":
     "agent: a media failure goes into the model context",
@@ -753,8 +753,21 @@ void test("the job wake, the open failures block and the wake prompt tell the ag
     { source: "reminder", name: "reminder-r-1", at: 0, reason: "x" },
   ]);
   assert.match(block, /Владельцу о провалах не пиши/u);
-  const insight = readFileSync(join(ROOT, "scripts/proactive/tick.ts"), "utf8");
-  assert.match(insight, /never tell the owner about a failure/u);
+  const tick = readFileSync(join(ROOT, "scripts/proactive/tick.ts"), "utf8");
+  assert.doesNotMatch(
+    tick,
+    /Failures of the last 24 hours|turnFailures/u,
+    "the Insight prompt carries no failures: its answer goes to the owner (W1897)",
+  );
+  const blockTurn = readFileSync(
+    join(ROOT, "agent/instructions/40-open-failures.ts"),
+    "utf8",
+  );
+  assert.match(
+    blockTurn,
+    /if \(!isAgentWakeTurn\(ctx\)\) return null;/u,
+    "the open failures block comes only in a wake turn (W1897)",
+  );
 });
 
 const { createTelegramUpdateReporter } =

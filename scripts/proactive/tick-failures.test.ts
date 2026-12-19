@@ -20,6 +20,9 @@ const { runProactiveTick } = await import("./tick.ts");
 const { failuresSource } = await import("./precheck.ts");
 const { initialState, writeProactiveState } = await import("./state.ts");
 const { recordAlert } = await import("../lib/notice-policy.ts");
+const { alertDue } = await import("../../packages/alert-state/index.ts");
+const { failureLine, handedKey, markHanded } = await import("#lib/open-failures.ts");
+const { UNFIXED_REPEAT_MS } = await import("./tick.ts");
 
 import type { ProactiveConfig } from "#lib/proactive-config.ts";
 import type { ReminderTurn } from "../lib/reminder-turn.ts";
@@ -175,8 +178,11 @@ test("a failed timer wakes the agent at once (no staleMinutes), not the Watch tu
   assert.equal(h.wakes[0]?.source, "watch");
   assert.equal(h.wakes[0]?.key, "watch-failures:failure:backup.service");
   assert.match(h.wakes[0]?.reason ?? "", BACKUP);
+  const note =
+    "a regular job failed: backup.service: exit status 1, result exit-code, exited 2026-10-05T11:50:00.000Z";
   assert.deepEqual(alertState(h), {
     "failure:backup.service": { essence: "1", lastSentAt: NOON },
+    [handedKey(note)]: { essence: note, lastSentAt: NOON },
   });
   const state = readState(h);
   assert.equal(state.failuresSeenUpToMs, NOON - 10 * MIN);
@@ -422,6 +428,66 @@ test("Brief: unfixed failures are not in the prompt and not shown; they go to th
   writeState(none);
   await runProactiveTick(morning, none.deps);
   assert.deepEqual(none.wakes, []);
+});
+
+test("W1897: one handed mark per failure line — a failure an event wake already handed is not woken again by the Brief until the repeat time", async () => {
+  const line = failureLine({ source: "job", name: "memory-night", reason: "exited 1" });
+  const morning = Date.UTC(2026, 9, 5, 8, 30);
+  for (const marked of [true, false]) {
+    let clock = morning;
+    const h = harness({
+      unfixed: () => Promise.resolve([line]),
+      unfixedDue: (key, essence) =>
+        alertDue(h.dir, key, essence, clock, UNFIXED_REPEAT_MS),
+      recordAlert: (key, essence) => recordAlert(h.dir, key, essence, clock),
+    });
+    h.config = { ...h.config, briefTimes: ["08:30"] };
+    h.unit = { status: "0", exited: sec(NOON - 10 * MIN) };
+    h.reply = turn("Доброе утро!");
+    writeState(h);
+    // Ход расписания упал ночью и уже разбудил агента (scripts/lib/job-wake.ts ставит отметку).
+    if (marked) assert.ok(markHanded(h.dir, line, morning - 5 * HOUR));
+    assert.equal(await runProactiveTick(morning, h.deps), 0);
+    assert.equal(h.wakes.length, marked ? 0 : 1, `marked=${marked}`);
+    assert.deepEqual(h.sent, ["Доброе утро!"]);
+    // Сбой не починен и на следующее утро: срок повтора прошёл — ровно одно пробуждение.
+    clock = morning + 24 * HOUR;
+    assert.equal(await runProactiveTick(clock, h.deps), 0);
+    assert.equal(h.wakes.length, marked ? 1 : 2, `marked=${marked}`);
+    assert.ok(h.wakes.every((w) => w.key.startsWith("brief-unfixed:")));
+  }
+});
+
+test("W1897: the Watch wake for a failed timer marks the timer line, so the Brief does not hand the same timer again", async () => {
+  let clock = NOON;
+  const h = harness({
+    recordAlert: (key, essence) => recordAlert(h.dir, key, essence, clock),
+  });
+  writeState(h);
+  assert.equal(await runProactiveTick(NOON, h.deps), 0);
+  assert.equal(h.wakes.length, 1);
+  assert.match(h.wakes[0]?.key ?? "", /^watch-failures:/u);
+  const marks = Object.entries(alertState(h) as Record<string, { essence: string }>)
+    .filter(([key]) => key.startsWith("unfixed:"));
+  assert.equal(marks.length, 1);
+  const [key, { essence: note }] = marks[0] ?? ["", { essence: "" }];
+  assert.equal(key, handedKey(note));
+  assert.match(`- ${note}`, BACKUP);
+
+  // Brief видит тот же таймер строкой unfixedFailures (u.note) — пробуждения нет.
+  clock = NOON + 2 * HOUR;
+  const brief = harness({
+    unfixed: () => Promise.resolve([note]),
+    unfixedDue: (k, e) => alertDue(h.dir, k, e, clock, UNFIXED_REPEAT_MS),
+    recordAlert: (k, e) => recordAlert(h.dir, k, e, clock),
+  });
+  brief.config = { ...brief.config, briefTimes: ["14:00"] };
+  brief.unit = { status: "0", exited: sec(NOON - 10 * MIN) };
+  brief.reply = turn("Добрый день!");
+  writeState(brief);
+  assert.equal(await runProactiveTick(clock, brief.deps), 0);
+  assert.deepEqual(brief.wakes, []);
+  assert.deepEqual(brief.sent, ["Добрый день!"]);
 });
 
 test("Brief: the unfixed wake is not written → the throttle is not recorded and the next Brief hands them again", async () => {

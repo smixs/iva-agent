@@ -31,7 +31,7 @@ const {
   reminderPhase,
   reminderRetryFile,
 } = await import("#lib/reminder-store.ts");
-const { openFailuresMarkdown, openReminderFailures } =
+const { failureLine, openFailuresMarkdown, openReminderFailures } =
   await import("#lib/open-failures.ts");
 const progressStore = await import("#lib/reminder-progress.ts");
 const { describeReminder } = await import("#lib/reminder-tool.ts");
@@ -184,6 +184,44 @@ void test("Reminder treats only iva:next separators as a missing reply", async (
   assert.equal(wakes.length, 1);
   assert.match(wakes[0].reason, /empty reply/u);
   assert.match(String((await list())[0]?.error), /empty reply/u);
+});
+
+void test("W1897: the event wake marks the very line the Brief would hand, so the Brief does not wake the agent a second time", async () => {
+  await firedRow();
+  const marked: string[] = [];
+  const { runTurn } = turn("completed", "<!--iva:next-->\n<!-- iva:next -->");
+  assert.equal(
+    await runReminderFire(
+      "r1",
+      deps({ runTurn, markHanded: (line: string) => marked.push(line) }),
+    ),
+    0,
+  );
+  assert.equal(wakes.length, 1);
+  const [row] = await list();
+  assert.ok(row?.firedAt !== null && row?.firedAt !== undefined);
+  const lines = openReminderFailures(await list(), row.firedAt).map(failureLine);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(marked, lines);
+
+});
+
+void test("W1897: a wake that was not written leaves no handed mark, the Brief hands the failure itself", async () => {
+  await firedRow();
+  const { runTurn } = turn("completed", "<!--iva:next-->\n<!-- iva:next -->");
+  const unmarked: string[] = [];
+  assert.equal(
+    await runReminderFire(
+      "r1",
+      deps({
+        runTurn,
+        wake: () => null,
+        markHanded: (line: string) => unmarked.push(line),
+      }),
+    ),
+    0,
+  );
+  assert.deepEqual(unmarked, []);
 });
 
 void test("Reminder text without rich constructs keeps the HTML sendMessage body", async () => {

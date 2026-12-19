@@ -237,10 +237,39 @@ test("iva-core: resolveTurnInstructions keeps volatile context in trusted user m
     const trustedUserText = resolved.userMessages
       .map((m) => (typeof m.content === "string" ? m.content : ""))
       .join("\n\n");
-    assert.match(
+    assert.doesNotMatch(
       trustedUserText,
+      /reminder-cmd-t2307|Незакрытые провалы/u,
+      "a chat answer goes to the owner: 40-open-failures.ts stays out of it (W1897)",
+    );
+    const { agentWakeUpdateId } = await import("#lib/agent-wake-store.ts");
+    const wakePrincipal = {
+      principalId: "telegram:777",
+      authenticator: "telegram-webhook",
+      attributes: {
+        chat_id: "777",
+        chat_type: "private",
+        message_id: String(agentWakeUpdateId("00000000000001-abcdef12")),
+      },
+    };
+    const wakeResolved = await resolveTurnInstructions(app, startEvent, {
+      ...ownerCtx,
+      session: {
+        ...ownerCtx.session,
+        auth: { initiator: wakePrincipal, current: wakePrincipal },
+      },
+    });
+    assert.doesNotMatch(
+      wakeResolved.systemParts.join("\n\n"),
+      /reminder-cmd-t2307/u,
+      "40-open-failures.ts volatile state must stay out of systemPrompt in iva-core",
+    );
+    assert.match(
+      wakeResolved.userMessages
+        .map((m) => (typeof m.content === "string" ? m.content : ""))
+        .join("\n\n"),
       /reminder-cmd-t2307.*abandoned: failed after 3 retries \(exit 7\)/su,
-      "40-open-failures.ts must reach the trusted user tail",
+      "40-open-failures.ts must reach the trusted user tail of the wake turn",
     );
     assert.match(
       trustedUserText,
