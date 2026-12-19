@@ -11,6 +11,10 @@ import { readEnvValues } from "../env-file.ts";
 import { updateRunning } from "../version-store.ts";
 import { button, menuBackLine, menuStyle } from "../telegram-buttons.ts";
 import { writeSettings } from "#lib/settings.ts";
+import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
 import { betaOf, setBeta } from "../update-channel.ts";
 import {
   LOADERS,
@@ -84,8 +88,8 @@ const label = (cmd: ServiceCommand, T: MenuServiceContext["tr"]): string =>
 const describe = (cmd: ServiceCommand, T: MenuServiceContext["tr"]): string =>
   ({
     doc: T(
-      "Diagnoses and auto-repairs the install: units, timers, port, .env, build.\nUsually 10–60 seconds (up to minutes if a rebuild is needed).",
-      "Диагностика и авто-починка инсталляции: юниты, таймеры, порт, .env, сборка.\nОбычно 10–60 секунд (до минут, если нужна пересборка).",
+      "Checks the install and sets it right by itself: units, timers, port, .env, build.\nUsually 10–60 seconds (up to minutes if a rebuild is needed).",
+      "Проверяет установку и сама приводит её в порядок: юниты, таймеры, порт, .env, сборка.\nОбычно 10–60 секунд (до минут, если нужна пересборка).",
     ),
     cln: T(
       "Streams every memory card and removes the description bloat from the 0.3.0 bug. Safe for card bodies.\nUsually under a minute; gigabyte files take longer.",
@@ -167,10 +171,7 @@ function summaryText(run: ServiceRun, ctx: MenuServiceContext): string {
         `⏳ Still running after ${took} — check: ${logHint(MEM_UNIT)}`,
         `⏳ Всё ещё идёт (${took}) — смотри: ${logHint(MEM_UNIT)}`,
       );
-    return T(
-      `⚠️ Timed out: ${name} · ${took}`,
-      `⚠️ Не уложился в лимит: ${name} · ${took}`,
-    );
+    return handRun(run, name, took, T);
   }
   const ok = run.status === "done";
   const cleanup = cleanupSummary(run, took, T);
@@ -180,9 +181,32 @@ function summaryText(run: ServiceRun, ctx: MenuServiceContext): string {
       `✅ Memory cycle finished in ${took}`,
       `✅ Цикл памяти пройден за ${took}`,
     );
+  if (!ok) return handRun(run, name, took, T);
   const head = summaryHead(run, name, T);
   const tail = tailText(run);
   return tail ? `${head} · ${took}\n\n${tail}` : `${head} · ${took}`;
+}
+
+// Запуск обслуживания упал или не уложился в срок: хвост вывода — агенту одной строкой на
+// запуск, экран — без текста сбоя (ADR-0040, W1897/W1900).
+const handedRuns = new WeakSet<ServiceRun>();
+function handRun(
+  run: ServiceRun,
+  name: string,
+  took: string,
+  T: MenuServiceContext["tr"],
+): string {
+  if (!handedRuns.has(run)) {
+    handedRuns.add(run);
+    wakeOnScreenFailure(
+      `menu: maintenance ${run.cmd}`,
+      tailText(run) || run.status,
+      {
+        step: `${name} (${run.status} after ${took})`,
+      },
+    );
+  }
+  return `${name} · ${took}\n\n${screenHandedText(T)}`;
 }
 
 function cleanupSummary(
@@ -215,14 +239,9 @@ function summaryHead(
   name: string,
   T: MenuServiceContext["tr"],
 ): string {
-  const ok = run.status === "done";
   return run.cmd === "doc"
-    ? ok
-      ? T("✅ Diagnostics passed", "✅ Диагностика пройдена")
-      : T("⚠️ Issues found", "⚠️ Есть проблемы")
-    : ok
-      ? T(`✅ Done: ${name}`, `✅ Готово: ${name}`)
-      : T(`⚠️ Failed: ${name}`, `⚠️ Упало: ${name}`);
+    ? T("✅ Diagnostics passed", "✅ Диагностика пройдена")
+    : T(`✅ Done: ${name}`, `✅ Готово: ${name}`);
 }
 
 function lastRunLine(run: ServiceRun, ctx: MenuServiceContext): string {
@@ -414,18 +433,14 @@ const VERBS: Record<string, Verb> = {
   beta: (_args, st, ctx) => {
     const result = setBeta(ctx.deps.root, !betaOf(ctx.deps.root));
     if (result === "ok") return ctx.show(st, "svc"); // ставится при следующем обновлении
-    return ctx.flows.screen(
-      st,
-      result === "partial"
-        ? ctx.tr(
-            "The update setting may be partly written (git config failed). Tap again or run: iva beta / iva stable",
-            "Настройка обновлений могла записаться частично (git config не прошёл). Нажми ещё раз или выполни: iva beta / iva stable",
-          )
-        : ctx.tr(
-            "The update setting was not recorded (git config failed). Try again or run: iva beta",
-            "Настройка обновлений не записана (git config не прошёл). Повтори или выполни: iva beta",
-          ),
+    wakeOnScreenFailure(
+      "menu: update channel",
+      `git config of the update channel did not pass (${result}); \`iva beta\` / \`iva stable\` set it`,
+      {
+        step: `switching the update channel to ${betaOf(ctx.deps.root) ? "stable" : "beta"}`,
+      },
     );
+    return ctx.flows.screen(st, screenHandedText(ctx.tr));
   },
 };
 

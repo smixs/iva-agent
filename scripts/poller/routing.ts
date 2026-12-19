@@ -37,6 +37,7 @@ import {
   resolveTelegramBot,
 } from "../../packages/telegram-bots/index.ts";
 import { tr } from "#lib/i18n.ts";
+import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake-store.ts";
 import { traceBridgeQueued } from "#lib/trace.ts";
 import {
   TELEGRAM_CLOSED_SESSION_KIND,
@@ -139,6 +140,7 @@ type DirectDeliveryOptions = {
   now?: () => number;
   trImpl?: (en: string, ru: string) => string;
   logImpl?: (...parts: unknown[]) => void;
+  wakeImpl?: (input: AgentWakeInput) => unknown;
 };
 
 async function deliverDirectUpdate(
@@ -155,6 +157,7 @@ async function deliverDirectUpdate(
     now = Date.now,
     trImpl = tr,
     logImpl = log,
+    wakeImpl = (input) => wakeAgent(input, { dir: alertDataDir }),
   }: DirectDeliveryOptions = {},
 ) {
   // The acceptance wrapper does not cover callback_query dispatch. Keeping this
@@ -194,6 +197,14 @@ async function deliverDirectUpdate(
 
     if (failureNotified) return;
     failureNotified = true;
+    // eve не приняла сообщение: причину — агенту (ADR-0040), владельцу — только шаг (W1900).
+    wakeImpl({
+      key: `telegram-acceptance:${key}`,
+      source: "bridge",
+      where: `Telegram Bridge: eve did not accept a message of chat ${key}`,
+      reason:
+        "the direct delivery to eve was not accepted in time; the owner was asked to send the message again",
+    });
     try {
       await alertImpl(
         alertDataDir,
@@ -203,8 +214,8 @@ async function deliverDirectUpdate(
           await sendFailureImpl(
             key,
             trImpl(
-              "Couldn't process the message - repeat it or use /new",
-              "Не получилось обработать сообщение - повтори или /new",
+              "Please send this message again.",
+              "Пришли, пожалуйста, это сообщение ещё раз.",
             ),
           );
           return true;

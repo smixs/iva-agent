@@ -1,4 +1,4 @@
-import { restartFailure } from "../systemd-control.ts";
+import { restartHanded } from "../systemd-control.ts";
 // Экран «Голос» (/menu → 🎤): ключ Deepgram, язык распознавания голосовых и имена с терминами,
 // которые Deepgram должен писать одинаково (DEEPGRAM_KEYTERMS).
 //
@@ -171,16 +171,16 @@ function termsRejection(
 ): string {
   if (problem === "too-long")
     return ctx.tr(
-      `I can't save that list: one request to Deepgram takes up to ${KEYTERMS_BYTES} characters of names in all, and the first one alone is longer. Separate the names with commas.`,
+      `Separate the names with commas: one request to Deepgram takes up to ${KEYTERMS_BYTES} characters of names in all, and the first one alone is longer.`,
       `Такой список не сохраню: в один запрос к Deepgram помещается до ${KEYTERMS_BYTES} знаков имён вместе, а первое уже длиннее. Раздели имена запятыми.`,
     );
   return problem === "non-ascii"
     ? ctx.tr(
-        "I can't save that list: the settings file holds only Latin letters, digits, spaces and plain punctuation, and the list has Cyrillic or another script.",
+        "Send the list in Latin letters: the settings file holds only Latin letters, digits, spaces and plain punctuation, and the list has Cyrillic or another script.",
         "Такой список не сохраню: в файл настроек помещаются только латиница, цифры, пробел и обычные знаки, а в списке есть кириллица или другая письменность.",
       )
     : ctx.tr(
-        "I can't save that list: it has a character the settings file can't keep (# \" ' ` \\ or an invisible one).",
+        "Send the list without the characters # \" ' ` \\ and invisible ones: the settings file does not keep them.",
         "Такой список не сохраню: в нём знак, которого файл настроек не хранит (# \" ' ` \\ или невидимый символ).",
       );
 }
@@ -251,14 +251,7 @@ export default {
                 "♻️ Restarting the agent — voice notes are transcribed in ~30s.",
                 "♻️ Перезапускаю агента — голосовые распознаются через ~30 сек.",
               )
-            : ctx.tr(
-                restartFailure(
-                  "⚠️ Couldn't restart (systemctl). Check the service on the server.",
-                ),
-                restartFailure(
-                  "⚠️ Не удалось перезапустить (systemctl). Проверь сервис на сервере.",
-                ),
-              ),
+            : restartHanded(ctx.tr, "menu: voice"),
         );
       }
       return ctx.flows.end(
@@ -291,7 +284,7 @@ export default {
         return ctx.flows.end(
           st,
           ctx.tr(
-            "That key won't do: either it isn't a key, or it has a character .env can't keep (#, a quote, a space). The prompt is cleared, I deleted the message just in case.",
+            "Send the key exactly as the service gave it, without #, quotes or spaces. The prompt is cleared, I deleted the message just in case.",
             "Такой ключ не приму: либо это не ключ, либо в нём символ, которого .env не сохранит (#, кавычка, пробел). Ожидание снято, сообщение удалил на всякий случай.",
           ),
         );

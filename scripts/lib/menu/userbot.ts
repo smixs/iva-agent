@@ -13,6 +13,10 @@ import { runLaunchd } from "../launchd.ts";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { readEnvValues, upsertEnv } from "../env-file.ts";
+import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
 import { resolveDataDir } from "../../../packages/data-dir/index.ts";
 import {
   probeUserbotHealth,
@@ -62,8 +66,6 @@ type Exec = (
   callback: (error: ErrorLike | null, stdout?: string) => void,
 ) => unknown;
 
-const errorMessage = (error: unknown) => (error as ErrorLike).message;
-
 const SID = "ub";
 const PARENT = "gcon";
 const SVC = "iva-telegram-userbot.service";
@@ -93,13 +95,13 @@ function loginHint(T: Tr, login: UserbotLoginPhase | undefined) {
       );
     case "expired":
       return T(
-        "The QR expired before it was scanned. Message the bot: «connect my telegram» to get a new one.",
-        "QR истёк раньше, чем его отсканировали. Напиши боту: «подключи мой телеграм», чтобы получить новый.",
+        "The QR is no longer valid. Message the bot: «connect my telegram» to get a new one.",
+        "QR больше не действует. Напиши боту: «подключи мой телеграм», чтобы получить новый.",
       );
     case "error":
       return T(
-        "The login failed. Message the bot: «connect my telegram» to start again.",
-        "Вход не удался. Напиши боту: «подключи мой телеграм», чтобы начать заново.",
+        "The login is not finished. Message the bot: «connect my telegram» to start again.",
+        "Вход не завершён. Напиши боту: «подключи мой телеграм», чтобы начать заново.",
       );
     case "interrupted":
       return T(
@@ -327,21 +329,17 @@ export default {
             await ctx.flows.screen(st, v.text);
           }
         })
-        .catch(async () => {
+        .catch(async (error: unknown) => {
           ctx.deps.log?.("userbot setup failed");
+          wakeOnScreenFailure("menu: Telegram userbot", error, {
+            step: "setting up the userbot service",
+          });
           if (ctx.flows.get(st.chatId, st.userId) === st && st.screen === SID) {
             await ctx.flows.screen(
               st,
               [
                 `# ${ctx.tr("📡 Telegram userbot", "📡 Telegram-userbot")}`,
-                ctx.tr(
-                  "Setup failed. Check the service logs, then try again.",
-                  "Настройка завершилась с ошибкой. Проверь логи сервиса и повтори.",
-                ),
-                button(
-                  ctx.tr("Try again", "Повторить"),
-                  `iva_menu:${SID}:do:setup`,
-                ),
+                screenHandedText(ctx.tr),
                 menuBackLine(ctx, PARENT),
               ].join("\n\n"),
             );
@@ -409,12 +407,12 @@ export default {
           TELEGRAM_API_HASH: value,
         });
       } catch (error) {
+        wakeOnScreenFailure("menu: Telegram userbot", error, {
+          step: "writing TELEGRAM_API_ID and TELEGRAM_API_HASH to .env",
+        });
         return ctx.flows.screen(
           st,
-          `${ctx.tr(
-            `Couldn't write .env: ${String(errorMessage(error))}`,
-            `Не удалось записать .env: ${String(errorMessage(error))}`,
-          )}\n\n${menuBackLine(ctx, PARENT)}`,
+          `${screenHandedText(ctx.tr)}\n\n${menuBackLine(ctx, PARENT)}`,
         );
       }
       // Ключи есть — экран покажет [Включить].

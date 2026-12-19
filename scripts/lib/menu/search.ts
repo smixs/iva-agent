@@ -1,4 +1,4 @@
-import { restartFailure } from "../systemd-control.ts";
+import { restartHanded } from "../systemd-control.ts";
 // Экран «Поиск» меню (/menu → 🔍). Выбор веб-провайдера + приём/смена API-ключа.
 //
 // Инварианты ключей (как у /model-визарда poller/wizards.ts): значение ключа
@@ -171,14 +171,7 @@ export default {
                 "♻️ Restarting the agent — the new provider is live in ~30s.",
                 "♻️ Перезапускаю агента — новый провайдер активен через ~30 сек.",
               )
-            : ctx.tr(
-                restartFailure(
-                  "⚠️ Couldn't restart (systemctl). Check the service on the server.",
-                ),
-                restartFailure(
-                  "⚠️ Не удалось перезапустить (systemctl). Проверь сервис на сервере.",
-                ),
-              ),
+            : restartHanded(ctx.tr, "menu: web search"),
         );
       }
       // later
@@ -220,12 +213,12 @@ export default {
       const cat = SEARCH_CATALOG[provider];
       const err = await checkSearchKey(provider, key);
       if (err) {
-        // Причина отказа не содержит значения ключа (см. checkSearchKey) — печатать безопасно.
+        // Причину отказа экран не показывает (W1900): владельцу — ровно его шаг.
         return ctx.flows.screen(
           st,
           `${ctx.tr(
-            `Key rejected (${err}). Send another key or go back.`,
-            `Ключ не принят (${err}). Пришли другой ключ или вернись назад.`,
+            "The search service did not accept this key. Send another key or go back.",
+            "Сервис поиска не принял этот ключ. Пришли другой ключ или вернись назад.",
           )}\n\n${cancelLine(ctx)}`,
         );
       }

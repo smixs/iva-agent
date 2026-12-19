@@ -224,10 +224,7 @@ test("English Alert and recovery are entirely English and use the shared text", 
   const f = fixture(t);
   f.fail();
   await f.tick({ lang: "en" });
-  assert.equal(
-    f.sent[0],
-    modelAuthText("claude", "en", { since: START, answers: true }),
-  );
+  assert.equal(f.sent[0], modelAuthText("claude", "en"));
   f.setNow(START + 1000);
   f.success();
   await f.tick({ lang: "en" });

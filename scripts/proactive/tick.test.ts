@@ -1490,7 +1490,7 @@ test("Telegram metadata reaches the Watch turn through precheck and candidate se
 
 test("REPAIR1: Watch and Brief omit obsolete login status from their prompts", async () => {
   const { modelAuthText } = await import("#lib/model-auth.ts");
-  const wording = modelAuthText("claude", "en", { answers: true });
+  const wording = modelAuthText("claude", "en");
   for (const kind of ["watch", "brief"]) {
     let alerts = 0;
     const h = harness({

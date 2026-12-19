@@ -20,6 +20,10 @@ import {
 } from "#lib/proactive-config.ts";
 import { readSettings, updateSettings, type Settings } from "#lib/settings.ts";
 import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   readProactiveState,
   type InsightState,
 } from "../../proactive/state.ts";
@@ -103,6 +107,10 @@ function insightView(dataDir: string, config: ProactiveConfig): InsightView {
     return { ...base, unreadable: false, insight };
   } catch (error) {
     console.error("menu: proactive state unreadable:", error);
+    wakeOnScreenFailure("menu: notices", error, {
+      step: "reading data/proactive.json (Watch, Brief and Insight state)",
+      dir: dataDir,
+    });
     return { ...base, unreadable: true };
   }
 }
@@ -114,14 +122,7 @@ const INSIGHT_STATUS: ReadonlyArray<
     (view: InsightView, T: Translate) => string,
   ]
 > = [
-  [
-    (view) => view.unreadable,
-    (_view, T) =>
-      T(
-        "⚠️ data/proactive.json is unreadable: no Watch, Brief or Insight until it is fixed.",
-        "⚠️ data/proactive.json не читается: присмотра, обзора и инсайта не будет, пока файл не починят.",
-      ),
-  ],
+  [(view) => view.unreadable, (_view, T) => screenHandedText(T)],
   [
     (view) => view.times.length > 0 && !view.enabled,
     (_view, T) =>

@@ -118,10 +118,10 @@ test("error name cannot override the installation provider", () => {
   );
 });
 
-test("English recovery separates catch-up and remaining-job instructions", () => {
-  assert.match(
-    modelAuthRecoveryText("claude", "en", ["memory-night", "proactive"]),
-    /next run\. Check the remaining/u,
+test("recovery says only that Iva is back; the failed jobs go to the agent (W1900)", () => {
+  assert.equal(
+    modelAuthRecoveryText("claude", "en"),
+    "Login to Claude is restored, I am available again.",
   );
 });
 

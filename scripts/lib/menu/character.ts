@@ -8,6 +8,10 @@
 import { join } from "node:path";
 import { writeFileAtomic } from "#lib/fs-atomic.ts";
 import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   QUIZ,
   QUIZ_ANSWERS,
   scoreQuiz,
@@ -34,10 +38,6 @@ type MenuContext = {
     screen: (state: MenuState, text: string) => Promise<void>;
   };
 };
-
-function errorMessage(error: unknown): string {
-  return (error as { readonly message: string }).message;
-}
 
 // Экран одного вопроса «i/10» + 4 кнопки-ответа (2×2, индекс = позиция в QUIZ_ANSWERS).
 // Рендерится напрямую (не через render()), т.к. вопрос — под-состояние квиза, а render()
@@ -129,13 +129,12 @@ export default {
           personaMarkdown(code, ctx.getLang()),
         );
       } catch (error) {
-        const message = errorMessage(error);
+        wakeOnScreenFailure("menu: character", error, {
+          step: "writing vault/PERSONA.md",
+        });
         return ctx.flows.screen(
           st,
-          `${ctx.tr(
-            `Couldn't write the character file: ${message}`,
-            `Не удалось записать файл характера: ${message}`,
-          )}\n\n${menuBackLine(ctx, PARENT)}`,
+          `${screenHandedText(ctx.tr)}\n\n${menuBackLine(ctx, PARENT)}`,
         );
       }
       return ctx.flows.screen(

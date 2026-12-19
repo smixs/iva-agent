@@ -4,9 +4,10 @@
 //
 // Закон ADR-0040 (W1896/W1897): ошибку получает агент, а не пользователь. Упавший ход
 // будит агента новым ходом в чате владельца (agent/lib/agent-wake.ts) — причина, где,
-// вопрос владельца. Пользователь системного текста сбоя не получает. Исключение — протухший
-// вход в модель: это не ошибка для агента (он не проснётся), а просьба о действии владельцу —
-// Alert входа (ADR-0007, model-auth-alert.ts) идёт прежним путём.
+// вопрос владельца. Пользователь системного текста сбоя не получает. Когда Ива сама не может
+// работать (W1900), владельцу — только просьба о действии или обещание без текста ошибки:
+// протухший вход — «нужно снова войти в …» (Alert входа, ADR-0007, model-auth-alert.ts),
+// исчерпанный лимит модели — «вернусь, когда восстановится лимит».
 //
 // Это служебная реплика канала, а не текст модели, но не мимо гейта: срок сброса лимита и
 // путь до поля схемы взяты из ответа провайдера. Отправку модуль поэтому просит брендованную
@@ -128,6 +129,39 @@ export function turnFailureWake(
   };
 }
 
+// Лимит модели: Ива сама не ответит до сброса. Владельцу — короткое обещание без текста ошибки
+// (W1900, 19.12.2026: «вернусь, когда восстановится лимит»), одно на чат до сброса; сам ответ
+// придёт ходом пробуждения после сброса (turnFailureWake, notBefore).
+const limitPromisedUntil = new Map<string, number>();
+
+export function modelLimitText(): string {
+  return tr(
+    "I'll be back when the model limit resets.",
+    "Вернусь, когда восстановится лимит модели.",
+  );
+}
+
+/** Только для тестов: забыть обещания о лимите. */
+export function resetLimitPromises(): void {
+  limitPromisedUntil.clear();
+}
+
+function promiseAfterLimit(
+  data: TelegramFailureData,
+  send: NoticeSend,
+  now: number,
+): void {
+  const wait = modelLimitWaitMs(data);
+  const chat = String(data.chatId ?? "");
+  if (wait === null || chat === "") return;
+  if ((limitPromisedUntil.get(chat) ?? 0) > now) return;
+  limitPromisedUntil.set(chat, now + wait);
+  send(modelLimitText()).catch((error: unknown) => {
+    limitPromisedUntil.delete(chat);
+    console.error(`[telegram] обещание о лимите не ушло: ${String(error)}`);
+  });
+}
+
 // Разбирает сбой ровно один раз на ход: turn.failed и следующий за ним session.failed того
 // же сбоя несут один ход (либо null), а второй упавший ход той же сессии будит агента снова.
 // Сбой пробуждения глотаем: он не повод рушить обработчик события.
@@ -185,6 +219,7 @@ export function notifyTelegramFailure(
   try {
     if (wake(turnFailureWake(sessionId, turnId, data, now)) === null)
       throw new Error("wake row not written");
+    promiseAfterLimit(data, send, now);
   } catch (error) {
     releaseFailureNotification(sessionId, claim);
     console.error(

@@ -84,42 +84,40 @@ export const UPDATE_LOADER = {
   fallback: "◇",
 };
 
+/** Что упало — строкой для агента, не для экрана (ADR-0040, W1900). */
+const FAILED_PHASE: Readonly<Record<UpdatePhase, string>> = {
+  fetch: "fetching the update failed",
+  build: "building Iva failed",
+};
+
 const COPY = {
   en: {
-    fetch: ["Getting the update", "Update received", "Couldn't get the update"],
-    build: ["Building Iva", "Iva built", "Couldn't build Iva"],
+    fetch: ["Getting the update", "Update received"],
+    build: ["Building Iva", "Iva built"],
     timerFailure:
-      "Iva is ready, but the automatic update timer could not be activated",
+      "✅ Iva updated. I'll switch the automatic update timer on myself and answer in the chat.",
     busy: "An update is already running",
     badProvider:
-      "Fix MODEL_PROVIDER in .env first (iva config) — Iva won't start on this value",
+      "First choose the model provider: run iva config on the server — Iva won't start with MODEL_PROVIDER set to",
     devCheckout:
       "this is a development checkout (.iva-dev): update it with git, build it with `npm run build`",
     final: "✅ Iva updated",
-    agent: "Iva got the reason and will look into it.",
-    unfinished: "⚠️ The update did not finish",
     failure: (version: string) =>
-      `Iva is still running ${version}.\nYour settings, memory and skills are where they were.\nRetry: /update`,
+      `Iva is still running ${version}.\nYour settings, memory and skills are where they were.\nI'll finish the update myself and answer in the chat.`,
   },
   ru: {
-    fetch: [
-      "Получаю обновление",
-      "Обновление получено",
-      "Не удалось получить обновление",
-    ],
-    build: ["Собираю Iva", "Iva собрана", "Не удалось собрать Iva"],
+    fetch: ["Получаю обновление", "Обновление получено"],
+    build: ["Собираю Iva", "Iva собрана"],
     timerFailure:
-      "Iva готова, но таймер автоматических обновлений не удалось активировать",
+      "✅ Iva обновлена. Таймер автообновлений включу сама — отвечу в чате.",
     busy: "Обновление уже идёт",
     badProvider:
-      "Сначала почини MODEL_PROVIDER в .env (iva config) — на этом значении Iva не стартует",
+      "Сначала выбери провайдера модели: выполни на сервере iva config — Iva не стартует, пока MODEL_PROVIDER равен",
     devCheckout:
       "это чекаут разработчика (.iva-dev): обновляйся через git, собирай `npm run build`",
     final: "✅ Iva обновлена",
-    agent: "Причину получила Ива — разберётся и напишет.",
-    unfinished: "⚠️ Обновление не завершилось",
     failure: (version: string) =>
-      `Iva продолжает работать на ${version}.\nНастройки, память и ваши скиллы на месте.\nПовторить: /update`,
+      `Iva продолжает работать на ${version}.\nНастройки, память и ваши скиллы на месте.\nОбновление доведу сама — отвечу в чате.`,
   },
 };
 
@@ -298,17 +296,15 @@ export function createTelegramUpdateReporter({
     },
     // `detail` — почему именно не вышло: сообщение ошибки или хвост health-лога. Его получает
     // агент строкой пробуждения (ADR-0040): он разбирается и пишет владельцу сам. Экран
-    // говорит только исход и что причина у Ивы — сырой текст ошибки в чат не идёт.
+    // говорит только, что версия на месте, и обещание (W1900) — ни слова о сбое.
     async fail(phase: UpdatePhase, beforeVersion: string, detail?: string) {
-      const reason = copy[phase][2];
       currentPhase = null;
       const tail = (detail ?? "").trim().slice(-FAIL_DETAIL_CHARS);
-      const woke =
-        tail !== "" &&
-        (await wake(`${COPY.en[phase][2]}; still on ${beforeVersion}`, tail));
-      await finish(
-        `⚠️ ${reason}\n\n${copy.failure(beforeVersion)}${woke ? `\n\n${copy.agent}` : ""}`,
+      await wake(
+        `${FAILED_PHASE[phase]}; still on ${beforeVersion}`,
+        tail === "" ? FAILED_PHASE[phase] : tail,
       );
+      await finish(copy.failure(beforeVersion));
     },
     // The tap that finds an update already running: the message it edited must
     // not be left saying the update is under way.
@@ -323,7 +319,7 @@ export function createTelegramUpdateReporter({
     async badProvider(value: string, accepted: string) {
       currentPhase = null;
       await finish(
-        `⚠️ ${copy.badProvider}: ${JSON.stringify(value)} (${accepted})`,
+        `${copy.badProvider} ${JSON.stringify(value)} (${accepted})`,
       );
     },
     // Тап по /update в дереве, которое апдейтеру не принадлежит: сказать это в чат, а не
@@ -342,8 +338,11 @@ export function createTelegramUpdateReporter({
     },
     async postCommitFailure(message: string) {
       currentPhase = null;
-      const woke = await wake(COPY.en.timerFailure, message);
-      await finish(`⚠️ ${copy.timerFailure}${woke ? `\n\n${copy.agent}` : ""}`);
+      await wake(
+        "Iva is updated, but the automatic update timer could not be activated",
+        message,
+      );
+      await finish(copy.timerFailure);
     },
     // Задание обновления, у которого нет вердикта: обновлятор убит, повтор не прошёл, или
     // срок истёк. Крутилка в чате без этого остаётся навсегда, поэтому экран говорит, что
@@ -351,16 +350,11 @@ export function createTelegramUpdateReporter({
     async unfinished(beforeVersion: string, detail?: string) {
       currentPhase = null;
       const tail = (detail ?? "").trim().slice(-FAIL_DETAIL_CHARS);
-      const woke =
-        tail !== "" &&
-        (await wake(
-          `the update did not finish; still on ${beforeVersion}`,
-          tail,
-        ));
-      return await finish(
-        `⚠️ ${copy.unfinished}\n\n${copy.failure(beforeVersion)}${woke ? `\n\n${copy.agent}` : ""}`,
-        { silent: true },
+      await wake(
+        `the update did not finish; still on ${beforeVersion}`,
+        tail === "" ? "the update job has no verdict" : tail,
       );
+      return await finish(copy.failure(beforeVersion), { silent: true });
     },
     // The version it started on is not always knowable by whoever delivers this:
     // the reconciler after a restart may have only the version that runs now,

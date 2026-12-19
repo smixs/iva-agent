@@ -1,10 +1,13 @@
 // Охрана инварианта ADR-0040 (владелец 19.12.2026, W1896/W1897): ни одна ошибка не доходит до
 // пользователя — её получает и решает агент. Модель — specs/NoErrorToUser.tla.
 //
-// Две части. Перечень: каждый файл, где код сам говорит в Telegram (примитивы ниже), назван
+// Три части. Перечень: каждый файл, где код сам говорит в Telegram (примитивы ниже), назван
 // здесь со своим классом; новый такой файл красный, пока его не назовут и не решат, не пишет ли
-// он пользователю ошибку. Поведение: каждый переведённый путь ошибки будит агента и ничего не
-// шлёт пользователю — регрессия к системному тексту ошибки снова красная.
+// он пользователю ошибку. Смысл: каждый текст для пользователя читается целиком, и слово сбоя в
+// нём («не удалось», «ошибка», «failed», «Починить», «Повторить»…) красное в любом файле, кроме
+// названных ниже файлов, чей текст читает модель или терминал (W1897/W1900). Поведение: каждый
+// переведённый путь ошибки будит агента и ничего не шлёт пользователю, а когда Ива сама не может
+// работать, пользователь получает только просьбу о действии — регрессия снова красная.
 import assert from "node:assert/strict";
 import {
   mkdirSync,
@@ -18,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "iva-no-error-to-user-"));
@@ -40,10 +44,10 @@ type AgentWakeInput = import("../agent/lib/agent-wake.ts").AgentWakeInput;
  * - model: доставляет ответ модели;
  * - notice: Notice без ошибки (Report, предложение обновиться, статус хода, вопрос модели);
  * - wake: ошибка уходит агенту (agent/lib/agent-wake.ts), а не пользователю;
- * - unreachable: агент недоступен, это просьба о действии владельцу (вход в модель, сторож,
- *   мост не доставляет в eve) — решение владельца (ADR-0040, «Чего это не касается»);
- * - screen: ответ экрана на нажатие или команду владельца (меню, мастера, /stop) — решение
- *   владельца (ADR-0040);
+ * - unreachable: Ива сама не может работать (вход в модель, лимит, сторож, мост не доставляет
+ *   в eve) — владельцу только просьба о действии без текста ошибки, ошибка — агенту (W1900);
+ * - screen: ответ экрана на нажатие или команду владельца (меню, мастера, /stop, /update): сбой
+ *   экрана — агенту (wakeOnScreenFailure), экран без текста сбоя (W1897);
  * - dev: смоук и разовая проверка разработчика, не код установки.
  */
 type PathClass =
@@ -135,6 +139,17 @@ const RETIRED_ERROR_TEXTS = [
   "Пока ты не нажмёшь «Починить»",
   "Чини только после тапа владельца",
   "Fix it only after the owner taps it",
+  // Экраны, вход в модель, мост и сторож писали пользователю текст сбоя (0.5.22; W1897, W1900).
+  "Не удалось получить обновление",
+  "Не удалось собрать Iva",
+  "Повторить: /update",
+  "Мост Iva не может доставить в eve",
+  "Сброс диалога всё ещё заблокирован",
+  "Не получилось обработать сообщение",
+  "Как починить:",
+  "Ива не проснулась разобрать провал",
+  "Не всё получилось:",
+  "Не удалось сохранить .env",
 ];
 
 void test("retired system error texts do not come back into the code", () => {
@@ -146,6 +161,169 @@ void test("retired system error texts do not come back into the code", () => {
       if (text.includes(retired)) hits.push(`${file}: ${retired}`);
   }
   assert.deepEqual(hits, []);
+});
+
+// ── По смыслу: текст для пользователя не говорит о сбое (W1897, W1900) ─────────────────────
+// Слово сбоя в строке, которую увидит пользователь, — красное, где бы строка ни жила. Текст для
+// пользователя — строка на русском или аргумент перевода (tr, T, pick…); журнал, Error и
+// throw не в счёт. Ниже — файлы, чей текст читает не пользователь, а модель или терминал.
+const FAILURE_WORDS =
+  /не удал|не получил|не вышло|не всё получилось|ошибк|сбо[йея]|(?<![а-яё])упал|не смогл|не смог(?![а-яё])|поломк|почин|не могу(?![а-яё])|не может(?![а-яё])|не выполнен|не выполнил|не записал|не разобран|не завершил|завершилась с|заблокирован|истёк|не принимается|повторить|\bfailed\b|\bfailure\b|\berror\b|couldn['’]?t|could not|can['’]t\b|cannot|broke|crash|stack trace/iu;
+const QUIET_CALL =
+  /(?:^|\.)(?:log|logImpl|safeLog|warn|debug|error|info|trace)\??$|^console\.|Error$/u;
+const TRANSLATE_CALL = /(?:^|\.)(?:tr|T|trImpl|pick|translate)$/u;
+
+/** Чей текст со словами сбоя законен: модель (`agent`) или терминал и браузер (`terminal`). */
+const FAILURE_TEXT_READERS: Readonly<Record<string, string>> = {
+  "agent/tools/": "agent: a tool result goes back to the model",
+  "scripts/cli/": "terminal: iva commands on the server",
+  "scripts/setup/": "terminal: the installer",
+  "agent/lib/agent-wake-store.ts": "agent: the wake prompt",
+  "agent/lib/open-failures.ts":
+    "agent: the open failures block of the system prompt",
+  "agent/lib/repeat-guard.ts": "agent: the repeat guard hint",
+  "agent/lib/telegram-media.ts":
+    "agent: a media failure goes into the model context",
+  "agent/lib/vault-commit.ts":
+    "agent: the commit reason for tools and the night journal",
+  "agent/lib/vault-error.ts": "agent: tool results and instructions",
+  "agent/lib/memory-night-constants.ts":
+    "agent: night limit notes go into the night wake",
+  "agent/lib/helper-tool.ts": "agent: a tool result",
+  "agent/lib/helper-tick.ts": "agent: the helper outcome the model reads",
+  // Сбой хода будит агента (notifyTelegramFailure); пользователю отсюда идёт только правило
+  // входа, а его текст — agent/lib/model-auth.ts. RETRY_LABEL узнаёт тапы старых сообщений.
+  "agent/lib/error-humanizer.ts":
+    "unsent: only the login rule reaches the user, its text is model-auth.ts",
+  "scripts/lib/job-wake.ts": "agent: the job wake prompt",
+  "scripts/lib/reminder-turn.ts": "agent: the wake reason of a reminder turn",
+  "scripts/lib/deferred-command.ts":
+    "agent: the deferred command outcome prompt",
+  "scripts/lib/rollup-attempts.ts":
+    "agent: the night Alert goes to the wake (night.ts notify)",
+  "scripts/memory/brain.ts": "agent: Brain Alerts wake the agent",
+  "scripts/memory/night-call.ts": "agent: the retry prompt of the night model",
+  "scripts/memory/night.ts":
+    "agent: night Alerts wake the agent (notify); the Report text is notice-policy.ts",
+  "scripts/lib/codex-oauth.ts":
+    "terminal: the browser page of the sign-in callback",
+};
+// Строки, которые живут в файле для пользователя, но уходят агенту.
+const FAILURE_TEXTS_FOR_AGENT: readonly (readonly [string, string])[] = [
+  ["scripts/lib/notice-policy.ts", "Iva switched the userbot off"], // update-finish.ts: alertOwnerOnce будит агента
+];
+
+function readerOf(file: string): string | undefined {
+  return Object.entries(FAILURE_TEXT_READERS).find(([path]) =>
+    path.endsWith("/") ? file.startsWith(path) : file === path,
+  )?.[1];
+}
+
+function userTextsWithFailureWords(file: string): string[] {
+  const source = readFileSync(join(ROOT, file), "utf8");
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const hits: string[] = [];
+  const visit = (node: ts.Node): void => {
+    let text: string | null = null;
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))
+      text = node.text;
+    else if (ts.isTemplateExpression(node))
+      text = [
+        node.head.text,
+        ...node.templateSpans.map((span) => span.literal.text),
+      ].join("…");
+    if (text !== null) {
+      let quiet = false;
+      let translated = false;
+      for (
+        let up: ts.Node | undefined = node.parent, depth = 0;
+        up && depth < 6;
+        up = up.parent, depth++
+      ) {
+        if (
+          ts.isImportDeclaration(up) ||
+          ts.isExportDeclaration(up) ||
+          ts.isThrowStatement(up)
+        ) {
+          quiet = true;
+          break;
+        }
+        if (ts.isCallExpression(up) || ts.isNewExpression(up)) {
+          const callee = up.expression.getText(tree);
+          if (QUIET_CALL.test(callee)) {
+            quiet = true;
+            break;
+          }
+          if (TRANSLATE_CALL.test(callee)) translated = true;
+        }
+      }
+      if (
+        !quiet &&
+        (translated || /[А-Яа-яЁё]/u.test(text)) &&
+        FAILURE_WORDS.test(text) &&
+        !FAILURE_TEXTS_FOR_AGENT.some(
+          ([path, part]) => path === file && text.includes(part),
+        )
+      )
+        hits.push(
+          `${file}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}: ${text.replace(/\s+/gu, " ").slice(0, 160)}`,
+        );
+      if (ts.isTemplateExpression(node)) {
+        for (const span of node.templateSpans) visit(span.expression);
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return hits;
+}
+
+void test("no text for the user speaks of a failure: an error goes to the agent, the user gets the outcome or a request for action", () => {
+  const files = ["agent", "scripts", "packages"].flatMap(sourceFiles);
+  const hits = files
+    .filter((file) => readerOf(file) === undefined)
+    .flatMap(userTextsWithFailureWords);
+  assert.deepEqual(
+    hits,
+    [],
+    "a text for the user names a failure: give the error to the agent (wakeAgent / wakeOnScreenFailure) and show the outcome, or ask for exactly the owner's step (W1900)",
+  );
+  // Названный файл без слов сбоя — запись устарела: её надо убрать, чтобы перечень не прятал ничего лишнего.
+  const stale = Object.keys(FAILURE_TEXT_READERS).filter(
+    (path) =>
+      !files.some(
+        (file) =>
+          (path.endsWith("/") ? file.startsWith(path) : file === path) &&
+          userTextsWithFailureWords(file).length > 0,
+      ),
+  );
+  assert.deepEqual(
+    stale,
+    [],
+    "a named reader file has no failure words any more: drop it",
+  );
+});
+
+void test("the meaning guard catches a failure word in a text for the user", () => {
+  for (const line of [
+    "Не удалось сохранить .env: EACCES",
+    "⚠️ Мост Iva не может доставить в eve: HTTP 401",
+    "Couldn't restart (systemctl).",
+    "Ключ провайдера не принимается",
+    "Вход Ивы в Claude истёк",
+    "Ход упал: terminated",
+    "Повторить",
+    "Не смог удалить сообщение",
+  ])
+    assert.match(line, FAILURE_WORDS, line);
+  for (const line of [
+    "Нужно снова войти в Claude: выполните `claude auth login`.",
+    "Вернусь, когда восстановится лимит модели.",
+    "Занялась этим — отвечу в чате.",
+    "Сейчас ничего не выполняется.",
+  ])
+    assert.doesNotMatch(line, FAILURE_WORDS, line);
 });
 
 // ── Поведение: каждый путь ошибки будит агента и молчит в Telegram ───────────────────────
@@ -609,6 +787,135 @@ void test("a failed /update shows the outcome on the screen and gives the log ta
   assert.deepEqual(woken, ["npm ERR! code ELIFECYCLE secret-tail-line"]);
   assert.ok(bodies.length > 0);
   assert.ok(bodies.every((body) => !body.includes("ELIFECYCLE")));
+  // W1900: экран — исход и обещание, без «Не удалось собрать Iva» и «Повторить».
+  for (const body of bodies) assert.doesNotMatch(body, FAILURE_WORDS);
+  assert.match(bodies.at(-1) ?? "", /0\.5\.20/u);
+});
+
+// ── Ива сама не может работать: только просьба о действии (W1900) ──────────────────────────
+// Слова владельца 19.12.2026 (W1900, ответ на «Решения владельцу» 0.5.21): «Тебе только просьба о
+// действии» — например, «нужно снова войти в Claude» или «вернусь, когда восстановится лимит».
+
+const { modelAuthText, modelAuthRecoveryText } =
+  await import("../agent/lib/model-auth.ts");
+const { modelLimitText, resetLimitPromises } =
+  await import("../agent/lib/telegram-failure-notice.ts");
+
+void test("an expired model login asks only for the login, without the error text", () => {
+  for (const provider of ["claude", "codex", "antigravity", "openrouter"])
+    for (const lang of ["ru", "en"] as const) {
+      const text = modelAuthText(provider, lang);
+      assert.doesNotMatch(text, FAILURE_WORDS, `${provider}/${lang}: ${text}`);
+      assert.match(text, /войти|ключ|пропуск|sign in|API key|pass/u);
+      assert.match(text, /любое сообщение|any message/u);
+      assert.doesNotMatch(modelAuthRecoveryText(provider, lang), FAILURE_WORDS);
+    }
+  assert.match(modelAuthText("codex", "ru"), /^Нужно снова войти в /u);
+});
+
+void test("a model limit gets one promise per chat until the reset, and the agent is woken after it", async () => {
+  resetLimitPromises();
+  const sent: string[] = [];
+  const wakes: AgentWakeInput[] = [];
+  const failOnLimit = (turn: string) =>
+    notifyTelegramFailure(
+      `session-${turn}`,
+      turn,
+      {
+        message: "429 rate limit reached: resets in 2hr 0min",
+        chatId: 556,
+        question: "что на завтра?",
+      },
+      noticeSender((text: string) => {
+        sent.push(text);
+        return Promise.resolve(null);
+      }),
+      {
+        now: NOW,
+        wake: (input) => {
+          wakes.push(input);
+          return "wake-id";
+        },
+      },
+    );
+  await failOnLimit("t1");
+  await failOnLimit("t2");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent, [modelLimitText()], "one promise, no error text");
+  assert.doesNotMatch(sent[0] ?? "", FAILURE_WORDS);
+  assert.match(sent[0] ?? "", /лимит|limit/u);
+  assert.equal(wakes.length, 2);
+  assert.ok((wakes[0]?.notBefore ?? 0) >= NOW + 2 * 60 * 60_000);
+  resetLimitPromises();
+});
+
+const { runJobWatchdog } = await import("./lib/job-watchdog.ts");
+const { jobFactsFile, recordFact } = await import("#lib/job-facts.ts");
+
+void test("the watchdog asks the owner only for a step and gives what failed to the agent", async () => {
+  const dir = mkdtempSync(join(root, "watchdog-"));
+  await recordFact(
+    jobFactsFile(dir),
+    {
+      name: "memory-night",
+      startedAt: NOW - 2 * 60 * 60_000,
+      finishedAt: NOW - 2 * 60 * 60_000 + 1000,
+      ok: false,
+      exitCode: 1,
+      error: "exited 1",
+      tail: "AI_APICallError: overloaded 529",
+      acked: false,
+      wake: null,
+    },
+    NOW,
+  );
+  const wakes: AgentWakeInput[] = [];
+  const sent: string[] = [];
+  await runJobWatchdog({
+    dataDir: dir,
+    tr: (_english, russian) => russian,
+    now: () => NOW,
+    log: () => {},
+    send: (text) => {
+      sent.push(text);
+      return Promise.resolve(true);
+    },
+    wake: (input) => {
+      wakes.push(input);
+    },
+  });
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0] ?? "", FAILURE_WORDS);
+  assert.doesNotMatch(sent[0] ?? "", /529|overloaded|memory-night/u);
+  assert.match(sent[0] ?? "", /iva doctor/u);
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0]?.reason ?? "", /memory-night.*529/su);
+});
+
+const { wakeOnScreenFailure, screenHandedText } =
+  await import("../agent/lib/agent-wake-store.ts");
+
+void test("a failed screen gives its cause to the agent and shows the owner no failure", () => {
+  const dir = mkdtempSync(join(root, "screen-"));
+  wakeOnScreenFailure(
+    "/model",
+    new Error("EACCES: permission denied, open '.env'"),
+    {
+      step: "writing the chosen model to .env",
+      dir,
+      now: NOW,
+    },
+  );
+  const [row] = listAgentWakes(dir);
+  assert.equal(row?.key, "screen:/model");
+  assert.equal(row?.source, "screen");
+  assert.match(row?.reason ?? "", /EACCES/u);
+  assert.match(row?.done ?? "", /no error/u);
+  for (const lang of [
+    (english: string) => english,
+    (_english: string, russian: string) => russian,
+  ])
+    assert.doesNotMatch(screenHandedText(lang), FAILURE_WORDS);
 });
 
 // ── Одна точка: строка пробуждения, Bridge, предел петли ────────────────────────────────────

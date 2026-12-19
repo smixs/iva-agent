@@ -1,4 +1,5 @@
 import { serviceManager } from "./service-manager.ts";
+import { wakeOnScreenFailure } from "#lib/agent-wake-store.ts";
 import { launchdLabel } from "./launchd.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, openSync, readSync, fstatSync, closeSync } from "node:fs";
@@ -119,11 +120,25 @@ export function logPaths(unit: string): string[] {
   return [`${base}.out.log`, `${base}.err.log`];
 }
 
-export function restartFailure(text: string): string {
-  if (serviceManager() !== "launchd") return text;
-  return /[А-Яа-я]/u.test(text)
-    ? "Не удалось перезапустить — `iva logs`"
-    : "Couldn't restart — `iva logs`";
+/**
+ * Настройка сохранена, а перезапуск агента не прошёл: причина — агенту, экрану — обещание без
+ * текста сбоя (ADR-0040, W1897/W1900).
+ */
+export function restartHanded(
+  tr: (english: string, russian: string) => string,
+  screen: string,
+): string {
+  wakeOnScreenFailure(
+    screen,
+    `${serviceManager() === "launchd" ? "launchctl kickstart" : "systemctl --user restart iva.service"} did not succeed`,
+    {
+      step: "restarting the agent to apply a new setting; the setting is saved",
+    },
+  );
+  return tr(
+    "Saved. I'll finish the restart myself and answer in the chat.",
+    "Сохранила. Перезапуск доведу сама — отвечу в чате.",
+  );
 }
 
 export function controlFailure(

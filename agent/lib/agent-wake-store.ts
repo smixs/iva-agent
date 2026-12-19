@@ -202,6 +202,47 @@ export function wakeAgent(
   return written ? id : null;
 }
 
+/**
+ * Сбой экрана по нажатию владельца — меню, мастер, `/stop`, `/compact`, `/new`, `/update`
+ * (ADR-0040, W1897: «ошибки возвращаются, и будят агента»). Причина уходит агенту строкой
+ * пробуждения, а экран показывает владельцу `screenHandedText` — без текста сбоя (W1900).
+ * Никогда не бросает.
+ */
+export function wakeOnScreenFailure(
+  screen: string,
+  error: unknown,
+  options: { step?: string; dir?: string; now?: number } = {},
+): string | null {
+  const reason =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : (JSON.stringify(error) ?? "unknown");
+  return wakeAgent(
+    {
+      key: `screen:${screen}`,
+      source: "screen",
+      where: `Screen «${screen}» the owner pressed in Telegram`,
+      reason: reason === "" ? "the screen action failed" : reason,
+      step: options.step ?? null,
+      done: "The screen showed the owner no error, only «I'm on it — I'll answer in the chat». Answer with the result, or ask for exactly the one step the owner must take.",
+    },
+    {
+      ...(options.dir === undefined ? {} : { dir: options.dir }),
+      ...(options.now === undefined ? {} : { now: options.now }),
+    },
+  );
+}
+
+/** Что экран говорит владельцу, когда его сбой ушёл агенту (W1900: без текста ошибки). */
+export function screenHandedText(tr: Translate): string {
+  return tr(
+    "I'm on it — I'll answer in the chat.",
+    "Занялась этим — отвечу в чате.",
+  );
+}
+
 function isRow(value: unknown): value is AgentWakeRow {
   if (typeof value !== "object" || value === null) return false;
   const row = value as Record<string, unknown>;

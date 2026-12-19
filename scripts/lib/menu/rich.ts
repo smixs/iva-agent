@@ -1,4 +1,4 @@
-import { restartFailure } from "../systemd-control.ts";
+import { restartHanded } from "../systemd-control.ts";
 // Экран «Богатые ответы» (/menu → 💬): тумблеры TELEGRAM_RICH_REPLIES и TELEGRAM_WIDGETS
 // (виджеты Bot API 10.4 в пузыре, agent/lib/telegram-widget.ts).
 // auto (дефолт) шлёт ответ с таблицей, чек-листом, свёрткой или формулой богатым сообщением
@@ -160,14 +160,7 @@ export default {
                 "♻️ Restarting the agent — the new reply mode is live in ~30s.",
                 "♻️ Перезапускаю агента — новый режим ответов активен через ~30 сек.",
               )
-            : ctx.tr(
-                restartFailure(
-                  "⚠️ Couldn't restart (systemctl). Check the service on the server.",
-                ),
-                restartFailure(
-                  "⚠️ Не удалось перезапустить (systemctl). Проверь сервис на сервере.",
-                ),
-              ),
+            : restartHanded(ctx.tr, "menu: reply mode"),
         );
       }
       return ctx.flows.end(

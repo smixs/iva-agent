@@ -17,18 +17,30 @@
 \*   "noBudget"       — пробуждения без лимита на ключ (петля упавших ходов);
 \*   "dropOnDown"     — недоступный агент: строка пробуждения выброшена без Trace;
 \*   "briefFixButton" — Brief/Watch получают открытые сбои и пишут их пользователю с кнопкой
-\*                      «Починить» (0.5.21, бриф 19.12.2026 08:00, W1899).
+\*                      «Починить» (0.5.21, бриф 19.12.2026 08:00, W1899);
+\*   "downErrorText"  — Ива сама не может работать (вход в модель, лимит, мост не доставляет в
+\*                      eve), и пользователь получает текст ошибки вместо просьбы о действии
+\*                      (0.5.22: «Вход Ивы в Claude истёк…», «Мост Iva не может доставить в eve:
+\*                      HTTP …», W1900);
+\*   "screenErrorText" — упавшее действие экрана по нажатию владельца показывает текст сбоя
+\*                      («Не удалось сохранить .env: …», 0.5.22, W1897).
 \*
 \* Дополнение W1899 (19.12.2026): сбой, оставшийся открытым (строка напоминания с ошибкой,
 \* провал расписания, упавший таймер), видят плановые ходы Brief и Watch. Их текст пишет модель,
 \* но сбой в нём — та же ошибка пользователю. После правки Brief и Watch отдают открытые сбои
 \* агенту пробуждением (handUnfixed / handToAgent в scripts/proactive/tick.ts) и доставляют
 \* пользователю только обзор без сбоев; агент чинит сбой своим ходом.
+\*
+\* Дополнение W1900 (19.12.2026): когда Ива сама не может работать, пользователь получает
+\* только просьбу о действии или обещание без текста ошибки («нужно снова войти в Claude»,
+\* «вернусь, когда восстановится лимит») — "ask"; ошибка ждёт агента строкой пробуждения.
+\* Экран по нажатию владельца (меню, мастер, /stop, /compact, /new, /update) при сбое отдаёт
+\* причину агенту и показывает итог без текста сбоя — "screen" (W1897).
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Mode, MaxErrors, Budget, MaxAttempts
 ASSUME Mode \in {"fixed", "fireFallback", "turnFailedText", "noBudget", "dropOnDown",
-                 "briefFixButton"}
+                 "briefFixButton", "downErrorText", "screenErrorText"}
 ASSUME MaxErrors \in Nat /\ Budget \in Nat /\ MaxAttempts \in Nat
 
 \* Ключи строк пробуждения: упавший ход в чате (в том числе ход пробуждения),
@@ -45,7 +57,9 @@ VARIABLES
   traced,    \* ошибки, оставшиеся только в Trace (исчерпан повтор или лимит)
   toUser,    \* ошибки, которые система сама написала пользователю (мутанты)
   userGot,   \* что видел пользователь: "model" (ответ модели), "system" (текст системы),
-             \* "failure" (ответ планового хода, который называет сбой и просит «Починить»)
+             \* "failure" (ответ планового хода, который называет сбой и просит «Починить»),
+             \* "ask" (просьба о действии или обещание без текста ошибки, W1900),
+             \* "screen" (экран по нажатию без текста сбоя)
   agentUp,   \* агент (eve и модель) принимает ход
   open,      \* открытые сбои, которые видят Brief и Watch (не починены)
   handed     \* сколько раз Brief/Watch отдали открытые сбои агенту пробуждением
@@ -68,7 +82,7 @@ TypeOK ==
   /\ attempts \in [Keys -> 0..MaxAttempts]
   /\ traced \in 0..(2 * MaxErrors)
   /\ toUser \in 0..MaxErrors
-  /\ userGot \subseteq {"model", "system", "failure"}
+  /\ userGot \subseteq {"model", "system", "failure", "ask", "screen"}
   /\ agentUp \in BOOLEAN
   /\ open \in 0..MaxErrors
   /\ handed \in 0..MaxErrors
@@ -218,17 +232,46 @@ Repair ==
   /\ open' = open - 1
   /\ UNCHANGED <<raised, live, toModel, rows, woken, attempts, traced, toUser, userGot, agentUp, handed>>
 
+\* Ива сама не может работать (W1900): вход в модель протух, лимит модели кончился, мост не
+\* доставляет в eve. Ошибка ждёт агента строкой пробуждения (Bridge отдаст её, когда агент снова
+\* примет ход), пользователь получает только просьбу о действии или обещание. Мутант
+\* "downErrorText" — пользователю текст ошибки.
+AgentDownAsk ==
+  /\ ~agentUp
+  /\ CanRaise
+  /\ raised' = raised + 1
+  /\ Wake("turn")
+  /\ userGot' = userGot \cup {IF Mode = "downErrorText" THEN "system" ELSE "ask"}
+  /\ UNCHANGED <<live, toModel, woken, attempts, traced, toUser, agentUp, open, handed>>
+
+\* Владелец нажал экран, и действие экрана упало. Хода модели нет: причина уходит агенту строкой
+\* пробуждения (wakeOnScreenFailure), экран показывает итог без текста сбоя. Мутант
+\* "screenErrorText" — экран пишет пользователю текст сбоя.
+ScreenFails ==
+  /\ CanRaise
+  /\ raised' = raised + 1
+  /\ IF Mode = "screenErrorText"
+       THEN /\ toUser' = toUser + 1
+            /\ userGot' = userGot \cup {"system"}
+            /\ UNCHANGED rows
+       ELSE /\ Wake("system")
+            /\ userGot' = userGot \cup {"screen"}
+            /\ UNCHANGED toUser
+  /\ UNCHANGED <<live, toModel, woken, attempts, traced, agentUp, open, handed>>
+
 Next ==
   \/ StartChat \/ ToolError \/ Answer \/ TurnFails \/ BackgroundFails \/ SystemError
+  \/ AgentDownAsk \/ ScreenFails
   \/ \E k \in Keys : AdmitWake(k) \/ AdmitFails(k) \/ Exhaust(k) \/ Suppress(k)
   \/ ProactiveTurn \/ Repair
   \/ AgentFlip
 
 Spec == Init /\ [][Next]_vars
 
-\* Главный инвариант: всё, что видит пользователь, написала модель, и ни один ответ планового
-\* хода не называет сбой и не просит «Починить» (W1897, W1899).
-NoErrorToUser == userGot \subseteq {"model"}
+\* Главный инвариант: пользователь видит только ответ модели, просьбу о действии без текста
+\* ошибки, когда Ива сама не может работать (W1900), и экран без текста сбоя; ни один ответ
+\* планового хода не называет сбой и не просит «Починить» (W1897, W1899).
+NoErrorToUser == userGot \subseteq {"model", "ask", "screen"}
 
 \* Ни одна ошибка не теряется молча: она у модели, ждёт пробуждения, разбудила агента
 \* или лежит в Trace (а у мутантов — ушла пользователю). Передача открытого сбоя из

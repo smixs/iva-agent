@@ -390,8 +390,8 @@ const RULES: readonly Rule[] = [
     say: ({ authProvider }) => {
       const name = authProvider ?? "custom";
       return {
-        en: modelAuthText(name, "en", { answers: true }),
-        ru: modelAuthText(name, "ru", { answers: true }),
+        en: modelAuthText(name, "en"),
+        ru: modelAuthText(name, "ru"),
       };
     },
   },

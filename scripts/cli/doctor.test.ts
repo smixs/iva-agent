@@ -2383,11 +2383,7 @@ test("doctor fails on last-call authentication evidence even with a signed-in Cl
         answers: true,
       }),
   );
-  assert.ok(
-    ready.bad.includes(
-      modelAuthText("claude", "ru", { since: at, answers: true }),
-    ),
-  );
+  assert.ok(ready.bad.includes(modelAuthText("claude", "ru")));
   assert.equal(
     ready.ok.some((message) => message.includes("signed in")),
     false,

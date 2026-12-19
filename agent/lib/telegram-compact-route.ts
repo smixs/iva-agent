@@ -10,6 +10,7 @@ import {
 } from "./telegram-reset-route.ts";
 import { getChatStatus } from "./run-status.ts";
 import { getLang } from "./i18n.ts";
+import { wakeOnScreenFailure } from "./agent-wake-store.ts";
 
 export const TELEGRAM_COMPACT_ROUTE = "/eve/v1/telegram/compact";
 
@@ -49,9 +50,10 @@ export function formatCompactReply(
       "Сожму разговор перед следующим ответом.",
     );
   }
+  // Сбой сжатия получил агент (handleTelegramCompactRequest), экран без текста сбоя (W1900).
   return pick(
-    "Couldn't compress our conversation right now, kept everything as is — try again in a moment.",
-    "Не получилось сжать разговор сейчас, оставила всё как есть — попробуй ещё раз чуть позже.",
+    "Kept the conversation as it is. I'm on it — I'll answer in the chat.",
+    "Оставила разговор как есть. Занялась этим — отвечу в чате.",
   );
 }
 
@@ -115,6 +117,14 @@ export async function handleTelegramCompactRequest(
       error: error instanceof Error ? error.message : String(error),
     }),
   );
+  if (outcome.status === "failed")
+    wakeOnScreenFailure(
+      "/compact",
+      outcome.error || "the compaction did not finish",
+      {
+        step: "compressing the conversation; it stays as it is",
+      },
+    );
   return Response.json({
     text: formatCompactReply(outcome),
   });

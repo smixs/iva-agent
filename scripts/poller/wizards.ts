@@ -1,4 +1,4 @@
-import { restartFailure } from "../lib/systemd-control.ts";
+import { restartHanded } from "../lib/systemd-control.ts";
 import { resolveOpenCodeProtocol } from "@iva/opencode-protocol";
 import {
   CATALOG,
@@ -40,6 +40,10 @@ import {
 import { runDeviceCodeLogin } from "../lib/codex-oauth.ts";
 import { compactNumber, modelSummary } from "../lib/model-summary.ts";
 import { getLang, tr } from "#lib/i18n.ts";
+import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
 import { readEnvValues, upsertEnv } from "../lib/env-file.ts";
 import { createFlows } from "../lib/tg-flow.ts";
 import {
@@ -125,9 +129,30 @@ const isAuthRejection = (error: unknown) =>
   "code" in error &&
   error.code === "auth_rejected";
 
-// Короткая причина для экрана: только сообщение ошибки, без стека и без объекта целиком.
+// Короткая причина для агента: только сообщение ошибки, без стека и без объекта целиком.
 const errorReason = (error: unknown) =>
   error instanceof Error ? error.message : "";
+// Сбой экрана мастера уходит агенту, владельцу — только итог без текста сбоя (ADR-0040, W1900).
+// Вход не завершён: просьба о шаге владельца без текста сбоя; вывод входа — агенту (W1900).
+const signInHanded = (detail: string, where: string) => {
+  wakeOnScreenFailure(
+    "/model sign-in",
+    detail || "the sign-in did not finish",
+    {
+      step: `sign-in: ${where}`,
+    },
+  );
+  return tr(
+    "Sign-in is not finished. Sign in again: /model.",
+    "Вход не завершён. Войди ещё раз: /model.",
+  );
+};
+const envSaveHanded = (error: unknown) => {
+  wakeOnScreenFailure("/model", error, {
+    step: "writing the chosen model to .env; the previous configuration stays",
+  });
+  return screenHandedText(tr);
+};
 const messageCallSucceeded = (value: unknown) =>
   typeof value === "object" &&
   value !== null &&
@@ -350,13 +375,6 @@ const btn = (
 // Каждая — одна кнопка, обёрнутая в старый ряд richRow.
 const cancelRow = () =>
   richRow(btn(tr("Cancel", "Отмена"), "iva_model:cancel", "danger"));
-// Два равноправных варианта без пояснений — один ряд кнопок.
-const retryBackRows = (): RichButton[][] => [
-  [
-    btn(tr("Retry", "Повторить"), "iva_model:retry"),
-    btn(tr("‹ Back", "‹ Назад"), "iva_model:back"),
-  ],
-];
 // Ряд «‹ Меню» на терминальных экранах визарда — возврат в /menu. r:o усыновляет
 // это сообщение даже без живого стейта (движок меню само-чинится после рестарта моста).
 const menuRow = (): RichButton[][] => [
@@ -381,15 +399,7 @@ const cancelLine = () =>
   button(tr("Cancel", "Отмена"), "iva_model:cancel", "danger");
 const menuLine = () =>
   wizardLine(menuRow()) ?? button(tr("‹ Menu", "‹ Меню"), "iva_menu:r:o");
-const retryBackLines = () => {
-  const ready = wizardLine(retryBackRows());
-  return ready
-    ? [ready]
-    : [
-        button(tr("Retry", "Повторить"), "iva_model:retry"),
-        button(tr("‹ Back", "‹ Назад"), "iva_model:back"),
-      ];
-};
+const backLine = () => button(tr("‹ Back", "‹ Назад"), "iva_model:back");
 
 // Секреты (API-ключи) принимаем ТОЛЬКО в личке: в группе бот может не иметь прав удалить
 // сообщение с ключом (deleteMessage вернёт !ok), и его увидят все участники. Знак chatId
@@ -700,13 +710,8 @@ function askModelId(st: WizardState, reason?: string) {
   st.awaitText = { kind: "modelid", secret: false, data: {} };
   st.step = "awaiting_model";
   const lines = [`# ${tr("🧠 Model", "🧠 Модель")}`];
-  if (reason)
-    lines.push(
-      tr(
-        `The endpoint has no model list I can read (${reason}).`,
-        `Список моделей у эндпоинта прочитать не вышло (${reason}).`,
-      ),
-    );
+  // Каталога у эндпоинта нет — имя модели даёт владелец; причина — только в журнал.
+  if (reason) log("model wizard: no readable model list:", reason);
   lines.push(
     tr(
       "Send the model id exactly as your provider names it.",
@@ -958,7 +963,7 @@ async function handleAntigravityAuthText(
       st,
       [
         `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
-        `❌ ${escapeRichText(detail || tr("Sign-in failed.", "Вход не удался."))}`,
+        signInHanded(detail, "Google (agy acp --login)"),
         button(tr("🔑 Try again", "🔑 Попробовать снова"), "iva_model:login"),
         button(tr("‹ Back", "‹ Назад"), "iva_model:back"),
         cancelLine(),
@@ -1134,19 +1139,36 @@ async function showModelValidationError(st: WizardState, error: unknown) {
   if (isAuthRejection(error) && CATALOG[st.provider]?.keyVar) {
     st.reenterKey = st.provider;
   }
-  const reason =
-    error instanceof ModelValidationError
-      ? error.message
-      : tr("provider validation failed", "проверка провайдера не прошла");
+  // Ключ отклонён — шаг владельца (W1900); иное — агенту, экран без текста сбоя.
+  if (st.reenterKey === st.provider)
+    return wizScreen(
+      st,
+      [
+        `# ${tr("🧠 Model", "🧠 Модель")}`,
+        tr(
+          "The provider did not accept the key. Tap «Back» and send the key again. Your current configuration stays.",
+          "Провайдер не принял ключ. Нажми «Назад» и пришли ключ ещё раз. Текущая конфигурация осталась прежней.",
+        ),
+        backLine(),
+      ].join("\n\n"),
+    );
+  wakeOnScreenFailure(
+    "/model",
+    errorReason(error) ||
+      "provider validation of the live model catalog did not pass",
+    {
+      step: `checking ${st.provider} · ${st.model ?? "?"} against the live catalog; the previous configuration stays`,
+    },
+  );
   return wizScreen(
     st,
     [
       `# ${tr("🧠 Model", "🧠 Модель")}`,
       tr(
-        `Couldn't validate the live model catalog: ${reason}. Your current configuration was not changed.`,
-        `Не удалось проверить живой каталог моделей: ${reason}. Текущая конфигурация не изменена.`,
+        "Your current configuration stays. I'm on it — I'll answer in the chat.",
+        "Текущая конфигурация осталась прежней. Занялась этим — отвечу в чате.",
       ),
-      ...retryBackLines(),
+      backLine(),
     ].join("\n\n"),
   );
 }
@@ -1174,13 +1196,9 @@ function startCodexLogin(st: WizardState) {
         st,
         [
           `# ${wizardHead(st.flow)}`,
-          tr(
-            "Login failed: " +
-              String(errorMessage(e)) +
-              "\nSend /model to try again.",
-            "Вход не удался: " +
-              String(errorMessage(e)) +
-              "\nОтправь /model, чтобы попробовать снова.",
+          signInHanded(
+            String(errorMessage(e)),
+            "OpenAI subscription (device code)",
           ),
           menuLine(),
         ].join("\n\n"),
@@ -1223,8 +1241,8 @@ async function handleWizardText(
     await reply(
       chatId,
       tr(
-        "Couldn't delete the message with the key — delete it manually.",
-        "Не смог удалить сообщение с ключом — удали его вручную.",
+        "Please delete your message with the key by hand.",
+        "Удали, пожалуйста, своё сообщение с ключом вручную.",
       ),
     );
     if (!wizardIsCurrent(st)) return true;
@@ -1257,10 +1275,20 @@ async function handleWizardText(
       st,
       [
         `# ${wizardHead(st.flow)}`,
-        tr(
-          "Couldn't validate the key. Start again with /model.",
-          "Не удалось проверить ключ. Начни заново через /model.",
-        ),
+        (() => {
+          wakeOnScreenFailure(
+            "/model",
+            errorReason(checked.error) ||
+              "the key check request did not complete",
+            {
+              step: `checking a new ${st.provider} key; the key was not saved`,
+            },
+          );
+          return tr(
+            "The key is not saved yet. I'm on it — I'll answer in the chat; or start again with /model.",
+            "Ключ пока не сохранён. Занялась этим — отвечу в чате; или начни заново через /model.",
+          );
+        })(),
         menuLine(),
       ].join("\n\n"),
     );
@@ -1273,8 +1301,8 @@ async function handleWizardText(
       [
         `# ${wizardHead(st.flow)}`,
         tr(
-          `Key rejected (${err}). Send another key or tap «Cancel».`,
-          `Ключ не принят (${err}). Пришли другой ключ или нажми «Отмена».`,
+          "The provider did not accept this key. Send another key or tap «Cancel».",
+          "Провайдер не принял этот ключ. Пришли другой ключ или нажми «Отмена».",
         ),
         cancelLine(),
       ].join("\n\n"),
@@ -1356,14 +1384,7 @@ async function handleModelIdText(
     }
     await endWizard(
       st,
-      [
-        `# ${wizardHead(st.flow)}`,
-        tr(
-          "Couldn't save .env: " + String(errorMessage(e)),
-          "Не удалось сохранить .env: " + String(errorMessage(e)),
-        ),
-        menuLine(),
-      ].join("\n\n"),
+      [`# ${wizardHead(st.flow)}`, envSaveHanded(e), menuLine()].join("\n\n"),
     );
     return true;
   }
@@ -1578,14 +1599,7 @@ async function onWizardModel(
       }
       return endWizard(
         st,
-        [
-          `# ${wizardHead(st.flow)}`,
-          tr(
-            "Couldn't save .env: " + String(errorMessage(e)),
-            "Не удалось сохранить .env: " + String(errorMessage(e)),
-          ),
-          menuLine(),
-        ].join("\n\n"),
+        [`# ${wizardHead(st.flow)}`, envSaveHanded(e), menuLine()].join("\n\n"),
       );
     }
     // The validated configuration is durably written before any UI rendering.
@@ -1622,14 +1636,7 @@ async function onWizardEffort(
     }
     return endWizard(
       st,
-      [
-        `# ${wizardHead(st.flow)}`,
-        tr(
-          "Couldn't save .env: " + String(errorMessage(e)),
-          "Не удалось сохранить .env: " + String(errorMessage(e)),
-        ),
-        menuLine(),
-      ].join("\n\n"),
+      [`# ${wizardHead(st.flow)}`, envSaveHanded(e), menuLine()].join("\n\n"),
     );
   }
   // The validated configuration is durably written before any UI rendering.
@@ -1678,17 +1685,7 @@ async function onWizardRestartNow(st: WizardState): Promise<boolean> {
     );
     return true;
   } else {
-    const failed = await reply(
-      st.chatId,
-      tr(
-        restartFailure(
-          "Couldn't restart (systemctl). Check the service on the server.",
-        ),
-        restartFailure(
-          "Не удалось перезапустить (systemctl). Проверь сервис на сервере.",
-        ),
-      ),
-    );
+    const failed = await reply(st.chatId, restartHanded(tr, "/model"));
     return replySucceeded(failed);
   }
 }

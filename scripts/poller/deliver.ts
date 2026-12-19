@@ -6,6 +6,7 @@ import {
 } from "#lib/telegram-acceptance-wire.ts";
 import { classifyDeliverStatus } from "../lib/deliver-policy.ts";
 import { tr } from "#lib/i18n.ts";
+import { wakeAgent } from "#lib/agent-wake-store.ts";
 import {
   ROUTE,
   ACCEPTANCE_ROUTE,
@@ -231,13 +232,23 @@ async function deliver(
   }
 }
 
-// Владелец должен узнать и о retained-апдейте, и о конфиг-ошибке (secret/route).
-// Один раз на процесс и класс — чтобы серия ошибок не превратилась в спам. Класс
-// помечается «уведомлённым» только ПОСЛЕ успешной отправки: упавший sendMessage не
-// должен навсегда лишать владельца алерта.
+// Мост не доставляет в eve — Ива сама не может работать (W1900, ADR-0040). Причина (HTTP-статус,
+// маршрут, секрет) уходит агенту строкой пробуждения: Bridge отдаст её, когда eve снова примет
+// ход. Владельцу — только обещание или просьба о шаге, без текста ошибки. Один раз на процесс и
+// класс — чтобы серия ошибок не превратилась в спам; класс помечается «уведомлённым» только
+// ПОСЛЕ успешной отправки: упавший sendMessage не должен навсегда лишать владельца сообщения.
 const deliverNotified = new Set();
 async function notifyDeliverProblem(kind: string, status: unknown) {
   if (deliverNotified.has(kind)) return;
+  wakeAgent({
+    key: `bridge:deliver-${kind}`,
+    source: "bridge",
+    where: "Telegram Bridge: handing Telegram updates to eve",
+    reason:
+      kind === "config"
+        ? `eve answered HTTP ${String(status)}: the webhook secret or the route looks broken. Updates stay queued and are retried every 60 s. Check: ${logHint("iva-telegram-poll")}`
+        : `an update was retained after repeated HTTP ${String(status)} rejections; it is retried from durable storage. Check: ${logHint("iva-telegram-poll")}`,
+  });
   const target = process.env.TELEGRAM_DIGEST_CHAT_ID || [...ALLOWED][0];
   if (!target) {
     log(
@@ -250,12 +261,12 @@ async function notifyDeliverProblem(kind: string, status: unknown) {
   const text =
     kind === "config"
       ? tr(
-          `⚠️ Iva bridge can't deliver to eve: HTTP ${String(status)} — the webhook secret or route looks broken. Messages are queued (retrying every 60s). Check: ${logHint("iva-telegram-poll")}`,
-          `⚠️ Мост Iva не может доставить в eve: HTTP ${String(status)} — похоже, разъехались webhook-секрет или маршрут. Сообщения не теряются (ретрай раз в 60с). Проверь: ${logHint("iva-telegram-poll")}`,
+          "Your messages are saved and will wait for me. I need one step on the server: run iva doctor.",
+          "Сообщения сохранены и дождутся меня. Нужен один шаг на сервере: выполни iva doctor.",
         )
       : tr(
-          `⚠️ Iva bridge retained a Telegram update after repeated HTTP ${String(status)} rejections. It will retry from durable storage. Check the logs: ${logHint("iva-telegram-poll")}`,
-          `⚠️ Мост Iva сохранил Telegram-апдейт после повторных отказов HTTP ${String(status)}. Доставка повторится из дюрабельного хранилища. Проверь логи: ${logHint("iva-telegram-poll")}`,
+          "Your message is saved — I'll answer it as soon as I can.",
+          "Сообщение сохранено — отвечу на него, как только смогу.",
         );
   try {
     const res = await tg("sendMessage", { chat_id: target, text });
