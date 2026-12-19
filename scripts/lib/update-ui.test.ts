@@ -861,7 +861,7 @@ test("the update reporter refuses a bad provider in the language of the job", as
     const text = screenOf(calls.at(-1)?.body);
     assert.match(text, expected, locale);
     assert.doesNotMatch(text, /ollmaa|MODEL_PROVIDER|iva config/u, locale);
-    assert.match(text, /ollama, opencode, codex, openrouter/u, locale);
+    assert.doesNotMatch(text, /ollama, opencode, codex, openrouter/u, locale);
     // Это финальный экран: он не должен остаться под лоадером фазы.
     assert.doesNotMatch(text, /Building Iva|Собираю Iva/u, locale);
   }
