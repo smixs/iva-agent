@@ -25,12 +25,13 @@ async function withFetch<T>(
   }
 }
 
-void test("каталог перечисляет все 4 провайдера с label/keyVar/url", () => {
+void test("каталог перечисляет всех провайдеров с label/keyVar/url", () => {
   assert.deepEqual(Object.keys(SEARCH_CATALOG), [
     "tavily",
     "brave",
     "exa",
     "parallel",
+    "deepseek",
   ]);
   for (const spec of Object.values(SEARCH_CATALOG)) {
     assert.ok(spec.label && spec.keyVar && spec.url);
@@ -138,4 +139,25 @@ void test("credential probes reject redirects and release response bodies", asyn
     );
     assert.equal(cancelCalls, 1);
   }
+});
+
+void test("DeepSeek: меню проверяет ключ поиском одного результата", async () => {
+  await withFetch(
+    (url, opts) => {
+      assert.equal(url, "https://api.deepseek.com/v1/tools/search");
+      assert.equal(opts?.method, "POST");
+      assert.equal(
+        new Headers(opts?.headers).get("Authorization"),
+        "Bearer test-key",
+      );
+      assert.ok(typeof opts?.body === "string");
+      assert.deepEqual(JSON.parse(opts?.body), {
+        query: "ping",
+        count: 1,
+      });
+      return Promise.resolve({ status: 401 });
+    },
+    async () =>
+      assert.match((await checkSearchKey("deepseek", "test-key")) ?? "", /401/),
+  );
 });

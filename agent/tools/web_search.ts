@@ -8,7 +8,7 @@ import {
 } from "../lib/web-gate.ts";
 import { traceEnterToolScope } from "../lib/trace.ts";
 
-// Веб-поиск с выбором провайдера (SEARCH_PROVIDER: tavily|brave|exa|parallel).
+// Веб-поиск с выбором провайдера (SEARCH_PROVIDER: tavily|brave|exa|parallel|deepseek).
 // Скрейпинг DuckDuckGo выкинут: с серверного IP он отдаёт капчу и возвращает пусто.
 // Каждый провайдер — пара чистых функций build()/parse() (SRP); провайдеры лежат в массиве
 // PROVIDERS, а execute() диспетчеризует по нему, не зная реализаций (DIP). Новый бэкенд =
@@ -56,7 +56,7 @@ interface SearchProvider {
   parse(json: unknown): Normalized; // чистый парсер ответа → нормализованная форма
 }
 
-// ── адаптеры провайдеров (факты сверены по официальным докам, июнь 2026) ──
+// ── адаптеры провайдеров ──
 const PROVIDERS: SearchProvider[] = [
   {
     name: "tavily",
@@ -179,6 +179,30 @@ const PROVIDERS: SearchProvider[] = [
       });
       return { results }; // answer нет — отдаёт ранжированные excerpts
     },
+  },
+  {
+    name: "deepseek",
+    keyEnv: "DEEPSEEK_API_KEY",
+    signupUrl: "https://platform.deepseek.com/api_keys",
+    build: (query, n, key) => ({
+      url: "https://api.deepseek.com/v1/tools/search",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({ query, count: n }),
+    }),
+    parse: (json) => ({
+      results: arr((json as { results?: unknown } | null)?.results).map((r) => {
+        const it = r as Record<string, unknown> | null;
+        return {
+          title: str(it?.title),
+          url: str(it?.url),
+          snippet: str(it?.summary) || str(it?.snippet),
+        };
+      }),
+    }),
   },
 ];
 

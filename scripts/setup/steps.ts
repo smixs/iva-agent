@@ -743,6 +743,12 @@ function searchProviderTable(ctx: SetupContext): SearchProvider[] {
         "нужна карта (идентификация), ~$5/мес кредит",
       ),
     },
+    {
+      id: "deepseek",
+      key: "DEEPSEEK_API_KEY",
+      url: "https://platform.deepseek.com/api_keys",
+      note: "DeepSeek Search API",
+    },
   ];
 }
 

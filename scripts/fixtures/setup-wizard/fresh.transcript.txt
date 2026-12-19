@@ -53,6 +53,7 @@ Vision fallback: choose an image-capable model and its documented wire. The old 
    2. exa  https://dashboard.exa.ai  (free ~20k/mo, no card)
    3. parallel  https://platform.parallel.ai  (starter credits, no card)
    4. brave  https://api-dashboard.search.brave.com  (card required (verification), ~$5/mo credit)
+   5. deepseek  https://platform.deepseek.com/api_keys  (DeepSeek Search API)
   Search provider (number) [1]: ⏎
   Key for tavily: https://app.tavily.com. Enter — skip.
   tavily API key: ⏎
