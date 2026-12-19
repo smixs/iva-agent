@@ -450,8 +450,10 @@ void test("StaysOnItsRelease, NothingWritten, RefusedIsTold: shipped v0.3.30/v0.
     const untouched = listing(home);
     const ran = await update(t, old, dir);
     assert.equal(ran.code, 1, `${tag}\n${ran.said}`);
+    // The refusal here is the shipped CLI's own text (its code, not this tree's), so it keeps
+    // the wording of its release; this tree's wording is checked where its own half speaks.
     assert.ok(
-      ran.said.includes(`This version of Iva (${from}) is updated by the installer only.`),
+      ran.said.includes(`Your Iva (${from}) is too old to update itself.`),
       `${tag}\n${ran.said}`,
     );
     assert.ok(ran.said.includes(check.REPAIR_COMMAND), `${tag}\n${ran.said}`);
