@@ -1898,12 +1898,11 @@ test("remote reset failures keep their intent and share one retry backoff", asyn
   await clearPrivateResetIntent(cleanupKey);
 });
 
-test("control failure counts toward escalation and a failed notice retries", async () => {
+test("control failure counts toward escalation and wakes the agent once, never the owner", async () => {
   const key = "110:";
   let now = 0;
   let attempts = 0;
-  let noticeAttempts = 0;
-  const notices: string[] = [];
+  const wakes: { key: string; reason: string }[] = [];
   await assert.rejects(
     performScopedReset(
       key,
@@ -1926,10 +1925,8 @@ test("control failure counts toward escalation and a failed notice retries", asy
       throw new Error("eve wedged");
     },
     logImpl: () => {},
-    sendImpl: async (_chatKey: string, text: string) => {
-      noticeAttempts += 1;
-      if (noticeAttempts === 1) throw new Error("Telegram unavailable");
-      notices.push(text);
+    wakeImpl: (input: { key: string; reason: string }) => {
+      wakes.push(input);
     },
     now: () => now,
     retryAfterMs: 30_000,
@@ -1942,19 +1939,15 @@ test("control failure counts toward escalation and a failed notice retries", asy
   }
 
   assert.equal(attempts, 9);
-  assert.equal(noticeAttempts, 1);
-  assert.deepEqual(notices, []);
+  assert.equal(wakes.length, 1, "the blocked reset goes to the agent (ADR-0040)");
+  assert.equal(wakes[0]?.key, `reset-blocked:${key}`);
+  assert.match(wakes[0]?.reason ?? "", /eve wedged/u);
   assert.equal(await reconcileScopedResetIntents(options), 0);
   assert.equal(attempts, 9);
   now += 5 * 60_000;
   assert.equal(await reconcileScopedResetIntents(options), 0);
   assert.equal(attempts, 10);
-  assert.equal(noticeAttempts, 2);
-  assert.equal(notices.length, 1);
-  assert.match(notices[0] ?? "", /iva reset/u);
-  now += 5 * 60_000;
-  assert.equal(await reconcileScopedResetIntents(options), 0);
-  assert.equal(noticeAttempts, 2);
+  assert.equal(wakes.length, 1, "one wake per blocked reset");
   await clearPrivateResetIntent(key);
 });
 

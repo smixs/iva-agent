@@ -1748,7 +1748,7 @@ test("/usage answers from the usage log without the model", async () => {
   });
 });
 
-test("/usage names the reason when the log cannot be summarized", async () => {
+test("/usage hands an unreadable log to the agent and shows no failure", async () => {
   const usageLog = join(dataDir, "usage.jsonl");
   writeFileSync(
     usageLog,
@@ -1757,7 +1757,8 @@ test("/usage names the reason when the log cannot be summarized", async () => {
   try {
     await withBotApi(botOk, async (calls) => {
       assert.equal(await handleControl(textUpdate(1012, "/usage")), true);
-      assert.match(sentTexts(calls), /Couldn't read the usage log: /u);
+      assert.match(sentTexts(calls), /Занялась этим — отвечу в чате/u);
+      assert.doesNotMatch(sentTexts(calls), /usage log|toString/u);
     });
   } finally {
     rmSync(usageLog, { force: true });
@@ -1926,7 +1927,7 @@ test("/restart restarts the service after the reset", async () => {
   });
 });
 
-test("/restart says so when the service cannot restart", async () => {
+test("/restart that cannot restart promises to finish it, without a failure", async () => {
   idleSession();
   await withFakeSystemctl(1, async () => {
     await withBotApi(botOk, async (calls) => {
@@ -1936,14 +1937,19 @@ test("/restart says so when the service cannot restart", async () => {
         await handleControl(textUpdate(1022, "/restart"), deps),
         true,
       );
-      assert.match(edits(calls)[0] ?? "", /перезапустить Iva не удалось/u);
+      assert.match(
+        edits(calls)[0] ?? "",
+        /Диалог сброшен\. Перезапуск доведу сама — отвечу в чате\./u,
+      );
     });
   });
 });
 
 const groupChat = { id: -100, type: "group" };
+/** Сбой сброса — агенту, экрану — обещание без текста сбоя (ADR-0040, W1900). */
+const RESET_HANDED = "Сброс диалога доведу сама — отвечу в чате.";
 
-test("/new in a group without an addressed message names the problem", async () => {
+test("/new in a group without an addressed message asks to reply to Iva", async () => {
   await withBotApi(botOk, async (calls) => {
     const { resets, deps } = resetDeps();
 
@@ -1952,7 +1958,10 @@ test("/new in a group without an addressed message names the problem", async () 
       true,
     );
     assert.deepEqual(resets, []);
-    assert.match(edits(calls)[0] ?? "", /Не удалось определить этот диалог/u);
+    assert.match(
+      edits(calls)[0] ?? "",
+      /ответьте \/new на последнее сообщение Ивы/u,
+    );
   });
 });
 
@@ -1991,10 +2000,7 @@ test("a failed group reset keeps the shared queue and is consumed", async () => 
       clearQueue: false,
       discardThroughUpdateId: undefined,
     });
-    assert.match(
-      edits(calls)[0] ?? "",
-      /Восстановление после сброса не завершено/u,
-    );
+    assert.ok((edits(calls)[0] ?? "").includes(RESET_HANDED));
   });
 });
 
@@ -2010,10 +2016,7 @@ test("a failed private reset of unknown phase is thrown back for retry", async (
       handleControl(textUpdate(1026, "/new"), deps),
       (error) => error === failure,
     );
-    assert.match(
-      edits(calls)[0] ?? "",
-      /Восстановление после сброса не завершено/u,
-    );
+    assert.ok((edits(calls)[0] ?? "").includes(RESET_HANDED));
   });
 });
 
@@ -2025,7 +2028,7 @@ test("a remote reset failure is left to recovery", async () => {
     });
 
     assert.equal(await handleControl(textUpdate(1027, "/new"), deps), true);
-    assert.match(edits(calls)[0] ?? "", /Не удалось подтвердить сброс/u);
+    assert.ok((edits(calls)[0] ?? "").includes(RESET_HANDED));
   });
 });
 
@@ -2041,7 +2044,7 @@ test("a backoff failure is consumed only while the reset intent is saved", async
       await handleControl(textUpdate(1028, "/new"), saved.deps),
       true,
     );
-    assert.match(edits(calls)[0] ?? "", /Повтор сброса уже запланирован/u);
+    assert.ok((edits(calls)[0] ?? "").includes(RESET_HANDED));
 
     const unsaved = resetDeps(backoff, { intentPending: false });
     await assert.rejects(
@@ -2051,7 +2054,7 @@ test("a backoff failure is consumed only while the reset intent is saved", async
   });
 });
 
-test("an escalated intent failure tells the owner to run iva reset", async () => {
+test("an escalated intent failure goes to the agent; the owner gets a promise", async () => {
   idleSession();
   await withBotApi(botOk, async (calls) => {
     const { deps } = resetDeps(async () => {
@@ -2062,7 +2065,7 @@ test("an escalated intent failure tells the owner to run iva reset", async () =>
     });
 
     assert.equal(await handleControl(textUpdate(1030, "/new"), deps), true);
-    assert.match(edits(calls)[0] ?? "", /iva reset/u);
+    assert.ok((edits(calls)[0] ?? "").includes(RESET_HANDED));
   });
 });
 
@@ -2161,7 +2164,10 @@ test("an unreadable secret file asks for the contents as text", async () => {
 
   assert.equal(consumed, true);
   assert.deepEqual(events.slice(0, 2), ["delete", "download"]);
-  assert.match((events[2] as [string, string])[1], /Не смог прочитать/u);
+  assert.match(
+    (events[2] as [string, string])[1],
+    /Вставь, пожалуйста, содержимое файла текстом/u,
+  );
   assert.equal(events.length, 3);
 });
 
@@ -2872,10 +2878,10 @@ test("a second «Я в курсе» on the deleted message is a hint, no second 
   const late = modelTap(713, 812, "Я в курсе: Иван", watchItem);
   assert.equal(await handleControl(late, gone.deps), true);
   modelNotWoken(late);
-  assert.deepEqual(gone.acks, [["cq-713", "Не смогла удалить сообщение"]]);
+  assert.deepEqual(gone.acks, [["cq-713", "Удали его вручную, пожалуйста"]]);
 });
 
-test("a refused or failed deleteMessage gives the «could not delete» hint and nothing else", async () => {
+test("a refused or failed deleteMessage asks to delete it by hand and nothing else", async () => {
   for (const result of [false, new Error("network down")]) {
     const { acks, deletes, replies, deps } = gotItDeps(result);
     const update = modelTap(721, 821, "Я в курсе: Иван", watchItem);
@@ -2885,7 +2891,7 @@ test("a refused or failed deleteMessage gives the «could not delete» hint and 
 
     modelNotWoken(update);
     assert.deepEqual(deletes, [[7, 821]]);
-    assert.deepEqual(acks, [["cq-721", "Не смогла удалить сообщение"]]);
+    assert.deepEqual(acks, [["cq-721", "Удали его вручную, пожалуйста"]]);
     assert.deepEqual(replies, []);
   }
   // Отказ не запомнен: следующий тап снова пробует удалить.
@@ -2939,7 +2945,7 @@ test("the default deleteImpl calls deleteMessage on the wire; a refusal is the h
   assert.deepEqual(calls[0][1], { chat_id: 7, message_id: 841 });
   assert.deepEqual(acks, [
     ["cq-741", "✅ Я в курсе"],
-    ["cq-742", "Не смогла удалить сообщение"],
+    ["cq-742", "Удали его вручную, пожалуйста"],
   ]);
 });
 

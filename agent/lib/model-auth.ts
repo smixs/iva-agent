@@ -109,120 +109,39 @@ export function modelAuthFailure(
   return auth || forbiddenKey || statuses.includes(401) ? resolved : null;
 }
 
-const JOB_NAMES: Readonly<Record<string, readonly [string, string]>> = {
-  "memory-night": ["ночная память", "nightly memory"],
-  proactive: ["обзор дня", "daily overview"],
-  "memory-digest": ["обзор дня", "daily overview"],
-};
-function authJobName(name: string, lang: AuthLanguage): string {
-  return (
-    JOB_NAMES[name]?.[lang === "ru" ? 0 : 1] ??
-    (lang === "ru" ? "задание по расписанию" : "scheduled job")
-  );
-}
-
-type AuthTextFacts = {
-  since?: number;
-  answers?: boolean;
-  jobs?: readonly string[];
-  timeZone?: string;
-};
-function authEffects(facts: AuthTextFacts, lang: AuthLanguage): string[] {
-  const jobs = [
-    ...new Set((facts.jobs ?? []).map((job) => authJobName(job, lang))),
-  ];
-  return [
-    ...(facts.answers
-      ? [lang === "ru" ? "ответы на сообщения" : "replies to messages"]
-      : []),
-    ...jobs,
-  ];
-}
-function authSince(facts: AuthTextFacts, lang: AuthLanguage): string {
-  if (facts.since === undefined) return "";
-  return new Intl.DateTimeFormat(lang === "ru" ? "ru-RU" : "en-GB", {
-    timeZone: facts.timeZone ?? "UTC",
-    day: "numeric",
-    month: "long",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(facts.since);
-}
 function authRepair(provider: string): string | null {
   if (provider === "claude") return "claude auth login";
   if (provider === "antigravity") return "agy acp --login";
   return provider === "codex" ? "iva login" : null;
 }
-function authImpact(facts: AuthTextFacts, lang: AuthLanguage): string {
-  const effects = authEffects(facts, lang);
-  const when = authSince(facts, lang);
-  const affected = effects.length
-    ? lang === "ru"
-      ? `, поэтому сейчас недоступны ${effects.join(", ")}`
-      : `, so these are currently unavailable: ${effects.join(", ")}`
-    : "";
-  const since = when
-    ? lang === "ru"
-      ? ` (с ${when})`
-      : ` (since ${when})`
-    : "";
-  return affected + since;
-}
-function externalClaudeAuthText(lang: AuthLanguage, impact: string): string {
-  if (lang === "ru")
-    return `Внешний пропуск Claude, который использует Ива, не принимается${impact}.\nПропуск приходит извне. Проверьте службу синхронизации внешнего пропуска на машине, где стоит Ива, затем напишите мне любое сообщение.`;
-  return `The external Claude access token used by Iva is not accepted${impact}.\nThe token is supplied externally. Check the external access synchronization service on the machine running Iva, then send me any message.`;
-}
-function standardAuthText(
-  provider: string,
-  lang: AuthLanguage,
-  impact: string,
-): string {
+
+// Ива сама не может работать: владельцу — только просьба о действии, без текста ошибки
+// (W1900, 19.12.2026: «нужно снова войти в Claude»; ADR-0040).
+export function modelAuthText(provider: string, lang: AuthLanguage): string {
+  if (provider === "claude" && readClaudeAuthSnapshot().source === "external")
+    return lang === "ru"
+      ? "Нужно обновить внешний пропуск Claude: проверьте службу синхронизации пропуска на машине, где стоит Ива, затем напишите мне любое сообщение."
+      : "The external Claude pass needs renewing: check the pass synchronization service on the machine running Iva, then send me any message.";
   const name = Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider] : "API";
   const repair = authRepair(provider);
-  if (lang === "ru")
-    return `${repair ? `Вход Ивы в ${name} истёк` : "Ключ API, который использует Ива, не принимается"}${impact}.\nКак починить: на машине, где стоит Ива, ${repair ? `выполните \`${repair}\`` : "замените ключ в /menu → Модель"}, затем напишите мне любое сообщение.`;
-  return `${repair ? `Iva's login to ${name} has expired` : "The API key used by Iva is not accepted"}${impact}.\nHow to fix: on the machine running Iva, ${repair ? `run \`${repair}\`` : "replace the key in /menu → Model"}, then send me any message.`;
-}
-export function modelAuthText(
-  provider: string,
-  lang: AuthLanguage,
-  facts: AuthTextFacts = {},
-): string {
-  const impact = authImpact(facts, lang);
-  return provider === "claude" && readClaudeAuthSnapshot().source === "external"
-    ? externalClaudeAuthText(lang, impact)
-    : standardAuthText(provider, lang, impact);
+  if (repair === null)
+    return lang === "ru"
+      ? "Нужен новый ключ API: замените его в /menu → Модель, затем напишите мне любое сообщение."
+      : "I need a new API key: replace it in /menu → Model, then send me any message.";
+  return lang === "ru"
+    ? `Нужно снова войти в ${name}: на машине, где стоит Ива, выполните \`${repair}\`, затем напишите мне любое сообщение.`
+    : `I need you to sign in to ${name} again: on the machine running Iva, run \`${repair}\`, then send me any message.`;
 }
 
+/** Вход вернулся: короткое «снова на связи»; задания, упавшие без входа, разбирает агент. */
 export function modelAuthRecoveryText(
   provider: string,
   lang: AuthLanguage,
-  jobs: readonly string[],
 ): string {
   const name = Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider] : "API";
-  const base =
-    lang === "ru"
-      ? `Вход в ${name} восстановлен, я снова на связи.`
-      : `Login to ${name} is restored, I am available again.`;
-  const night = jobs.includes("memory-night")
-    ? lang === "ru"
-      ? " Ночная память соберёт пропущенные дни при следующем запуске."
-      : " Nightly memory will catch up on missed days at its next run."
-    : "";
-  const rest = jobs.filter((job) => job !== "memory-night");
-  // Names come from jobs.json, but only safe schedule names become command arguments.
-  const commands = rest
-    .filter((job) => /^[a-zA-Z0-9_-]+$/u.test(job))
-    .map((job) => `\`iva jobs ack ${job}\``)
-    .join(", ");
-  const ack = commands
-    ? lang === "ru"
-      ? ` Проверьте оставшиеся провалы и закройте их: ${commands}.`
-      : ` Check the remaining failures and acknowledge them: ${commands}.`
-    : "";
-  return base + night + ack;
+  return lang === "ru"
+    ? `Вход в ${name} восстановлен, я снова на связи.`
+    : `Login to ${name} is restored, I am available again.`;
 }
 
 /** A direct SDK caller reports its successful call in the existing schedule stderr tail. */

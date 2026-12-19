@@ -23,6 +23,7 @@ import {
 } from "./model-auth-state.ts";
 import type { AuthObservation } from "./model-auth-state.ts";
 import { isQuietHour, parseProactive } from "./proactive-config.ts";
+import { wakeAgent } from "./agent-wake.ts";
 import { readSettingsState } from "./settings.ts";
 import { resolveTimeZone } from "../../packages/timezone/index.ts";
 import {
@@ -128,7 +129,6 @@ export async function tickModelAuth({
       dir,
       facts,
       language,
-      timeZone,
       deliver,
     });
   }
@@ -166,21 +166,17 @@ async function deliverAuthStatus(
     dir: string;
     facts: ReturnType<typeof readFactsSync>;
     language: AuthLanguage;
-    timeZone: string;
     deliver: (text: string) => Promise<boolean>;
   },
 ): Promise<void> {
-  const { dir, facts, language, timeZone, deliver } = context;
+  const { dir, facts, language, deliver } = context;
   const key = authKey(status.provider);
   if (status.failedAt > status.successAt) {
     await alertOnce(
       dir,
       key,
       "expired",
-      () =>
-        deliver(
-          modelAuthText(status.provider, language, { ...status, timeZone }),
-        ),
+      () => deliver(modelAuthText(status.provider, language)),
       MODEL_AUTH_REPEAT_MS,
     );
     return;
@@ -195,8 +191,21 @@ async function deliverAuthStatus(
       status.jobs.includes(name)
     );
   });
-  if (await deliver(modelAuthRecoveryText(status.provider, language, jobs)))
-    alertResolved(dir, key);
+  if (!(await deliver(modelAuthRecoveryText(status.provider, language))))
+    return;
+  alertResolved(dir, key);
+  // Задания, упавшие без входа, — работа агента, а не владельца (ADR-0040, W1897).
+  if (jobs.length > 0)
+    wakeAgent(
+      {
+        key: `model-auth-recovered:${status.provider}`,
+        source: "schedule",
+        where: `Regular jobs that failed while the ${status.provider} login was expired`,
+        reason: `the login is restored; these jobs are still failed and not acknowledged: ${jobs.join(", ")}`,
+        done: "memory-night catches up on missed days at its next run by itself; rerun or acknowledge the rest (iva jobs ack <name>).",
+      },
+      { dir },
+    );
 }
 
 // The child is transport only. All evidence and alertOnce writes happen in this agent process.

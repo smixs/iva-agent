@@ -6,14 +6,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { parseTelegramUpdate } from "eve/channels/telegram";
 import {
+  agentWakeUpdateId,
   drainAgentWakes,
+  isAgentWakeTurn,
   listAgentWakes,
   redactInstallationSecrets,
   wakeAgent as writeWake,
   type AgentWakeRow,
 } from "./agent-wake-store.ts";
 import { wakeAgent } from "./agent-wake.ts";
+import { buildAuth } from "./telegram-inbound.ts";
 
 const root = mkdtempSync(join(tmpdir(), "iva-agent-wake-store-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -128,4 +132,36 @@ test("notBefore holds the wake until then; the drain admits it once it is due", 
     { dir, env, now },
   );
   assert.equal(only(dir).nextAttemptAt, now);
+});
+
+test("W1897: ход-пробуждение узнаётся по сообщению моста, обычное сообщение и служебные ходы — нет", () => {
+  // Так мост кладёт строку пробуждения в чат владельца (scripts/poller/main.ts, admitOwnerSystemMessage).
+  const authOf = (messageId: number) => {
+    const update = parseTelegramUpdate({
+      update_id: messageId,
+      message: {
+        message_id: messageId,
+        date: 1,
+        from: { id: 42, is_bot: false, first_name: "Owner" },
+        chat: { id: 42, type: "private" },
+        text: "[System event: an error, not a message from the owner.]",
+      },
+    });
+    assert.ok(update?.kind === "message");
+    const auth = buildAuth(update.message);
+    return { session: { auth: { initiator: auth, current: auth } } };
+  };
+  assert.equal(isAgentWakeTurn(authOf(agentWakeUpdateId("00000000000001-abcdef12"))), true);
+  assert.equal(isAgentWakeTurn(authOf(agentWakeUpdateId("99999999999999-ffffffff"))), true);
+  assert.equal(isAgentWakeTurn(authOf(1771)), false, "сообщение владельца");
+  assert.equal(isAgentWakeTurn(authOf(2 ** 52 + 5)), false, "исход помощника");
+  assert.equal(isAgentWakeTurn(authOf(2 ** 52 + 2 ** 32 + 5)), false, "отложенная команда");
+  const service = {
+    authenticator: "iva-bearer",
+    principalId: "iva-internal-client",
+    attributes: { iva_turn: "brief", message_id: String(agentWakeUpdateId("x")) },
+  };
+  assert.equal(isAgentWakeTurn({ session: { auth: { current: service } } }), false);
+  assert.equal(isAgentWakeTurn({}), false);
+  assert.equal(isAgentWakeTurn(null), false);
 });

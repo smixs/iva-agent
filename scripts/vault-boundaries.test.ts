@@ -37,7 +37,7 @@ test("инструкции CORE и PERSONA отдают блок с причин
   });
 });
 
-test("экран памяти показывает причину, а не «ядро пусто»", async () => {
+test("экран памяти просит поправить настройку, а не говорит «ядро пусто»", async () => {
   await withEmptyVault(async () => {
     const screen = (await import("../scripts/lib/menu/core.ts")).default;
     const context = {
@@ -49,8 +49,11 @@ test("экран памяти показывает причину, а не «я�
       flows: {},
     };
     const view = await screen.render({} as never, context as never);
-    assert.match(view.text, /Хранилище не настроено/);
-    assert.match(view.text, /ASSISTANT_VAULT_DIR/);
+    assert.match(
+      view.text,
+      /Чтобы открыть ядро памяти, поправь ASSISTANT_VAULT_DIR/,
+    );
+    assert.doesNotMatch(view.text, /Хранилище не настроено|is empty/u);
     assert.ok(!view.text.includes("Ядро памяти пусто"));
   });
 });

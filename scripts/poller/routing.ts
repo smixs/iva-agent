@@ -141,6 +141,14 @@ type DirectDeliveryOptions = {
   logImpl?: (...parts: unknown[]) => void;
 };
 
+// Сообщения, которые собрал сам мост, а не написал владелец: системные (исходы помощников,
+// отложенные команды, пробуждения агента — update_id от 2^52: helper-outcomes.ts, main.ts,
+// agent-wake-store.ts) и выжимка интервью ядра (отрицательный update_id: menu/core.ts).
+// Просить владельца прислать их ещё раз нельзя — их повторяет durable inbox.
+const SYSTEM_UPDATE_IDS = 2 ** 52;
+const builtByBridge = (updateId: number) =>
+  updateId < 0 || updateId >= SYSTEM_UPDATE_IDS;
+
 async function deliverDirectUpdate(
   update: TelegramQueueUpdate,
   {
@@ -194,6 +202,14 @@ async function deliverDirectUpdate(
 
     if (failureNotified) return;
     failureNotified = true;
+    if (builtByBridge(update.update_id)) {
+      logImpl(
+        `direct delivery of bridge-built message ${update.update_id} for ${key} was not accepted; the durable inbox retries it`,
+      );
+      return;
+    }
+    // eve не приняла сообщение владельца: только шаг, без текста сбоя (ADR-0040, W1900).
+    // Агента не будим: его пробуждение идёт тем же путём и при той же беде повторило бы сбой.
     try {
       await alertImpl(
         alertDataDir,
@@ -203,8 +219,8 @@ async function deliverDirectUpdate(
           await sendFailureImpl(
             key,
             trImpl(
-              "Couldn't process the message - repeat it or use /new",
-              "Не получилось обработать сообщение - повтори или /new",
+              "Please send this message again.",
+              "Пришли, пожалуйста, это сообщение ещё раз.",
             ),
           );
           return true;

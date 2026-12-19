@@ -1169,15 +1169,37 @@ async function notify(
 
 async function report(done: readonly string[], failedDays: number) {
   const send = telegram();
-  const text =
-    notice.nightReport(T, {
-      days: done.map((date) => ({ date, gist: gistOf(date) })),
-      created: tally.created.size,
-      updated: [...tally.updated].filter((card) => !tally.created.has(card))
-        .length,
-      failedDays,
-      problems: jobs.length > 0,
-    }) + recoveryText();
+  const text = notice.nightReport(T, {
+    days: done.map((date) => ({ date, gist: gistOf(date) })),
+    created: tally.created.size,
+    updated: [...tally.updated].filter((card) => !tally.created.has(card))
+      .length,
+  });
+  // Неразобранные дни, незаписанные правки и поднятые пределы — работа агента, а не строки
+  // Report (ADR-0040, W1897): владелец получает только итог ночи.
+  const problems = [
+    ...(failedDays
+      ? [
+          `${String(failedDays)} day(s) were not processed; the next night retries them from the cache`,
+        ]
+      : []),
+    ...(jobs.length > 0
+      ? [
+          `some Card writes were not saved (the run journal has the rest):\n${jobs.slice(-20).join("\n")}`,
+        ]
+      : []),
+    ...recoveryNotices().map(([english]) => english),
+  ];
+  if (problems.length > 0)
+    wakeAgent(
+      {
+        key: "night:report-problems",
+        source: "night",
+        where: "Night memory run (memory-night): what the Report leaves out",
+        reason: problems.join("\n"),
+      },
+      { dir: dataDir },
+    );
   const delivery = await notice.deliverMemoryReport({
     dataDir,
     settings,
@@ -1194,6 +1216,7 @@ const recoveryNotices = () => [
   ...vaultGitNotices,
   ...(call?.nightCeiling.notices ?? []),
 ];
+// Поднятые пределы — в текст пробуждения агента (notify), не в Report.
 const recoveryText = () =>
   recoveryNotices().length
     ? `\n\n${recoveryNotices()

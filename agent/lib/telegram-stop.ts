@@ -13,6 +13,7 @@ import {
   type ChatRecord,
 } from "./run-status.ts";
 import { tr } from "./i18n.ts";
+import { screenHandedText, wakeOnScreenFailure } from "./agent-wake-store.ts";
 import { isPrivateTelegramChat } from "./telegram-private-chat.ts";
 import { traceStop } from "./trace.ts";
 import { botIdFromUpdate } from "../../packages/telegram-bots/index.ts";
@@ -45,7 +46,8 @@ export function stopOutcomeText(outcome: StopReplyOutcome): string {
   if (outcome === "requested") return tr("Stopping…", "Останавливаю…");
   if (outcome === "idle")
     return tr("Nothing is running right now.", "Сейчас ничего не выполняется.");
-  return tr("Couldn't stop the turn.", "Не удалось остановить ход.");
+  // Отказ — неполный конфиг: причину получил агент (wakeOnScreenFailure), экран без сбоя (W1900).
+  return screenHandedText(tr);
 }
 
 // Отменять можно ровно тогда, когда запись помнит непустой sessionId: свежесть
@@ -164,6 +166,11 @@ async function cancelTurnAndConfirm(
   // но и эскалация тут не поможет: это не зависший агент, а неполный конфиг.
   if (!hasCancelSecret(secret)) {
     runtime.logImpl("turn cancel failed: no TELEGRAM_WEBHOOK_SECRET_TOKEN");
+    wakeOnScreenFailure(
+      "/stop",
+      "TELEGRAM_WEBHOOK_SECRET_TOKEN is empty, so the cancel route of the channel answers 401",
+      { step: "stopping the running turn by the owner's /stop or ■" },
+    );
     return traceStopOutcome(chatKey, status, "failed");
   }
   // Факт явного Стопа, до POST: terminal-событие может прийти раньше ответа.

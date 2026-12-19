@@ -20,6 +20,10 @@ import {
 } from "../core-interview.ts";
 import { isRunning, chatKeyOf } from "#lib/run-status.ts";
 import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   VaultDirError,
   resolveVaultDir,
 } from "../../../packages/vault-dir/index.ts";
@@ -326,13 +330,12 @@ async function finish(
   try {
     await saveInterview(resolveVaultDir(process.cwd()), qa, record);
   } catch (error) {
-    const message = errorMessage(error);
+    wakeOnScreenFailure("menu: memory core interview", error, {
+      step: "saving vault/core-interview.md",
+    });
     return ctx.flows.screen(
       st,
-      `${ctx.tr(
-        `Couldn't save the interview: ${message}`,
-        `Не удалось сохранить интервью: ${message}`,
-      )}\n\n${menuBackLine(ctx, PARENT)}`,
+      `${screenHandedText(ctx.tr)}\n\n${menuBackLine(ctx, PARENT)}`,
     );
   }
 
@@ -378,10 +381,18 @@ export default {
   async render(st: MenuState, ctx: MenuContext) {
     const excerpt = await coreExcerpt();
     const T = ctx.tr;
-    // Тексты ошибок — не данные пользователя: их не экранируем (обратный слэш в имени
-    // переменной сломал бы и сырой текст, и outbound-гейт, который читает ту же строку).
+    // Хранилище настроено неверно: причина — агенту, экран без текста сбоя (ADR-0040, W1900).
+    if (excerpt.error)
+      wakeOnScreenFailure("menu: memory core", excerpt.error, {
+        step: "reading vault/CORE.md for the screen",
+      });
+    // Неверный ASSISTANT_VAULT_DIR — шаг владельца, а не сбой: экран просит поправить
+    // настройку, причина уходит агенту.
     const body = excerpt.error
-      ? `${T("Vault is misconfigured:", "Хранилище не настроено:")} ${excerpt.error}`
+      ? T(
+          "To open the memory core, fix ASSISTANT_VAULT_DIR in Iva's settings or remove that line — the vault folder is then used.",
+          "Чтобы открыть ядро памяти, поправь ASSISTANT_VAULT_DIR в настройках Ивы или убери эту строку — тогда хранилищем станет каталог vault.",
+        )
       : excerpt.text
         ? `${T("Current core:", "Текущее ядро:")}\n\n${escapeRichText(excerpt.text)}`
         : T("The memory core is empty.", "Ядро памяти пусто.");

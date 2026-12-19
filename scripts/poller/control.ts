@@ -35,6 +35,10 @@ import {
 } from "#lib/error-humanizer.ts";
 import { claimInterruptedTap, turnQuestion } from "#lib/turn-question.ts";
 import { readEnvFresh } from "../lib/env-file.ts";
+import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
 import { redactSecretValues } from "../../packages/secret-redaction/index.ts";
 import {
   configuredTelegramBots,
@@ -489,8 +493,8 @@ async function deleteSecretMessage(
     await replyTo(
       chatId,
       tr(
-        "Couldn't delete your message — please delete it manually.",
-        "Не смог удалить сообщение — удали его вручную.",
+        "Please delete your message with the key by hand.",
+        "Удали, пожалуйста, своё сообщение с ключом вручную.",
       ),
     ).catch(() => {});
   }
@@ -598,8 +602,8 @@ async function deliverDeletedFile(
     await io.reply(
       chatId,
       tr(
-        "Couldn't read that file — paste the contents as text instead.",
-        "Не смог прочитать файл — вставь содержимое текстом.",
+        "Paste the contents of the file as text, please.",
+        "Вставь, пожалуйста, содержимое файла текстом.",
       ),
     );
     return true;
@@ -933,7 +937,7 @@ function ownerPrivateMessage(
 
 const alreadyRemovedText = () => tr("Already removed", "Уже убрано");
 const notRemovedText = () =>
-  tr("Couldn't delete the message", "Не смогла удалить сообщение");
+  tr("Delete it by hand, please", "Удали его вручную, пожалуйста");
 
 // Удаление сообщения Watch: true — Telegram подтвердил. Отказ и сбой сети — false.
 async function deleteGotItMessage(
@@ -1380,7 +1384,8 @@ function usageReportText(text: string): string {
     });
     return formatUsageReport(agg);
   } catch (e: unknown) {
-    return "Couldn't read the usage log: " + errorMessage(e);
+    wakeOnScreenFailure("/usage", e, { step: "reading the usage log" });
+    return screenHandedText(tr);
   }
 }
 
@@ -1419,12 +1424,15 @@ async function compactConversation(command: ControlCommand) {
     return replyConfirmed(command.io, command.chatId, result.text);
   } catch (error) {
     log("compact command failed:", errorMessage(error));
+    wakeOnScreenFailure("/compact", error, {
+      step: "compressing the conversation; it stays as it is",
+    });
     return replyConfirmed(
       command.io,
       command.chatId,
       tr(
-        "Couldn't compress our conversation right now, kept everything as is — try again in a moment.",
-        "Не получилось сжать разговор сейчас, оставила всё как есть — попробуй ещё раз чуть позже.",
+        "Kept the conversation as it is. I'm on it — I'll answer in the chat.",
+        "Оставила разговор как есть. Занялась этим — отвечу в чате.",
       ),
     );
   }
@@ -1527,8 +1535,8 @@ async function reportUnidentified(run: ResetRun, status: SentMessage | null) {
     run.chatId,
     status,
     tr(
-      "⚠️ I couldn't identify this conversation. In a group, reply /new to Iva's latest message.",
-      "⚠️ Не удалось определить этот диалог. В группе ответьте /new на последнее сообщение Iva.",
+      "To pick the conversation in a group, reply /new to Iva's latest message.",
+      "Чтобы выбрать диалог в группе, ответьте /new на последнее сообщение Ивы.",
     ),
   );
   return replySucceeded(status);
@@ -1565,7 +1573,10 @@ async function resetFailed(reset: ActiveReset, e: unknown) {
     `scoped reset ${failure.phase} failed for ${reset.key}:`,
     failure.message,
   );
-  await editStatus(reset.chatId, reset.status, resetFailureText(failure));
+  wakeOnScreenFailure(reset.cmd, failure.message ?? failure.phase, {
+    step: `conversation reset, phase ${failure.phase}${failure.escalated ? "; the reset intent cannot be saved after repeated attempts — `iva reset` on the server clears it" : ""}`,
+  });
+  await editStatus(reset.chatId, reset.status, resetFailureText());
   if (resetFailureSettled(reset, failure)) return true;
   // Other private failures may precede durable intent or cleanup, so retain the
   // Telegram update for the polling-loop boundary to retry.
@@ -1592,31 +1603,12 @@ function intentEscalated(phase: string, failures: unknown): boolean {
   );
 }
 
-const RESET_FAILURE_TEXTS = new Map<string, () => string>([
-  [
-    "remote",
-    () =>
-      tr(
-        "⚠️ Couldn't confirm this conversation reset. Recovery will retry automatically.",
-        "⚠️ Не удалось подтвердить сброс диалога. Восстановление повторит его автоматически.",
-      ),
-  ],
-  ["backoff", retryScheduledText],
-]);
-
-const resetIncompleteText = () =>
-  tr(
-    "⚠️ Conversation reset recovery is incomplete. Iva will retry it before accepting queued work.",
-    "⚠️ Восстановление после сброса не завершено. Iva повторит его до приёма задач из очереди.",
+// Сброс не завершился: причину получил агент, экран — обещание без текста сбоя (W1897/W1900).
+function resetFailureText(): string {
+  return tr(
+    "I'll finish the conversation reset myself and answer in the chat.",
+    "Сброс диалога доведу сама — отвечу в чате.",
   );
-
-function resetFailureText(failure: ResetFailure): string {
-  if (failure.escalated)
-    return tr(
-      "⚠️ Conversation reset cannot be saved. Run iva reset on the server, then try /new again.",
-      "⚠️ Не удалось сохранить сброс диалога. Запусти iva reset на сервере, затем повтори /new.",
-    );
-  return (RESET_FAILURE_TEXTS.get(failure.phase) ?? resetIncompleteText)();
 }
 
 function resetFailureSettled(reset: ActiveReset, failure: ResetFailure) {
@@ -1636,10 +1628,17 @@ function backoffIntentSaved(reset: ActiveReset, failure: ResetFailure) {
 
 async function finishReset(reset: ActiveReset) {
   const text = (await restartFailed(reset.cmd))
-    ? tr(
-        "⚠️ Conversation reset, but Iva couldn't restart.",
-        "⚠️ Диалог сброшен, но перезапустить Iva не удалось.",
-      )
+    ? (wakeOnScreenFailure(
+        "/restart",
+        "systemctl --user restart iva.service did not succeed",
+        {
+          step: "restarting the agent after the conversation reset; the reset is done",
+        },
+      ),
+      tr(
+        "The conversation is reset. I'll finish the restart myself and answer in the chat.",
+        "Диалог сброшен. Перезапуск доведу сама — отвечу в чате.",
+      ))
     : reset.copy.complete;
   await editStatus(reset.chatId, reset.status, text);
   return true;

@@ -198,9 +198,17 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.22 · 19.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.24 · 19.12.2026 — expand the latest releases</b></summary>
 
 ### 19.12.2026
+
+#### v0.5.24
+
+- 🧯 **Only Iva herself deals with failures: chat answers, the Brief, Watch and Insight no longer see them, and one failure no longer wakes Iva twice**. Iva sees the list of open failures only in her own turn for sorting out an error, not in every answer to you, so an ordinary chat answer, the Brief, Watch, Insight or a reminder cannot name a breakage by accident. If Iva already got a failure when it happened, the morning Brief does not wake her for it again; an unfixed failure comes back to her no sooner than a day later. Developer checks (`npm test`) no longer leave service rows in the Iva folder.
+
+#### v0.5.23
+
+- 🧯 **When Iva cannot work by herself you get only a request for one step, without the error text; Iva sorts out failed menus and commands herself**. An expired model login now says «I need you to sign in to Claude again: run `claude auth login`…»; a spent model limit says «I'll be back when the model limit resets», and Iva answers herself after the reset. The Bridge, the schedule watchdog, the nightly memory report and the screens of the menu, `/model`, `/update`, `/new`, `/stop` and `/compact` no longer show «Couldn't…», codes or log lines: Iva gets the cause and the screen tells the outcome («I'm on it — I'll answer in the chat»). No more «Retry» buttons.
 
 #### v0.5.22
 

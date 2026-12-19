@@ -48,9 +48,12 @@ the Brief) is written back into the same row.
   failure, when; for `proactive` the last success comes from
   `data/rollup-status.json`) and the open failures. The same command reports the
   minute dispatcher's pulse in its reminders section.
-- Every agent turn carries a short "open failures" block, so the agent sees a
-  broken schedule even before you ask. A failed schedule stays there, and in the
-  morning Brief, until a later success or `iva jobs ack`.
+- A failure wakes the agent with a separate turn that carries a short "open
+  failures" block, so the agent fixes a broken schedule even before you ask.
+  Chat answers, the Brief, Watch and Insight never carry it: they go to you, and
+  failures do not (ADR-0040). A failed schedule stays open, and the morning
+  Brief hands it to the agent again unless it was handed already, until a later
+  success or `iva jobs ack`.
 - `iva jobs ack <name>` closes an open failure you decided not to fix. A later
   successful run closes one by itself.
 - If the agent cannot wake at all (the turn fails every time), one message per day

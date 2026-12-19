@@ -712,20 +712,25 @@ function createWorld(t: TestContext, options: { env?: boolean } = {}): World {
       const shell = runOptions.ttyInput === undefined ? "bash" : PYTHON;
       const command =
         runOptions.ttyInput === undefined ? argv : ["-c", RUN_IN_TTY, ...argv];
-      return spawnSync(shell, command, {
+      // Без своего TTY установщик — «headless», даже если раннер тестов сидит в терминале
+      // (Herdr, tmux): иначе `/dev/tty` открывается, и sudo идёт без `-n`. Node выполняет
+      // `detached` и у spawnSync (новая сессия), а типы его там не называют.
+      const options = {
         cwd: dir,
-        encoding: "utf8",
+        encoding: "utf8" as const,
         env: environment(runOptions),
+        detached: runOptions.ttyInput === undefined,
         input: runOptions.pipedStdin
           ? readFileSync(installer, "utf8")
           : runOptions.ttyInput,
-      });
+      };
+      return spawnSync(shell, command, options);
     },
     runAsync: (runOptions = {}) => {
       const child = spawn(
         "bash",
         [runOptions.script ?? join(install, "install.sh"), "--non-interactive"],
-        { cwd: dir, env: environment(runOptions) },
+        { cwd: dir, env: environment(runOptions), detached: true },
       );
       let output = "";
       const collect = (chunk: unknown): void => {

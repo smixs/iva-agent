@@ -1438,7 +1438,7 @@ await test("нечитаемое сообщение в личке получае
   assert.equal(calls.accepted, 0);
   assert.equal(calls.sent.length, 1);
   assert.match(calls.sent[0], /fields: poll/u);
-  assert.match(calls.sent[0], /Send it as text or a file/u);
+  assert.match(calls.sent[0], /send this as text or a file/u);
   // Дневник опроса пишется как раньше — уведомление его не заменяет.
   assert.match(dailyText().slice(before.length), /\[poll\]\nобед или ужин/u);
 });

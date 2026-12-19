@@ -215,7 +215,7 @@ function userMessagesSince(index: number) {
   ];
 }
 
-test("turn.failed on a provider limit wakes the agent after the reset, says nothing to the chat, even when finishStatus CAS misses", async () => {
+test("turn.failed on a provider limit wakes the agent after the reset, promises once in the chat, even when finishStatus CAS misses", async () => {
   const chatId = "701";
   const sessionId = "failed-session-cas-miss";
   const key = chatKeyOf(chatId);
@@ -240,7 +240,20 @@ test("turn.failed on a provider limit wakes the agent after the reset, says noth
 
   await emitTurnFailed(turnData, { chatId, sessionId });
 
-  assert.deepEqual(userMessagesSince(before), []);
+  // Лимит модели: одно обещание без текста ошибки (ADR-0040, W1900), причина — агенту.
+  const promise = [
+    {
+      method: "sendMessage",
+      body: {
+        chat_id: chatId,
+        text: "I'll be back when the model limit resets.",
+      },
+    },
+  ];
+  assert.deepEqual(
+    userMessagesSince(before).map(({ method, body }) => ({ method, body })),
+    promise,
+  );
   assert.equal(getChatStatus(key)!.sessionId, "newer-session");
   const wakes = wakesOf(chatId);
   assert.equal(wakes.length, 1);
@@ -263,7 +276,10 @@ test("turn.failed on a provider limit wakes the agent after the reset, says noth
     { chatId, sessionId },
   );
 
-  assert.deepEqual(userMessagesSince(before), []);
+  assert.deepEqual(
+    userMessagesSince(before).map(({ method, body }) => ({ method, body })),
+    promise,
+  );
   assert.equal(wakesOf(chatId).length, 1);
 });
 

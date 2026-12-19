@@ -18,6 +18,7 @@ import {
   type OpenFailure,
 } from "#lib/open-failures.ts";
 import type { Translate } from "./job-wake.ts";
+import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake-store.ts";
 
 export const WATCHDOG_SEND_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -82,98 +83,48 @@ export function agentTurnSeen(
   );
 }
 
-export function watchdogMessage(
-  failures: readonly OpenFailure[],
-  tr: Translate,
-  facts: readonly JobFact[] = [],
-): string {
-  const names: Record<string, string> = {
-    "memory-night": tr("Night memory", "Ночная обработка памяти"),
-    "jobs-watchdog": tr("Schedule check", "Проверка расписаний"),
-    proactive: tr("Review and updates", "Обзор и новости"),
-  };
-  const lines = failures.map((failure) => {
-    const fact = latestFact(facts, failure.name);
-    const reason = watchdogReason(fact?.tail ?? "", failure.reason, tr);
-    const when = new Date(failure.at)
-      .toISOString()
-      .replace("T", " ")
-      .replace(/\.\d{3}Z$/u, " UTC");
-    return `${names[failure.name] ?? failure.name} — ${when}: ${reason}.`;
-  });
-  if (failures.some((failure) => failure.name === "memory-night"))
-    lines.push(
-      tr(
-        "Some memory summaries are still pending. Source entries are preserved; the next night will retry them automatically.",
-        "Часть сводок памяти ещё не готова. Исходные записи сохранены; следующая ночь автоматически повторит сборку.",
-      ),
-    );
-  lines.push(
-    tr(
-      "Iva did not wake to handle the failure. To check it now, run iva doctor and send Iva: check the failed schedules.",
-      "Ива не проснулась разобрать провал. Для проверки сейчас выполни iva doctor и напиши Иве: проверь упавшие расписания.",
-    ),
+/**
+ * Агент не проснулся разобрать провал: сам он не может, поэтому владельцу — только просьба о
+ * действии без текста ошибки (W1900, ADR-0040). Что упало и почему — строкой пробуждения
+ * (`watchdogFailureReport`): она дождётся агента.
+ */
+export function watchdogMessage(tr: Translate): string {
+  return tr(
+    "I need your help: run iva doctor on the server, then send me «check the schedules».",
+    "Нужна твоя помощь: выполни на сервере iva doctor и напиши мне «проверь расписания».",
   );
-  return lines.join("\n");
 }
 
-/** Translate known causes, keeping provider traces and raw payloads out of the notice. */
-function watchdogReason(tail: string, error: string, tr: Translate): string {
-  const causes: Array<[RegExp, string]> = [
-    [/overloaded/iu, tr("the model is overloaded", "модель перегружена")],
-    [
-      /invalid.*key|\b401\b|insufficient.quota/iu,
-      tr(
-        "the model rejected access or the account quota was exhausted",
-        "модель отклонила доступ или исчерпана квота аккаунта",
-      ),
-    ],
-    [
-      /\b429\b|rate.?limit/iu,
-      tr(
-        "the model request rate limit was reached",
-        "провайдер временно ограничил частоту запросов",
-      ),
-    ],
-    [
-      /terminated|ECONNRESET|fetch failed|connection.*lost|связь.*оборвалась/iu,
-      tr(
-        "the connection to the model was interrupted",
-        "связь с моделью оборвалась",
-      ),
-    ],
-    [
-      /\b5\d{2}\b/iu,
-      tr(
-        "the model service is temporarily unavailable",
-        "сервис модели временно недоступен",
-      ),
-    ],
-  ];
-  for (const line of `${error}\n${tail}`.split("\n").reverse()) {
-    const cause = causes.find(([pattern]) => pattern.test(line));
-    if (cause) return cause[1];
-  }
-  if (/deadline|ceiling/iu.test(`${error}\n${tail}`))
-    return tr(
-      "the night time or request limit was reached",
-      "достигнут предел времени или запросов ночи",
-    );
-  return tr(
-    "the command ended with an error; details are in iva logs",
-    "команда завершилась с ошибкой; подробности в iva logs",
-  );
+/** Что упало — для агента, а не для владельца: имя, время, причина, хвост журнала. */
+export function watchdogFailureReport(
+  failures: readonly OpenFailure[],
+  facts: readonly JobFact[],
+): string {
+  return failures
+    .map((failure) => {
+      const when = new Date(failure.at)
+        .toISOString()
+        .replace("T", " ")
+        .replace(/\.\d{3}Z$/u, " UTC");
+      const tail = (latestFact(facts, failure.name)?.tail ?? "")
+        .trim()
+        .split("\n")
+        .slice(-5)
+        .join(" | ");
+      return `${failure.name} — ${when}: ${failure.reason}${tail ? `; log tail: ${tail}` : ""}`;
+    })
+    .join("\n");
 }
 
 /**
  * Таблица фактов не читается: агент в этом состоянии тоже не просыпается (пробуждение
  * начинается со чтения строки), поэтому страховка обязана сказать владельцу — иначе она
- * мертва ровно там, где заведена (слепая приёмка T20).
+ * мертва ровно там, где заведена (слепая приёмка T20). Только шаг владельца (W1900).
  */
 export function watchdogUnreadableMessage(tr: Translate): string {
   return tr(
-    "Iva cannot read the schedule run history, so it cannot check the results or wake to handle a failure. Run iva doctor and ask Iva to check the schedule history.",
-    "Ива не смогла прочитать историю запусков расписаний: проверить итоги и проснуться для разбора провала сейчас невозможно. Выполни iva doctor и попроси Иву проверить историю расписаний.",
+    "I need your help: run iva doctor on the server, then send me «check the schedule history».",
+    "Нужна твоя помощь: выполни на сервере iva doctor и напиши мне «проверь историю расписаний».",
   );
 }
 
@@ -206,7 +157,7 @@ export function watchdogDecision({
   if (failures.length === 0) return null;
   const latestFailureAt = Math.max(...failures.map((failure) => failure.at));
   if (agentTurnSeen(facts, latestFailureAt)) return null;
-  return watchdogMessage(failures, tr, facts);
+  return watchdogMessage(tr);
 }
 
 export interface WatchdogDeps {
@@ -215,6 +166,7 @@ export interface WatchdogDeps {
   readonly send: (text: string) => Promise<boolean>;
   readonly now?: () => number;
   readonly log?: (...args: unknown[]) => void;
+  readonly wake?: (input: AgentWakeInput) => unknown;
 }
 
 /** Один прогон сторожа: решить, отправить, отметить. Возвращает текст или null. */
@@ -268,6 +220,21 @@ export async function runJobWatchdog(
     log("watchdog: nothing to send");
     return null;
   }
+  // Что упало — агенту: строка дождётся его, когда он снова сможет работать (ADR-0040).
+  if (facts !== null)
+    (deps.wake ?? ((input) => wakeAgent(input, { dir: deps.dataDir })))({
+      key: "jobs-watchdog",
+      source: "schedule",
+      where:
+        "Daily schedule watchdog: failed regular jobs the agent did not wake for",
+      reason: watchdogFailureReport(
+        openJobFailures(facts).filter(
+          (failure) => now - failure.at <= OPEN_FAILURES_WINDOW_MS,
+        ),
+        facts,
+      ),
+      done: "The owner was asked only to run iva doctor and to send «check the schedules».",
+    });
   const sent = await deps.send(message);
   if (!sent) {
     // Отказ транспорта — провал запуска, а не тихий возврат: точка входа обязана выйти

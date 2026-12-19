@@ -119,13 +119,6 @@ export function logPaths(unit: string): string[] {
   return [`${base}.out.log`, `${base}.err.log`];
 }
 
-export function restartFailure(text: string): string {
-  if (serviceManager() !== "launchd") return text;
-  return /[А-Яа-я]/u.test(text)
-    ? "Не удалось перезапустить — `iva logs`"
-    : "Couldn't restart — `iva logs`";
-}
-
 export function controlFailure(
   args: readonly string[],
   manager = serviceManager(),

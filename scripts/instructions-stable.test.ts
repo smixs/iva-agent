@@ -41,12 +41,22 @@ test("long commands stay in the helper turn; later Reminders require the owner's
 });
 
 type Resolved = { content: string; role: string };
-type Resolver = () => unknown;
+type Resolver = (event?: unknown, ctx?: unknown) => unknown;
 
 const home = mkdtempSync(join(tmpdir(), "iva-instructions-stable-"));
 process.env.ASSISTANT_TIMEZONE = TIME_ZONE;
 process.env.ASSISTANT_DATA_DIR = join(home, "data");
 process.env.ASSISTANT_VAULT_DIR = join(home, "vault");
+
+const { agentWakeUpdateId } = await import("#lib/agent-wake-store.ts");
+const wakePrincipal = {
+  authenticator: "telegram-webhook",
+  principalId: "telegram:42",
+  attributes: { message_id: String(agentWakeUpdateId("00000000000001-abcdef12")) },
+};
+const WAKE_CTX = {
+  session: { auth: { initiator: wakePrincipal, current: wakePrincipal } },
+};
 
 const resolvers = new Map<string, Resolver>();
 for (const file of readdirSync(INSTRUCTIONS).filter((name) =>
@@ -67,7 +77,11 @@ async function resolveAt(
   timers.setTime(now);
   const results = new Map<string, Resolved>();
   for (const [file, resolver] of resolvers) {
-    const result = await resolver();
+    // Блок провалов приходит только в ход-пробуждение (W1897): его и проверяем.
+    const result = await resolver(
+      null,
+      file === "40-open-failures.ts" ? WAKE_CTX : undefined,
+    );
     if (result !== null) {
       const instruction = result as { content?: string; markdown?: string; role?: string };
       const content = instruction.content ?? instruction.markdown;

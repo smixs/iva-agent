@@ -132,6 +132,10 @@ function build(
   nodeImport?: string,
   nightTime?: string,
 ): { status: number | null; output: string } {
+  // Без настроенного каталога сборка берёт свой data/: каталог данных прогона тестов
+  // (scripts/test-data-dir.ts) или живой Ивы из окружения сюда не переходит.
+  const inherited = { ...process.env };
+  delete inherited.ASSISTANT_DATA_DIR;
   const result = spawnSync(
     process.execPath,
     [
@@ -142,7 +146,7 @@ function build(
       cwd: root,
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...inherited,
         NO_COLOR: "1",
         ...(nightTime === undefined ? {} : { MEMORY_NIGHT_TIME: nightTime }),
         ...(configuredDataDir === undefined

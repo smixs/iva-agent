@@ -818,7 +818,7 @@ const fetchHarness = async (url: unknown, options: FetchOptions = {}) => {
   }
   if (
     method === "sendMessage" &&
-    bodyText === "Couldn't process the message - repeat it or use /new"
+    bodyText === "Please send this message again."
   ) {
     failureNotices.push(body);
   }

@@ -450,7 +450,7 @@ test("провал в тихие часы, а агент не отвечает (
         lastSentAt: null,
         tr,
       }) ?? "",
-      /не проснулась разобрать провал/u,
+      /проверь расписания/u,
     );
   }
 });
@@ -480,4 +480,64 @@ test("вне тихих часов провал будит ход, как ран
   assert.equal(status, "answered");
   assert.deepEqual(sent, ["сломалось"]);
   assert.deepEqual(asked, [NOW + 5]);
+});
+
+test("W1897: прошедший ход по провалу ставит отметку «передан агенту» на ту же строку, что видит Brief; отложенный и упавший ход — нет", async () => {
+  const { failureLine, openJobFailures } = await import("#lib/open-failures.ts");
+  const night = fact({ name: "memory-night" });
+  const line = openJobFailures([night]).map(failureLine);
+  assert.deepEqual(line, ["job memory-night: exited 1"]);
+  const cases: Array<{
+    readonly name: string;
+    readonly turn: () => Promise<WakeTurnResult>;
+    readonly quiet: boolean;
+    readonly marked: readonly string[];
+  }> = [
+    {
+      name: "empty answer",
+      turn: () =>
+        Promise.resolve({
+          outcome: outcomeForDouble("completed", "<!-- iva:none -->", undefined, undefined),
+          status: "completed",
+        }),
+      quiet: false,
+      marked: line,
+    },
+    {
+      name: "quiet hours",
+      turn: () =>
+        Promise.resolve({
+          outcome: outcomeForDouble("completed", "Нужен вход.", undefined, undefined),
+          status: "completed",
+        }),
+      quiet: true,
+      marked: [],
+    },
+    {
+      name: "turn failed",
+      turn: () =>
+        Promise.resolve({
+          outcome: outcomeForDouble("failed", undefined, undefined, undefined),
+          status: "failed",
+        }),
+      quiet: false,
+      marked: [],
+    },
+  ];
+  for (const c of cases) {
+    const factsFile = file();
+    await recordFact(factsFile, night, NOW);
+    const marked: string[] = [];
+    await runJobWake("memory-night", NOW - 1000, {
+      factsFile,
+      tr,
+      runTurn: c.turn,
+      send: () => Promise.resolve(true),
+      quiet: () => c.quiet,
+      markHanded: (l) => marked.push(l),
+      now: () => NOW + 5,
+      log: () => {},
+    });
+    assert.deepEqual(marked, c.marked, c.name);
+  }
 });

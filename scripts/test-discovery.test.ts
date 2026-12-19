@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -22,7 +23,7 @@ const TEST_ROOTS = [
   "services/**/*.test.ts",
 ] as const;
 const EXPECTED_TEST_COMMAND =
-  'node --test --test-concurrency=4 "agent/**/*.test.ts" "scripts/**/*.test.ts" "services/**/*.test.ts"';
+  'node --import ./scripts/test-data-dir.ts --test --test-concurrency=4 "agent/**/*.test.ts" "scripts/**/*.test.ts" "services/**/*.test.ts"';
 
 function writeTest(path: string, name: string, failure = false): void {
   writeFileSync(
@@ -84,6 +85,45 @@ test("scoped discovery runs canonical tests and excludes a nested worktree", () 
     assert.match(output, /CANONICAL_SCRIPT_EXECUTED/u);
     assert.match(output, /CANONICAL_SERVICE_EXECUTED/u);
     assert.doesNotMatch(output, /NESTED_TEST_DISCOVERED/u);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test("npm test writes into a temporary data folder, never into data/ of the clone or a live Iva (W1897)", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "iva-test-data-dir-"));
+  const live = join(fixture, "live-iva-data");
+  try {
+    mkdirSync(join(fixture, "agent"), { recursive: true });
+    for (const name of ["a", "b"])
+      writeFileSync(
+        join(fixture, `agent/${name}.test.ts`),
+        `import { mkdirSync, writeFileSync } from "node:fs";\nimport { join } from "node:path";\nimport test from "node:test";\ntest("wake row", () => {\n  const dir = process.env.ASSISTANT_DATA_DIR ?? "";\n  mkdirSync(join(dir, "agent-wakes"), { recursive: true });\n  writeFileSync(join(dir, "agent-wakes", "row.json"), "{}");\n  console.log("DATA_DIR=" + dir);\n});\n`,
+      );
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, ASSISTANT_DATA_DIR: live };
+    delete childEnv.NODE_TEST_CONTEXT;
+    delete childEnv.IVA_TEST_DATA_DIR;
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        join(ROOT, "scripts/test-data-dir.ts"),
+        "--test",
+        "--test-concurrency=4",
+        "agent/**/*.test.ts",
+      ],
+      { cwd: fixture, encoding: "utf8", env: childEnv },
+    );
+    const output = `${result.stdout}${result.stderr}`;
+    assert.equal(result.status, 0, output);
+    const dirs = [...output.matchAll(/DATA_DIR=(\S+)/gu)].map((m) => m[1] ?? "");
+    assert.equal(dirs.length, 2, output);
+    for (const dir of dirs) {
+      assert.ok(dir.startsWith(join(tmpdir(), "iva-test-data-")), dir);
+      assert.equal(existsSync(dir), false, `${dir} is removed after the run`);
+    }
+    assert.equal(existsSync(live), false, "the live data folder is untouched");
+    assert.equal(existsSync(join(fixture, "data")), false);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

@@ -13,6 +13,10 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { writeFileAtomic } from "#lib/fs-atomic.ts";
 import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   startAuth,
   stopAuth,
   GWS_DIR,
@@ -71,10 +75,6 @@ const connectLine = (ctx: MenuContext) =>
 const checkLine = (ctx: MenuContext) =>
   button(ctx.tr("Check again", "Проверить"), `iva_menu:${SID}:do:check`);
 
-function errorMessage(error: unknown): string {
-  return (error as { readonly message: string }).message;
-}
-
 // Проба авторизации. Возвращает "missing" (нет бинаря gws), "unauth" (код 2) или "ok".
 // Неавторизованный gws выходит с кодом 2 сразу (без сети); авторизованный `+triage` может
 // не уложиться в 1.5с — таймаут трактуем как «похоже, подключено» (код != 2).
@@ -117,13 +117,12 @@ async function resetClient(
     else await rm(SECRET_PATH, { force: true });
     return true;
   } catch (error) {
-    const message = errorMessage(error);
+    wakeOnScreenFailure("menu: Google Workspace", error, {
+      step: "removing the gws tokens or writing client_secret.json",
+    });
     await ctx.flows.screen(
       st,
-      `${ctx.tr(
-        `Couldn't update the Google connection: ${message}`,
-        `Не удалось изменить подключение Google: ${message}`,
-      )}\n\n${cancelLine(ctx)}`,
+      `${screenHandedText(ctx.tr)}\n\n${cancelLine(ctx)}`,
     );
     return false;
   }
@@ -296,8 +295,8 @@ export default {
           [
             `# ${T("🔗 Google Workspace", "🔗 Google Workspace")}`,
             T(
-              "Couldn't start gws auth — is the client secret valid? Try again.",
-              "Не удалось запустить gws-авторизацию — проверь client_secret и попробуй снова.",
+              "Check the client secret (client_secret.json from Google Cloud) and tap «Connect» again.",
+              "Проверь client_secret (client_secret.json из Google Cloud) и нажми «Подключить» ещё раз.",
             ),
             connectLine(ctx),
             menuBackLine(ctx, PARENT),
@@ -351,8 +350,8 @@ export default {
         return ctx.flows.screen(
           st,
           `${ctx.tr(
-            "Couldn't parse that as JSON. Send the file contents again or cancel.",
-            "Не удалось разобрать JSON. Пришли содержимое файла ещё раз или отмени.",
+            "Send the whole contents of client_secret.json as text, or cancel.",
+            "Пришли всё содержимое client_secret.json текстом или отмени.",
           )}\n\n${cancelLine(ctx)}`,
         );
       }
@@ -416,8 +415,8 @@ export default {
         return ctx.flows.screen(
           st,
           `${T(
-            "Couldn't find an authorization code. Paste the whole redirect URL from the address bar, or cancel.",
-            "Не нашёл код авторизации. Пришли ВЕСЬ redirect-URL из адресной строки или отмени.",
+            "Paste the whole redirect URL from the address bar, or cancel.",
+            "Пришли ВЕСЬ redirect-URL из адресной строки или отмени.",
           )}\n\n${cancelLine(ctx)}`,
         );
       }
@@ -434,8 +433,8 @@ export default {
           st,
           [
             T(
-              "Couldn't hand the code to gws (the login window likely timed out). Tap «Connect» to try again.",
-              "Не удалось передать код gws (окно входа, вероятно, истекло по таймауту). Нажми «Подключить» и попробуй снова.",
+              "The login window has closed. Tap «Connect» and sign in again.",
+              "Окно входа закрылось. Нажми «Подключить» и войди ещё раз.",
             ),
             connectLine(ctx),
             menuBackLine(ctx, PARENT),
@@ -459,8 +458,8 @@ export default {
         st,
         [
           T(
-            "⚠️ Couldn't confirm the connection. Tap «Connect» to try again.",
-            "⚠️ Не удалось подтвердить подключение. Нажми «Подключить» и попробуй снова.",
+            "The Google account is not connected yet. Tap «Connect» and sign in again.",
+            "Google-аккаунт пока не подключён. Нажми «Подключить» и войди ещё раз.",
           ),
           connectLine(ctx),
           menuBackLine(ctx, PARENT),

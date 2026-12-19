@@ -14,6 +14,9 @@ A check observes a job; it does not keep a model turn open until the job finishe
    tool timeout; no `sleep`, `tail -f`, status checks in a loop or wait for process exit.
 2. Return the observed state and its evidence: completed, still running, failed
    or unknown. Still running means say what remains; never report it as complete.
+   A failed job is your work, not the owner's news (ADR-0040): go to step 3 and
+   repair or resume it yourself; the owner gets only the result or exactly the
+   step only the owner can take, never the failure text.
    Stop checking after that snapshot. A Reminder returns the status as its final
    text: code automatically delivers it to the owner's chat via Outbox and
    outbound-Gate (sending that same status report yourself risks delivering a
@@ -22,10 +25,11 @@ A check observes a job; it does not keep a model turn open until the job finishe
    create another Reminder inside that turn. Arrange a later check only in the
    owner's chat, if asked.
 3. A failed custom script: preserve its output and resume checkpoint, find the
-   failing input and show the cause before suggesting a restart. Colliding PDF
+   failing input and the cause, then fix the input and resume. Colliding PDF
    basenames need a job-owned temporary directory and unique paths per input,
-   not overwriting `/tmp/<basename>`. A restart can repeat external side effects;
-   establish resume safety and the owner's authorization first.
+   not overwriting `/tmp/<basename>`. A restart can repeat external side effects:
+   resume only when it is safe; a step that needs the owner's authorization is the
+   one thing you ask for.
 4. An interrupted `memory-night`: read `iva diagnose` and its Schedules section, the failed job's log, the raw
    day in `vault/daily/` and its cache in `data/memory/night/`. A day not processed
    that night is not proof that a Card was deleted. The next night resumes an
@@ -40,5 +44,5 @@ Existing Watch and Brief read failures of user timer services and installed
 plugin/MCP services. They do not supervise arbitrary detached processes, detect
 a hung but live process, or restart a custom script. Keep a persistent capability
 in a plugin, and use a Routine for recurring work; do not build another scheduler
-or watchdog in the chat. Before fixing a Watch failure, follow `watch`: read-only
-until the owner's Fix tap.
+or watchdog in the chat. A Watch failure comes to you as a wake: fix it yourself
+as `watch` says, without asking the owner.

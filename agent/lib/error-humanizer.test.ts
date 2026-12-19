@@ -135,15 +135,13 @@ test("refused credentials say who refused and where to fix it, without repeats",
     },
   ]) {
     assert.deepEqual(humanizeProviderError({ ...input, provider: "claude" }), {
-      en: modelAuthText("claude", "en", { answers: true }),
-      ru: modelAuthText("claude", "ru", { answers: true }),
+      en: modelAuthText("claude", "en"),
+      ru: modelAuthText("claude", "ru"),
     });
   }
   assert.equal(
     humanizeProviderError({ message: "Unauthorized" }).ru,
-    modelAuthText(modelAuthProvider(), "ru", {
-      answers: true,
-    }),
+    modelAuthText(modelAuthProvider(), "ru"),
   );
 });
 
@@ -554,8 +552,8 @@ test("a provider named like an Object method is told as «провайдер», 
     assert.deepEqual(
       humanizeProviderError({ message: "Unauthorized", provider }),
       {
-        en: modelAuthText("custom", "en", { answers: true }),
-        ru: modelAuthText("custom", "ru", { answers: true }),
+        en: modelAuthText("custom", "en"),
+        ru: modelAuthText("custom", "ru"),
       },
     );
   }
@@ -588,8 +586,8 @@ test("REPAIR1: the reply keeps strong auth evidence ahead of incidental status a
       provider: "claude",
     }),
     {
-      en: modelAuthText("claude", "en", { answers: true }),
-      ru: modelAuthText("claude", "ru", { answers: true }),
+      en: modelAuthText("claude", "en"),
+      ru: modelAuthText("claude", "ru"),
     },
   );
 });

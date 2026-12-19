@@ -19,6 +19,10 @@ import { readUpdateRun, type UpdateRun } from "../lib/update-run-journal.ts";
 import { writeFileAtomic } from "#lib/fs-atomic.ts";
 import { getLang, tr } from "#lib/i18n.ts";
 import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   ALLOWED,
   DATA_DIR,
   ENV_PATH,
@@ -183,16 +187,12 @@ export async function handleUpdateCheck(
     // same two answers: a version has no `.git` of its own, and the mirror's HEAD
     // is upstream's, so the running commit has to be named.
     info = await inspectImpl(upstreamQuery(root));
-  } catch {
+  } catch (error) {
+    wakeOnScreenFailure("/update", error, {
+      step: "checking the upstream for a new version",
+    });
     return messageEditSucceeded(
-      await edit(
-        chatId,
-        status.message_id,
-        tr(
-          "⚠️ Couldn't check for updates",
-          "⚠️ Не удалось проверить обновления",
-        ),
-      ),
+      await edit(chatId, status.message_id, screenHandedText(tr)),
     );
   }
   if (!info.hasCommitUpdate) {
@@ -365,14 +365,20 @@ async function startSelfUpdate(
   const r = await launchSelfUpdate(jobId);
   if (!r.ok) {
     await rm(join(jobsDir(), `${jobId}.json`), { force: true });
-    // systemd-run's own words go to the journal, and the first line reaches the chat:
-    // without them «couldn't start» is undebuggable (13.09.2026, three users at once).
-    const reason = r.msg.split("\n")[0].slice(0, 200);
+    // systemd-run's own words go to the journal and to the agent (ADR-0040): without them
+    // «couldn't start» is undebuggable (13.09.2026, three users at once). The chat gets
+    // only the owner's step (W1900), not the error.
     log("self-update launch failed:", r.msg || "(no output)");
+    wakeOnScreenFailure("/update", r.msg || "systemd-run gave no output", {
+      step: "launching the self-update job (systemd-run)",
+    });
     const failureNotice = await edit(
       chatId,
       messageId,
-      `${tr("⚠️ Couldn't start the update", "⚠️ Не удалось запустить обновление")}${reason ? `\n\n${reason}` : ""}\n\n${tr("Run on the server: iva update", "Запустите на сервере: iva update")}`,
+      tr(
+        "To update, run on the server: iva update. I'm on it too — I'll answer in the chat.",
+        "Чтобы обновиться, выполни на сервере: iva update. Я тоже занялась этим — отвечу в чате.",
+      ),
     );
     return messageEditSucceeded(failureNotice);
   }

@@ -1,6 +1,6 @@
 ---
 name: make-plugin
-description: "Use when the owner asks for a new capability ('make a plugin that…', 'teach yourself to…', 'connect X'), asks how to write a plugin, or taps Disable <name> after an Insight: build a plugin folder, install skills-only plugins yourself, and propose code or MCP for the owner's tap."
+description: "Use when the owner asks for a new capability ('make a plugin that…', 'teach yourself to…', 'connect X') or asks how to write a plugin: build a plugin folder, install skills-only plugins yourself, and propose code or MCP for the owner's tap."
 ---
 
 # Make a plugin
@@ -66,11 +66,6 @@ Wait for the code's Install tap as below; preserve the existing trust boundaries
   An owner's "откати" means `iva plugin remove <name>` for this plugin.
 - A refusal from `propose` or `add` is plain text: fix the draft (the diagnostic names the file)
   and run it again.
-
-After a confirmed failure-fix install, record its actual time on the Insight Card.
-On an owner's `Disable <name>` tap, match the Card and installed plugin, then run
-`iva plugin disable <name>`. Read the receipt, record the outcome and reply in one
-phrase. A scheduled Insight only proposes this action; a decline keeps the plugin.
 
 ## 3. Offer it to the Marketplace
 

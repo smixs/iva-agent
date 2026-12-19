@@ -416,9 +416,44 @@ test("a direct acceptance timeout is rejected after one cleanup and notification
   );
   assert.deepEqual(
     calls.filter(([kind]) => kind === "send"),
-    [["send", "1:", "Не получилось обработать сообщение - повтори или /new"]],
+    [["send", "1:", "Пришли, пожалуйста, это сообщение ещё раз."]],
   );
 });
+
+// Сообщение, собранное мостом (пробуждение агента, исход помощника, выжимка интервью), владелец
+// не писал: просить его прислать это ещё раз нельзя (ADR-0040, W1900), повтор — дело durable inbox.
+for (const [what, updateId] of [
+  ["a system message (agent wake)", 2 ** 52 + 2 ** 33 + 7],
+  ["the core interview distillation", -226465526056523],
+] as const)
+  test(`${what} that eve did not accept asks the owner for nothing`, async () => {
+    const calls: Call[] = [];
+    const logs: string[] = [];
+    const result = await routeMessageUpdate(
+      { ...routedUpdate, update_id: updateId },
+      routeDeps({
+        statusImpl: () => ({ status: "idle", generation: 4, updatedAt: 900 }),
+        setStatusIfImpl: () => null,
+        sendFailureImpl: async (key, text) => calls.push(["send", key, text]),
+        logImpl: (...parts) => logs.push(parts.join(" ")),
+        deliverImpl: async (_update, options) => {
+          await options.onAcceptanceFailure({
+            kind: "timeout",
+            status: "timeout",
+            attempt: 1,
+          });
+          return false;
+        },
+      }),
+    );
+
+    assert.equal(result, "rejected");
+    assert.deepEqual(
+      calls.filter(([kind]) => kind === "send"),
+      [],
+    );
+    assert.ok(logs.some((line) => line.includes("durable inbox retries it")));
+  });
 
 test("direct acceptance failures clear each matching ingress and notify the chat once", async () => {
   let current: StatusRecord = {
@@ -496,7 +531,7 @@ test("direct acceptance failures clear each matching ingress and notify the chat
   );
   assert.deepEqual(
     calls.filter(([kind]) => kind === "send"),
-    [["send", "1:", "Не получилось обработать сообщение - повтори или /new"]],
+    [["send", "1:", "Пришли, пожалуйста, это сообщение ещё раз."]],
   );
 });
 

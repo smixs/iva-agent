@@ -550,8 +550,8 @@ async function unreadableNote(
   try {
     await effects.sendMessage(
       tr(
-        `I can't read this message${fields}. Send it as text or a file.`,
-        `Не могу прочитать это сообщение${fields}. Пришли текстом или файлом.`,
+        `Please send this as text or a file: I don't read this kind of message${fields}.`,
+        `Пришли это, пожалуйста, текстом или файлом: такой вид сообщения${fields} я не читаю.`,
       ),
     );
   } catch (error) {

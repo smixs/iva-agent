@@ -149,7 +149,7 @@ void test("iva beta: запись ветки не прошла — флаг не
   };
   await service.on("beta", [], st, ctx);
   assert.equal(screens.length, 1);
-  assert.match(screens[0], /не записан/u);
+  assert.match(screens[0], /Занялась этим — отвечу в чате/u);
   assert.doesNotMatch(screens[0], /Обновления: бета/u);
 });
 

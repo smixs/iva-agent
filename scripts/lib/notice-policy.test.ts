@@ -1120,9 +1120,10 @@ test(`nightReport: форма при любых фактах (seed ${REPORT_SEED
         lines.filter((line) => /\d{4}-\d{2}-\d{2}/u.test(line)).length,
         0,
       );
-      const failure = /Not everything|Не всё|Some small|Часть мелких/u;
-      const failures = lines.filter((line) => failure.test(line)).length;
-      assert.equal(failures, value.failedDays || value.problems ? 1 : 0);
+      // Провалы ночи — работа агента, а не строка Report (ADR-0040, W1897).
+      const failure =
+        /Not everything|Не всё|Some small|Часть мелких|not processed|не разобран/u;
+      assert.equal(lines.filter((line) => failure.test(line)).length, 0);
     }),
     { seed: REPORT_SEED, numRuns: 300 },
   );
@@ -1190,6 +1191,6 @@ test("nightReport: русские склонения дней", () => {
   assert.match(nightReport(RU, facts(3, 0)), /разобрала 3 дня памяти/u);
   assert.match(nightReport(RU, facts(5, 0)), /разобрала 5 дней памяти/u);
   assert.match(nightReport(RU, facts(11, 0)), /разобрала 11 дней памяти/u);
-  assert.match(nightReport(RU, facts(1, 2)), /2 дня не разобраны/u);
-  assert.match(nightReport(EN, facts(2, 1)), /1 day was not processed/u);
+  assert.doesNotMatch(nightReport(RU, facts(1, 2)), /не разобран/u);
+  assert.doesNotMatch(nightReport(EN, facts(2, 1)), /not processed/u);
 });

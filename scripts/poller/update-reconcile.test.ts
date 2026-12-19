@@ -1104,7 +1104,7 @@ test("UpdateJob FinalOnlyWhenPinned: the journal's settled phase is the ✅, wit
   assert.match(finals(calls)[0] ?? "", new RegExp(`${OLD} → ${NEW}`, "u"));
 });
 
-test("UpdateJob NoEndlessWatch: a run that closed by going back says it did not finish, and names the version that runs", async (t) => {
+test("UpdateJob NoEndlessWatch: a run that closed by going back promises to finish, and names the version that runs", async (t) => {
   clean(t);
   const root = install(t);
   runJournal("rolledback", {
@@ -1134,7 +1134,8 @@ test("UpdateJob NoEndlessWatch: a run that closed by going back says it did not 
   assert.equal(existsSync(path), false, "the job got its final and left");
   assert.equal(finals(calls).length, 1, calls.map((c) => c.text).join(" | "));
   assert.doesNotMatch(finals(calls)[0], /Iva updated/u);
-  assert.match(finals(calls)[0], /did not finish/iu);
+  assert.match(finals(calls)[0], /I'll finish the update myself/u);
+  assert.doesNotMatch(finals(calls)[0], /did not finish/iu);
   assert.match(finals(calls)[0], new RegExp(OLD, "u"));
 });
 

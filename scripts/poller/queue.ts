@@ -870,8 +870,7 @@ export async function reconcileScopedResetIntents({
   completeStateImpl = completeScopedResetState,
   clearIntentImpl = clearIntentIfCurrent,
   logImpl = log,
-  sendImpl = sendStaleRunNotice,
-  trImpl = tr,
+  wakeImpl = (input) => wakeAgent(input),
   now = Date.now,
   retryAfterMs = RESET_INTENT_RETRY_MS,
   escalatedRetryAfterMs = RESET_INTENT_ESCALATED_RETRY_MS,
@@ -885,8 +884,7 @@ export async function reconcileScopedResetIntents({
     expectedRequestedAt?: number,
   ) => Promise<unknown>;
   logImpl?: LogImpl;
-  sendImpl?: (chatKey: string, text: string) => Promise<unknown>;
-  trImpl?: (en: string, ru: string) => string;
+  wakeImpl?: (input: AgentWakeInput) => unknown;
   now?: () => number;
   retryAfterMs?: number;
   escalatedRetryAfterMs?: number;
@@ -981,14 +979,16 @@ export async function reconcileScopedResetIntents({
             failures >= escalationAttempts &&
             !resetMemoryOf(intent.chatKey).escalated
           ) {
+            // Сброс застрял: это ошибка для агента, а не владельца (ADR-0040, W1897).
             try {
-              await sendImpl(
-                intent.chatKey,
-                trImpl(
-                  "⚠️ Conversation reset is still blocked. Run iva reset on the server, then try /new again.",
-                  "⚠️ Сброс диалога всё ещё заблокирован. Запусти iva reset на сервере, затем повтори /new.",
-                ),
-              );
+              wakeImpl({
+                key: `reset-blocked:${intent.chatKey}`,
+                source: "reset",
+                where: `Conversation reset of chat ${intent.chatKey} (the owner's /new)`,
+                reason: `the reset intent could not be reconciled after ${String(failures)} attempts: ${String(errorMessage(error))}`,
+                step: "reconciling the saved reset intent before the queued messages of the chat",
+                done: "Retries continue on their own; `iva reset` on the server clears a blocked reset.",
+              });
               rememberResetIntent(intent.chatKey, { escalated: true });
             } catch (noticeError) {
               try {

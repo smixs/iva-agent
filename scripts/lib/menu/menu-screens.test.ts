@@ -759,7 +759,7 @@ test("repair 17: search selection, key fallback, restart outcomes and deferred a
   assert.match(st._last!.text, /Перезапускаю агента/);
   success = false;
   await searchScreen.on("rs", ["now"], st, h.ctx);
-  assert.match(st._last!.text, /Не удалось перезапустить/);
+  assert.match(st._last!.text, /Перезапуск доведу сама — отвечу в чате/);
   assert.deepEqual(calls, ["restart iva.service", "restart iva.service"]);
   await searchScreen.on("rs", ["later"], st, h.ctx);
   assert.match(st._last!.text, /Сохранил/);

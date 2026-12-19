@@ -613,12 +613,7 @@ async function checkModelAuth(
       (status) => status.provider === provider,
     );
     if (!expired) return false;
-    ctx.fail(
-      modelAuthText(provider, await noticeLang(ctx.env), {
-        ...expired,
-        timeZone: ctx.env.ASSISTANT_TIMEZONE,
-      }),
-    );
+    ctx.fail(modelAuthText(provider, await noticeLang(ctx.env)));
     return true;
   } catch (error) {
     if (!authoredTreeMissing(error))

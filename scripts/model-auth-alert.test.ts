@@ -3,7 +3,14 @@ import { sendModelAuthAlert } from "./model-auth-alert.ts";
 import "./fixtures/no-host-anthropic.ts";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { observeModelAuth, tickModelAuth } from "#lib/model-auth-alert.ts";
@@ -17,6 +24,21 @@ import { readAlertState } from "./lib/notice-policy.ts";
 import { sendTelegramHtml } from "./lib/telegram-send.ts";
 
 const START = Date.parse("2026-10-21T10:00:00Z");
+/** Строки пробуждения агента (data/agent-wakes/): что ушло Иве, а не владельцу. */
+function wakes(dir: string): { key: string; reason: string; done: string }[] {
+  const at = join(dir, "agent-wakes");
+  if (!existsSync(at)) return [];
+  return readdirSync(at)
+    .filter((name) => name.endsWith(".json") && !name.startsWith("."))
+    .map(
+      (name) =>
+        JSON.parse(readFileSync(join(at, name), "utf8")) as {
+          key: string;
+          reason: string;
+          done: string;
+        },
+    );
+}
 function fixture(t: TestContext, hour = START) {
   const dir = mkdtempSync(join(tmpdir(), "iva-auth-alert-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -65,7 +87,7 @@ function fixture(t: TestContext, hour = START) {
   };
 }
 
-test("failed Claude turns and memory-night share one daily Alert and retain factual effects", async (t) => {
+test("failed Claude turns and memory-night share one daily Alert that asks only for the sign-in step", async (t) => {
   const f = fixture(t);
   f.job();
   f.fail();
@@ -74,8 +96,9 @@ test("failed Claude turns and memory-night share one daily Alert and retain fact
   await f.tick();
   assert.equal(f.sent.length, 1);
   assert.match(f.sent[0], /claude auth login/u);
-  assert.match(f.sent[0], /ответы на сообщения, ночная память/u);
-  assert.match(f.sent[0], /21 октября/u);
+  // Просьба о шаге без списка последствий, даты и текста ошибки (ADR-0040, W1900).
+  assert.equal(f.sent[0], modelAuthText("claude", "ru"));
+  assert.doesNotMatch(f.sent[0], /истёк|ошибк|OAuth|ночная память/u);
   assert.equal(readAlertState(f.dir)[authKey("claude")]?.lastSentAt, START);
   f.setNow(START + MODEL_AUTH_REPEAT_MS);
   await f.tick();
@@ -87,7 +110,7 @@ test("Codex refresh and OpenRouter 401 carry their repair commands", async (t) =
   const f = fixture(t);
   for (const [message, provider, command] of [
     ["token refresh failed: 400 invalid_grant", "codex", "iva login"],
-    ["HTTP 401", "openrouter", "замените ключ в /menu"],
+    ["HTTP 401", "openrouter", "замените его в /menu"],
   ]) {
     f.env.MODEL_PROVIDER = provider;
     f.fail(modelAuthFailure(message, provider)!);
@@ -176,8 +199,13 @@ test("one recovery after Alert, old schedule failures cannot reopen it; night ca
   f.success();
   await f.tick();
   assert.equal(f.sent.length, 2);
-  assert.match(f.sent[1], /^Вход в Claude восстановлен, я снова на связи\./u);
-  assert.match(f.sent[1], /пропущенные дни при следующем запуске/u);
+  assert.equal(f.sent[1], "Вход в Claude восстановлен, я снова на связи.");
+  // Упавшие без входа задания — работа агента: одна строка пробуждения, владельцу ничего.
+  const woken = wakes(f.dir);
+  assert.equal(woken.length, 1);
+  assert.equal(woken[0].key, "model-auth-recovered:claude");
+  assert.match(woken[0].reason, /memory-night/u);
+  assert.match(woken[0].done, /catches up on missed days/u);
   assert.deepEqual(pendingModelAuth(f.dir), []);
   assert.equal(readAlertState(f.dir)[authKey("claude")], undefined);
 });
@@ -202,7 +230,10 @@ test("recovery delivery failure retries and remaining jobs get safe ack commands
   await f.tick({ send: () => Promise.resolve(false) });
   assert.ok(readAlertState(f.dir)[authKey("claude")]);
   await f.tick();
-  assert.match(f.sent[1], /iva jobs ack memory-digest/u);
+  assert.equal(f.sent[1], "Вход в Claude восстановлен, я снова на связи.");
+  assert.doesNotMatch(f.sent.join("\n"), /iva jobs ack/u);
+  assert.match(wakes(f.dir)[0]?.reason ?? "", /memory-digest/u);
+  assert.match(wakes(f.dir)[0]?.done ?? "", /iva jobs ack <name>/u);
 });
 
 test("empty or damaged throttle is fail-open", async (t) => {
@@ -224,10 +255,7 @@ test("English Alert and recovery are entirely English and use the shared text", 
   const f = fixture(t);
   f.fail();
   await f.tick({ lang: "en" });
-  assert.equal(
-    f.sent[0],
-    modelAuthText("claude", "en", { since: START, answers: true }),
-  );
+  assert.equal(f.sent[0], modelAuthText("claude", "en"));
   f.setNow(START + 1000);
   f.success();
   await f.tick({ lang: "en" });
@@ -264,7 +292,7 @@ test("relapse after recovery speaks immediately within the previous daily period
   f.fail();
   await f.tick();
   assert.equal(f.sent.length, 3);
-  assert.match(f.sent[2], /Вход Ивы в Claude истёк/u);
+  assert.equal(f.sent[2], modelAuthText("claude", "ru"));
 });
 
 test("a successful schedule restores login only with proof of an actual model call", async (t) => {

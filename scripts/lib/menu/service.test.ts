@@ -556,16 +556,17 @@ const gatedFind = (sent: string[], re: RegExp): string => {
   return found;
 };
 
-test("финальная сводка: вывод упавшей команды уходит отредактированным", async (t) => {
+// W1897/W1900: вывод упавшей команды получает агент, финальная сводка — без него.
+test("финальная сводка: вывод упавшей команды уходит агенту, экран без вывода", async (t) => {
   resetForTests();
   const { ctx, st, sent } = gatedStand(t, {
     svcSpec: () => leaks("process.exit(1)"),
   });
 
   await service.on("go", ["doc"], st, ctx);
-  await waitFor(() => sent.some((text) => /Есть проблемы/u.test(text)));
+  await waitFor(() => sent.some((text) => /Занялась этим/u.test(text)));
 
-  assert.match(gatedFind(sent, /Есть проблемы/u), /boom \[REDACTED\]/u);
+  assert.doesNotMatch(gatedFind(sent, /Занялась этим/u), /boom|Есть проблемы/u);
 });
 
 // Планты выше удобны гейту; здесь — форма, которую действительно печатает упавшая
@@ -577,13 +578,13 @@ test("вывод с ключом живого формата тоже не до�
   });
 
   await service.on("go", ["doc"], st, ctx);
-  await waitFor(() => sent.some((text) => /Есть проблемы/u.test(text)));
+  await waitFor(() => sent.some((text) => /Занялась этим/u.test(text)));
 
   assert.ok(
     sent.every((text) => !/sk-or-v1|4f9c1e77/u.test(text)),
     "ключ дошёл до Bot API",
   );
-  assert.match(gatedFind(sent, /Есть проблемы/u), /boom \[REDACTED\]/u);
+  assert.doesNotMatch(gatedFind(sent, /Занялась этим/u), /boom/u);
 });
 
 test("тикер и экран «Уже идёт»: та же строка вывода, тот же гейт", async (t) => {

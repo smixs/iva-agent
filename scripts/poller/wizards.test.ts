@@ -748,7 +748,7 @@ for (const [index, model] of [
 
 // Незнакомый id Claude — не прошлая модель, а опечатка или чужой аккаунт: экран уровней не
 // рисуется, остаётся ошибка каталога.
-test("/think on claude with an unknown model keeps the catalog error", async (t) => {
+test("/think on claude with an unknown model asks to choose a model", async (t) => {
   const sent = telegramSpy(t);
   const fake = useWizardClaude(t);
   writeFileSync(
@@ -765,11 +765,12 @@ test("/think on claude with an unknown model keeps the catalog error", async (t)
   });
 
   const texts = sent.map((call) => call.text).join("\n");
-  assert.match(texts, /claude-mystery-9 is not in the live catalog/u);
-  // Экрана уровней нет: ни строки текущего уровня, ни кнопок, — только повтор и выход.
+  assert.match(texts, /claude-mystery-9 сейчас нет в списке провайдера/u);
+  assert.match(texts, /Выбери модель через \/model/u);
+  // Экрана уровней нет: ни строки текущего уровня, ни кнопок, — только просьба и выход.
   assert.doesNotMatch(texts, /claude-mystery-9: max/u);
   assert.doesNotMatch(texts, /Thinking level for|Уровень размышлений для/u);
-  assert.match(texts, /Retry|Повторить/u);
+  assert.doesNotMatch(texts, /Retry|Повторить|live catalog/u);
   const st = getWizard(4102093, "9104263") as unknown as WizardStateForTest;
   assert.notEqual(st?.step, "effort");
   assert.deepEqual(st?.modelOptions ?? [], []);

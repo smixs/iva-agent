@@ -524,8 +524,8 @@ export function createMenu({
         await deps.reply(
           chatId,
           ctx.tr(
-            "Couldn't delete your message — please delete it manually.",
-            "Не смог удалить сообщение — удали его вручную.",
+            "Please delete your message with the key by hand.",
+            "Удали, пожалуйста, своё сообщение с ключом вручную.",
           ),
         );
       }

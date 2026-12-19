@@ -109,7 +109,7 @@ export function isGotItData(data: string, tr: Translate): boolean {
   return data.startsWith(prefix) && data.slice(prefix.length).trim() !== "";
 }
 
-/** Факты ночи для Report: разобранные дни с выжимкой, Card, провалы. */
+/** Факты ночи для Report: разобранные дни с выжимкой и Card. Провалы — агенту, не сюда. */
 export type NightFacts = {
   readonly days: ReadonlyArray<{
     readonly date: string;
@@ -117,8 +117,6 @@ export type NightFacts = {
   }>;
   readonly created: number;
   readonly updated: number;
-  readonly failedDays: number;
-  readonly problems: boolean;
 };
 
 const ruPlural = (n: number, one: string, few: string, many: string) => {
@@ -128,7 +126,8 @@ const ruPlural = (n: number, one: string, few: string, many: string) => {
 };
 
 /** Report ночи: 2–5 строк от первого лица на языке владельца, собранных кодом из фактов
- * ночи. Служебных строк и путей нет; провалы — одной строкой. */
+ * ночи. Служебных строк и путей нет; провалов тоже нет — их получает агент (ADR-0040, W1897;
+ * scripts/memory/night.ts, `report`). */
 export function nightReport(tr: Translate, facts: NightFacts): string {
   const n = facts.days.length;
   const when = new Intl.DateTimeFormat(tr("en-US", "ru-RU"), {
@@ -137,7 +136,7 @@ export function nightReport(tr: Translate, facts: NightFacts): string {
     timeZone: "UTC",
   });
   const human = (date: string) => when.format(new Date(`${date}T00:00:00Z`));
-  const { created, updated, failedDays } = facts;
+  const { created, updated } = facts;
   const lines = [
     tr(
       `Last night I went through ${n} ${n === 1 ? "day" : "days"} of memory.`,
@@ -156,20 +155,6 @@ export function nightReport(tr: Translate, facts: NightFacts): string {
       .filter((day) => day.gist)
       .map((day) => `${human(day.date)}: ${day.gist}`),
   ];
-  if (failedDays)
-    lines.push(
-      tr(
-        `Not everything worked: ${failedDays} ${failedDays === 1 ? "day was" : "days were"} not processed, I will try again next night.`,
-        `Не всё получилось: ${failedDays} ${ruPlural(failedDays, "день не разобран", "дня не разобраны", "дней не разобраны")}, попробую следующей ночью.`,
-      ),
-    );
-  else if (facts.problems)
-    lines.push(
-      tr(
-        "Some small changes were not saved; the details are in the service journal: iva logs.",
-        "Часть мелких правок не записалась; подробности — в журнале: iva logs.",
-      ),
-    );
   return lines.join("\n");
 }
 
