@@ -232,8 +232,9 @@ Goals: `goal list` shows the Plan, next check and waiting Outcome; Trace `helper
 - Schedule runs, 7 days: `data/jobs.json` (name, ok, error, exitCode, tail,
   acked); the `proactive` tick writes only a failure and the first success
   after it — a Watch, Brief or Insight turn itself is in the Trace.
-- Open failures: in every turn under «Незакрытые провалы»; closing is the
-  owner's `iva jobs ack <name>`.
+- Open failures: only in a wake turn (the system event about an error) under
+  «Незакрытые провалы»; closing is `iva jobs ack <name>`. Other turns answer
+  the owner and carry no failures (ADR-0040).
 - Services: `iva status`;
   `journalctl --user -u iva.service --since today -p warning --no-pager -n 200`;
   `systemctl --user list-timers --all --no-legend`;

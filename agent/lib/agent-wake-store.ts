@@ -11,8 +11,9 @@
 //
 // Агента разбудить не удалось — повтор с отступом и `agent.wake_retry` в Trace; сутки без
 // пробуждения — `agent.wake_exhausted`. Ход пробуждения снова падает — новая строка того же
-// ключа; больше MAX_WAKES_PER_KEY за окно — `agent.wake_suppressed`, петли нет. Повторы
-// разбирает Insight (`scripts/lib/turn-failures.ts`). Модель `specs/NoErrorToUser.tla`.
+// ключа; больше MAX_WAKES_PER_KEY за окно — `agent.wake_suppressed`, петли нет. Ход
+// пробуждения узнаёт `isAgentWakeTurn`: только он видит «Незакрытые провалы»
+// (`agent/instructions/40-open-failures.ts`). Модель `specs/NoErrorToUser.tla`.
 //
 // Этот модуль грузит мост (Bridge), а мост обязан стартовать без Gate
 // (scripts/telegram-status-progress.test.ts): здесь Gate не импортируется, строка режет только
@@ -317,13 +318,43 @@ export function agentWakePrompt(row: AgentWakeRow, tr: Translate): string {
   return lines.join("\n");
 }
 
+/** Начало диапазона `update_id` пробуждений по ошибке. */
+const AGENT_WAKE_UPDATE_IDS = 2 ** 52 + 2 ** 33;
+
 /**
  * `update_id` системного сообщения: помощники занимают 2^52 + 24 бита, отложенные команды —
  * 2^52 + 2^32 + 32 бита, пробуждения по ошибке — следующий диапазон, 2^52 + 2^33 + 32 бита.
+ * Мост кладёт его и в `message_id` (`scripts/poller/main.ts`).
  */
 export function agentWakeUpdateId(id: string): number {
   const hash = createHash("sha256").update(id).digest("hex").slice(0, 8);
-  return 2 ** 52 + 2 ** 33 + parseInt(hash, 16);
+  return AGENT_WAKE_UPDATE_IDS + parseInt(hash, 16);
+}
+
+type WakeTurnAuth = {
+  readonly authenticator?: string;
+  readonly attributes?: Readonly<Record<string, unknown>> | null;
+} | null;
+
+/**
+ * Ход-пробуждение по ошибке: сообщение в чате владельца, которое собрал мост из строки
+ * пробуждения (`message_id` в диапазоне `agentWakeUpdateId`). Настоящий Telegram таких
+ * номеров не выдаёт. Только этот ход видит «Незакрытые провалы» (ADR-0040, W1897): ответы
+ * Brief, Watch, Insight, напоминаний и обычного чата уходят владельцу, и сбоев в них нет.
+ */
+export function isAgentWakeTurn(
+  ctx?: { readonly session?: { readonly auth?: { readonly current?: WakeTurnAuth } | null } | null } | null,
+): boolean {
+  const current = ctx?.session?.auth?.current;
+  if (current?.authenticator !== "telegram-webhook") return false;
+  const raw = current.attributes?.message_id;
+  const id = typeof raw === "string" && /^\d{1,16}$/u.test(raw) ? Number(raw) : raw;
+  return (
+    typeof id === "number" &&
+    Number.isSafeInteger(id) &&
+    id >= AGENT_WAKE_UPDATE_IDS &&
+    id < AGENT_WAKE_UPDATE_IDS + 2 ** 32
+  );
 }
 
 type Budget = Record<string, number[]>;

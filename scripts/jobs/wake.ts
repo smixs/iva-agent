@@ -7,6 +7,7 @@
 import { join } from "node:path";
 import { dataDir } from "#lib/data-dir.ts";
 import { jobFactsFile } from "#lib/job-facts.ts";
+import { markHanded } from "#lib/open-failures.ts";
 import { failureWaitsForBrief, parseProactive } from "#lib/proactive-config.ts";
 import { readSettings } from "#lib/settings.ts";
 import { zonedParts } from "#lib/zoned-time.ts";
@@ -58,6 +59,7 @@ async function wakeDeps(
       const result = await sendHtml(token, chat, text, { rich: true });
       return result.ok;
     },
+    markHanded: (line) => markHanded(dataDir(), line),
     ...(deps.now ? { now: deps.now } : {}),
     log,
   };

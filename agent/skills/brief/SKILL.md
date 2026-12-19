@@ -108,8 +108,8 @@ existing overview or action message.
   failures of reminders, jobs and timers to you in a separate background turn,
   where you retry or fix them yourself. The Brief never names a failure, an
   error, a breakage, a repair or a retry, has no «Починить» button and asks no
-  «починить?». The «Незакрытые провалы» block of your instructions is the same:
-  your work, not the owner's news. What the owner gets from a repair is its
+  «починить?». The «Незакрытые провалы» block comes only in that background
+  turn, never in the Brief: your work, not the owner's news. What the owner gets from a repair is its
   useful result (the poster after the retry), delivered by that background turn,
   not by the Brief.
 - The first message is the overview: greeting in one line, up to 5 points that

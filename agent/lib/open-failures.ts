@@ -1,5 +1,6 @@
-// «Незакрытые провалы» — то, что агент видит каждым ходом (agent/instructions/40-open-failures.ts)
-// и утренний Brief называет первым. Два источника: таблица фактов расписаний и таблица
+// «Незакрытые провалы» — то, что агент видит в ходе-пробуждении по ошибке
+// (agent/instructions/40-open-failures.ts, только этот ход), и то, что утренний Brief отдаёт
+// агенту пробуждением, если сбой ещё не передан (`markHanded`). Два источника: таблица фактов расписаний и таблица
 // напоминаний. T20 напоминания не трогает, но общий источник обязан видеть и их провалы:
 // сработавшая за сутки строка напоминания с причиной (error) считается открытой.
 //
@@ -7,6 +8,7 @@
 // владелец/агент закрыл его через `iva jobs ack <name>`. Суточного окна у него нет: непочиненный
 // сбой называется каждый день до починки (ADR-0020), пока строка жива в jobs.json (ротация 7
 // дней). Повторам в коде здесь места нет: открытый провал — это состояние, а не событие.
+import { recordAlert } from "../../packages/alert-state/index.ts";
 import { dataDir } from "./data-dir.ts";
 import { jobFactsFile, readFactsSync, type JobFact } from "./job-facts.ts";
 import { jobState } from "./job-state.ts";
@@ -109,6 +111,32 @@ export async function openFailures({
   const facts = readFactsSync(jobFactsFile(dir));
   const reminders = await (readReminders ?? (() => readAllReminders(dir)))();
   return openFailuresFrom(facts, reminders, now);
+}
+
+/** Строка сбоя: так её видит Brief и так её помечает пробуждение по событию. */
+export function failureLine(
+  failure: Pick<OpenFailure, "source" | "name" | "reason">,
+): string {
+  return `${failure.source} ${failure.name}: ${failure.reason}`;
+}
+
+/** Ключ отметки «сбой передан агенту»: запись дросселя Alert `unfixed:<строка>`. */
+export function handedKey(line: string): string {
+  return `unfixed:${line.slice(0, 160)}`;
+}
+
+/**
+ * Отметка «сбой передан агенту», одна на строку сбоя (W1897). Её ставит пробуждение по
+ * событию (напоминание, ход расписания, Watch) и сам Brief; Brief по отмеченной строке второй
+ * раз не будит, пока не пройдёт его срок повтора. Не записалась — false: Brief отдаст сбой
+ * агенту ещё раз, это лишний ход, а не потеря.
+ */
+export function markHanded(
+  dir: string,
+  line: string,
+  now: number = Date.now(),
+): boolean {
+  return recordAlert(dir, handedKey(line), line, now);
 }
 
 /** Потолки блока для промпта: сотни провалов по 100k знаков раздували ход (T30 №7). */

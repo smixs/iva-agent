@@ -1,5 +1,5 @@
 #!/bin/sh
-# Закон «ни одна ошибка не доходит до пользователя» (W1896/W1897, W1899, W1900): модель и семь мутантов.
+# Закон «ни одна ошибка не доходит до пользователя» (W1896/W1897, W1899, W1900): модель и девять мутантов.
 set -eu
 cd "$(dirname "$0")"
 . ./tlc-result.sh
@@ -22,3 +22,5 @@ check NoErrorToUser-drop-on-down NoSilentLoss
 check NoErrorToUser-brief-fix-button NoErrorToUser
 check NoErrorToUser-down-error-text NoErrorToUser
 check NoErrorToUser-screen-error-text NoErrorToUser
+check NoErrorToUser-block-in-every-turn NoErrorToUser
+check NoErrorToUser-no-handed-mark NoDoubleWake

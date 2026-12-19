@@ -26,7 +26,7 @@ import {
   TELEGRAM_USERS_LIMIT,
   type Sender,
 } from "#lib/proactive-config.ts";
-import { openFailures } from "#lib/open-failures.ts";
+import { failureLine, openFailures } from "#lib/open-failures.ts";
 import { childEnv, gwsBin } from "../lib/menu/gws-auth.ts";
 import { alertDue, alertResolved } from "../lib/notice-policy.ts";
 
@@ -740,7 +740,7 @@ export async function unfixedFailures(
   const lines: string[] = [];
   try {
     for (const f of await openFailures({ dir: dataDir, now }))
-      lines.push(`${f.source} ${f.name}: ${f.reason}`);
+      lines.push(failureLine(f));
     const { units, error } = await unitStates(run);
     for (const u of units) if (u.timer && u.failing) lines.push(u.note);
     if (error) lines.push(`failures check failed: ${error}`);

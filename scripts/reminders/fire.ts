@@ -72,6 +72,8 @@ import {
 } from "#lib/reminder-progress.ts";
 import { appendTrace } from "#lib/trace.ts";
 import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake.ts";
+import { dataDir } from "#lib/data-dir.ts";
+import { failureLine, markHanded } from "#lib/open-failures.ts";
 import { formatOwnerActionAuthoritySummary } from "#lib/owner-action-auth.ts";
 import { formatZoned } from "#lib/zoned-time.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
@@ -108,6 +110,8 @@ export type ReminderFireDependencies = {
   readonly log?: (...args: unknown[]) => void;
   /** Ошибка без живого хода будит агента (ADR-0040); владельцу система не пишет. */
   readonly wake?: (input: AgentWakeInput) => unknown;
+  /** Отметка «сбой передан агенту»: Brief по этой строке второй раз не будит (W1897). */
+  readonly markHanded?: (line: string) => unknown;
 };
 
 type Wiring = Required<ReminderFireDependencies>;
@@ -127,6 +131,7 @@ const DEFAULTS: Wiring = {
   now: () => Date.now(),
   log: (...args: unknown[]) => console.log(...args),
   wake: (input) => wakeAgent(input),
+  markHanded: (line) => markHanded(dataDir(), line),
 };
 
 /** Куда и чем отправлять: разобранный адресат срабатывания. */
@@ -592,6 +597,7 @@ async function agentOutcome(
 function wakeForRow(
   row: Reminder,
   wake: NonNullable<Outcome["wake"]>,
+  error: string | null,
   deps: Wiring,
 ): void {
   const kind = isSignal(row) ? "signal" : "reminder";
@@ -606,9 +612,17 @@ function wakeForRow(
       done: wake.done ?? null,
     });
     // wakeAgent не бросает: неудачу записи он возвращает null (и пишет в Trace).
-    if (id === null) deps.log(`reminders: ${row.id} agent wake not written`);
-  } catch (error) {
-    deps.log(`reminders: ${row.id} agent wake failed: ${message(error)}`);
+    if (id === null) {
+      deps.log(`reminders: ${row.id} agent wake not written`);
+      return;
+    }
+    // Строка, которую запишет факт, уже у агента: Brief её второй раз не отдаёт (W1897).
+    if (error !== null)
+      deps.markHanded(
+        failureLine({ source: "reminder", name: `reminder-${row.id}`, reason: error }),
+      );
+  } catch (failure) {
+    deps.log(`reminders: ${row.id} agent wake failed: ${message(failure)}`);
   }
 }
 
@@ -722,7 +736,7 @@ async function fireRow(row: Reminder, deps: Wiring): Promise<void> {
   noteTurnFailure(row, outcome, deps);
   if (outcome.wake !== undefined) {
     // Ошибка не идёт владельцу: её получает агент (ADR-0040). Строка — несостоявшаяся доставка.
-    wakeForRow(row, outcome.wake, deps);
+    wakeForRow(row, outcome.wake, outcome.error, deps);
     await recordFact(
       row,
       { delivered: false, error: null },
@@ -834,7 +848,7 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
     );
     if (claim.attempt < ABANDONED_RETRY_LIMIT) return 1;
     const reasonText = `abandoned: failed after ${ABANDONED_RETRY_LIMIT} retries (${failureReason})`;
-    wakeForRow(row, { reason: reasonText }, deps);
+    wakeForRow(row, { reason: reasonText }, reasonText, deps);
     const recorded = await recordFact(
       row,
       { delivered: false, error: null },

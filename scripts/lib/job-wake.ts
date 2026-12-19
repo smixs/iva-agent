@@ -12,6 +12,7 @@ import {
   type JobFact,
   type JobWake,
 } from "#lib/job-facts.ts";
+import { failureLine, openJobFailures } from "#lib/open-failures.ts";
 import type { TurnOutcome } from "./reminder-turn.ts";
 
 export type Translate = (english: string, russian: string) => string;
@@ -26,6 +27,8 @@ export interface JobWakeDeps {
   readonly tr: Translate;
   readonly runTurn: (prompt: string) => Promise<WakeTurnResult>;
   readonly send: (text: string) => Promise<boolean>;
+  /** Отметка «сбой передан агенту» (W1897): Brief по этой строке второй раз не будит. */
+  readonly markHanded?: (line: string) => unknown;
   /** Test seam for the durable wake record; production uses recordWake. */
   readonly recordWake?: typeof recordWake;
   /** Тихий ли час владельца: ответ хода тогда не шлётся, провал агент снова получит из утреннего Brief. */
@@ -176,6 +179,9 @@ async function wakeOnFailure(
     );
     return recorded ? "deferred" : "failed";
   }
+  // Ход прошёл и провал видел: строку Brief'а этот сбой второй раз агенту не отдаёт.
+  for (const failure of openJobFailures([fact]))
+    run.deps.markHanded?.(failureLine(failure));
   if (answer.message.length === 0)
     return settleEmpty(run, `wake: ${run.name} answered with an empty message`);
   return deliverAnswer(run, answer.message);

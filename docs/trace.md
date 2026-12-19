@@ -64,7 +64,7 @@ content (`data.traceTrimmed: true`). Names, timings and sizes always survive.
   source would cut one turn in two.
 
 **Naming one turn.** `<session>/<turn>`, e.g. `wrun_01M…/turn_0`, is what `iva trace show`
-prints and accepts, what the Insight failure list gives and what `iva diagnose --turn` takes.
+prints and accepts and what `iva diagnose --turn` takes.
 A bare `turn_N` names the newest turn with that number.
 
 Callback updates (`/menu` buttons) get the key `tg:<chatId>:cb:<callbackId>`,
