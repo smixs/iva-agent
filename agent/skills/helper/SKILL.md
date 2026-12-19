@@ -49,4 +49,4 @@ Restart produces an interrupted outcome and never restarts the task automaticall
 
 Give the task a scope, time range and expected form of the result.
 Read docs/helpers.md for the enforced ceilings.
-A failed, interrupted, deadline or ceiling outcome is your work, not the owner's news (ADR-0040): repeat or continue it yourself within your authority, then give the owner only the useful result; ask only for a step the owner must take.
+For failed, interrupted, deadline or ceiling outcomes, tell the useful part that was completed, without the error text, ids or log lines (ADR-0040), and offer to continue the rest.

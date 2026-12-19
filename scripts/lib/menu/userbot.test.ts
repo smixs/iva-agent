@@ -136,14 +136,14 @@ test("userbot menu surfaces setup exit 1 and keeps the userbot heading", async (
   await userbot.on("do", ["setup"], state, ctx);
   for (
     let i = 0;
-    i < 20 && !rendered.some((view) => /Setup failed/.test(view.text));
+    i < 20 && !rendered.some((view) => /I'm on it/.test(view.text));
     i += 1
   ) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 
   assert.match(state._last?.text ?? "", /Telegram userbot/);
-  assert.match(state._last?.text ?? "", /Setup failed/);
+  assert.match(state._last?.text ?? "", /I'm on it — I'll answer in the chat/);
   assert.doesNotMatch(state._last?.text ?? "", /must stay redacted/);
 });
 
@@ -185,8 +185,14 @@ test("userbot menu tells the owner what to do on every login phase", async () =>
       /two-step verification password.*sent again/u,
       /пароль двухфакторной защиты.*ещё раз/u,
     ],
-    expired: [/QR expired.*get a new one/u, /QR истёк.*получить новый/u],
-    error: [/login failed.*start again/u, /Вход не удался.*начать заново/u],
+    expired: [
+      /QR is no longer valid.*get a new one/u,
+      /QR больше не действует.*получить новый/u,
+    ],
+    error: [
+      /login is not finished.*start again/u,
+      /Вход не завершён.*начать заново/u,
+    ],
     interrupted: [
       /restarted in the middle of the login.*start again/u,
       /перезапустился посреди входа.*начать заново/u,

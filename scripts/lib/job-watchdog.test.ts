@@ -12,8 +12,11 @@ import {
   readWatchdogState,
   runJobWatchdog,
   watchdogDecision,
+  watchdogFailureReport,
+  watchdogMessage,
   watchdogStateFile,
 } from "./job-watchdog.ts";
+import { openJobFailures } from "#lib/open-failures.ts";
 import { tempDir } from "../fixtures/temp-dir.ts";
 
 const NOW = Date.UTC(2026, 8, 13, 12, 0, 0);
@@ -39,30 +42,20 @@ function dir(): string {
   return tempDir("t20-watchdog-");
 }
 
-test("ночной провал: человеческая причина из хвоста, последствия и следующий шаг на ru/en", () => {
+// W1900: агент не проснулся — сам он не может, поэтому владельцу только просьба о шаге, без
+// имени задания, времени, причины и хвоста; всё это — агенту строкой пробуждения.
+test("ночной провал: владельцу только шаг на ru/en, что упало — агенту", () => {
   const failed = fact({
     tail: "weekly 2026-W42 не собран: AI_APICallError: The inference service is overloaded",
   });
   for (const [translate, expected] of [
     [
       tr,
-      [
-        "Ночная обработка памяти",
-        "модель перегружена",
-        "Исходные записи сохранены",
-        "следующая ночь",
-        "не проснулась разобрать провал",
-      ],
+      "Нужна твоя помощь: выполни на сервере iva doctor и напиши мне «проверь расписания».",
     ],
     [
       (en: string) => en,
-      [
-        "Night memory",
-        "the model is overloaded",
-        "Source entries are preserved",
-        "next night",
-        "did not wake to handle the failure",
-      ],
+      "I need your help: run iva doctor on the server, then send me «check the schedules».",
     ],
   ] as const) {
     const message = watchdogDecision({
@@ -71,26 +64,11 @@ test("ночной провал: человеческая причина из х
       lastSentAt: null,
       tr: translate,
     });
-    for (const text of expected)
-      assert.ok(message?.includes(text), message ?? "no watchdog message");
-    assert.match(message!, /2026-09-13 10:00:01 UTC/u);
-    assert.match(message!, /iva doctor/u);
-    assert.doesNotMatch(
-      message!,
-      /агент не отвечает|not responding|AI_APICallError/u,
-    );
+    assert.equal(message, expected);
   }
-  const interrupted = watchdogDecision({
-    facts: [fact({ tail: `${failed.tail}\nTypeError: terminated` })],
-    now: NOW,
-    lastSentAt: null,
-    tr,
-  });
-  assert.match(
-    interrupted!,
-    /связь с моделью оборвалась/u,
-    "последняя причина важнее предыдущей перегрузки",
-  );
+  const report = watchdogFailureReport(openJobFailures([failed]), [failed]);
+  assert.match(report, /memory-night — 2026-09-13 10:00:01 UTC/u);
+  assert.match(report, /AI_APICallError: The inference service is overloaded/u);
 });
 
 test("удачный повтор ночи закрывает провал без пробуждения и отправки сторожа", async () => {
@@ -122,15 +100,13 @@ test("удачный повтор ночи закрывает провал бе�
   assert.equal(readWatchdogState(watchdogStateFile(dataDir)), null);
 });
 
-test("сторож объясняет временный отказ и скрывает неизвестный сырой хвост", () => {
-  for (const [tail, expected] of [
-    ["HTTP 429: too many requests", "ограничил частоту запросов"],
-    ["HTTP 429: insufficient_quota", "отклонила доступ"],
-    ["HTTP 503: unavailable", "временно недоступен"],
-    ["HTTP 503: unavailable\nmemory-night deadline", "временно недоступен"],
-    ["Invalid API key", "отклонила доступ"],
-    ["memory-night deadline", "предел времени"],
-    ["RAW_PROVIDER_PAYLOAD", "подробности в iva logs"],
+test("сырой хвост и причина не доходят до владельца ни в одном виде", () => {
+  for (const tail of [
+    "HTTP 429: too many requests",
+    "HTTP 503: unavailable",
+    "Invalid API key",
+    "memory-night deadline",
+    "RAW_PROVIDER_PAYLOAD",
   ]) {
     const message = watchdogDecision({
       facts: [fact({ tail })],
@@ -138,8 +114,8 @@ test("сторож объясняет временный отказ и скры�
       lastSentAt: null,
       tr,
     });
-    assert.ok(message?.includes(expected), message ?? "no watchdog message");
-    assert.doesNotMatch(message!, /RAW_PROVIDER_PAYLOAD/u);
+    assert.equal(message, watchdogMessage(tr), tail);
+    assert.ok(!message?.includes(tail));
   }
 });
 
@@ -150,7 +126,6 @@ test("провал есть, ходов нет — расписание, вре�
     lastSentAt: null,
     tr,
   });
-  assert.match(message ?? "", /Ночная обработка памяти/u);
   assert.match(message ?? "", /iva doctor/u);
 });
 
@@ -178,7 +153,7 @@ test("состоявшийся ход агента (в том числе пус�
       lastSentAt: null,
       tr,
     }) ?? "",
-    /не проснулась разобрать провал/u,
+    /проверь расписания/u,
     "провал пробуждения назван точно",
   );
 });
@@ -209,7 +184,7 @@ test("ход до провала не гасит провал: страховк�
     lastSentAt: null,
     tr,
   });
-  assert.match(message ?? "", /Проверка расписаний/u);
+  assert.match(message ?? "", /iva doctor/u);
 });
 
 test("без провалов и после отправки сообщения не шлём", () => {
@@ -239,7 +214,7 @@ test("без провалов и после отправки сообщения 
       lastSentAt: NOW - WATCHDOG_SEND_INTERVAL_MS - HOUR,
       tr,
     }) ?? "",
-    /провал/u,
+    /iva doctor/u,
     "сутки прошли — можно снова",
   );
 });
@@ -258,7 +233,7 @@ test("запуск сторожа: отправка один раз, состо�
     now: () => NOW,
     log: () => {},
   });
-  assert.match(first ?? "", /провал/u);
+  assert.match(first ?? "", /iva doctor/u);
   assert.equal(sent.length, 1);
   assert.equal(readWatchdogState(watchdogStateFile(dataDir))?.lastSentAt, NOW);
 
@@ -310,7 +285,7 @@ test("недоехавший ответ агента не считается с�
       lastSentAt: null,
       tr,
     }) ?? "",
-    /не проснулась разобрать провал/u,
+    /проверь расписания/u,
   );
 });
 
@@ -323,7 +298,7 @@ test("метка из будущего (откат часов) не глушит
       lastSentAt: NOW + 365 * 24 * HOUR,
       tr,
     }) ?? "",
-    /Ночная обработка памяти/u,
+    /iva doctor/u,
   );
 });
 
@@ -343,7 +318,7 @@ test("нечитаемая таблица: сторож говорит о ней
     now: () => NOW,
     log: () => {},
   });
-  assert.match(first ?? "", /не смогла прочитать историю запусков расписаний/u);
+  assert.match(first ?? "", /проверь историю расписаний/u);
   assert.match(first ?? "", /iva doctor/u);
   assert.equal(sent.length, 1);
 
@@ -380,7 +355,7 @@ test("после отказа транспорта при битом состо�
     send: () => Promise.resolve(true),
     now: () => nextRun,
   });
-  assert.match(message ?? "", /Ночная обработка памяти/u);
+  assert.match(message ?? "", /iva doctor/u);
   assert.equal(readWatchdogState(stateFile)?.lastSentAt, nextRun);
 });
 
@@ -404,7 +379,7 @@ test("после восстановления сторож ставит метк
     ...deps,
     now: () => NOW,
   });
-  assert.match(message ?? "", /Ночная обработка памяти/u);
+  assert.match(message ?? "", /iva doctor/u);
   assert.equal(readWatchdogState(stateFile)?.lastSentAt, NOW);
 
   const nextRun = NOW + WATCHDOG_SEND_INTERVAL_MS - 1;

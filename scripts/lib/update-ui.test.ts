@@ -404,11 +404,13 @@ test("Telegram update failure replaces the active phase in the same message", as
       json: async () => ({ ok: true, result: {} }),
     };
   };
+  const { wakes, wake } = wakeCapture();
   const reporter = createTelegramUpdateReporter({
     token: "token",
     job: { chatId: 1, messageId: 100, locale: "en" },
     env: {},
     fetchImpl,
+    wake,
   });
   assert.ok(reporter);
   await reporter.start("fetch");
@@ -420,8 +422,11 @@ test("Telegram update failure replaces the active phase in the same message", as
     calls.map((call) => call.body.message_id),
     [100, 100],
   );
-  assert.match(screenOf(calls[1]?.body), /Couldn't get the update/);
+  // W1900: экран — версия на месте и обещание, без «Couldn't get the update»; сбой — агенту.
+  assert.doesNotMatch(screenOf(calls[1]?.body), /Couldn't|failed/u);
   assert.match(screenOf(calls[1]?.body), /still running v1/);
+  assert.match(screenOf(calls[1]?.body), /I'll finish the update myself/);
+  assert.equal(wakes.length, 1);
 });
 
 test("Telegram says an update is already running in the message it was asked from", async () => {
@@ -832,8 +837,8 @@ test("a build failure carrying a real key shape stays out of the chat", async ()
 // язык из job.locale — языка того, кто нажал /update, — а не из AGENT_LANGUAGE процесса CLI.
 test("the update reporter refuses a bad provider in the language of the job", async () => {
   for (const [locale, expected] of [
-    ["ru", /Сначала почини MODEL_PROVIDER в \.env \(iva config\)/u],
-    ["en", /Fix MODEL_PROVIDER in \.env first \(iva config\)/u],
+    ["ru", /Сначала выбери провайдера модели: выполни на сервере iva config/u],
+    ["en", /First choose the model provider: run iva config on the server/u],
   ] as const) {
     const calls: TelegramCall[] = [];
     const fetchImpl: MockFetch = async (url, init) => {
@@ -890,9 +895,9 @@ test("a failed build hands the reason to the agent, not to the chat", async () =
   );
 
   const text = screenOf(calls.at(-1)?.body);
-  assert.match(text, /Couldn't build Iva/u);
+  assert.doesNotMatch(text, /Couldn't build Iva/u);
   assert.match(text, /0\.3\.19/u);
-  assert.match(text, /Iva got the reason/u);
+  assert.match(text, /I'll finish the update myself and answer in the chat/u);
   assert.doesNotMatch(text, /Invalid MODEL_PROVIDER|ollmaa/u);
   assert.equal(wakes.length, 1);
   assert.match(wakes[0].detail, /Invalid MODEL_PROVIDER "ollmaa"/u);
@@ -928,12 +933,13 @@ test("a failure detail is capped for the agent and never reaches the chat", asyn
   assert.equal(wakes[0].detail.length <= 1200, true);
   assert.match(wakes[0].detail, /key sk-or-v1/u);
 
-  // Без причины агента не будят, экран — ровно прежний.
+  // Без хвоста агент всё равно получает, что упало: экран обещает, что Ива доведёт (W1900).
   await reporter.fail("build", "0.3.19");
   const plain = screenOf(calls.at(-1)?.body);
-  assert.match(plain, /Couldn't build Iva/u);
-  assert.doesNotMatch(plain, /Iva got the reason/u);
-  assert.equal(wakes.length, 1);
+  assert.doesNotMatch(plain, /Couldn't build Iva/u);
+  assert.match(plain, /I'll finish the update myself/u);
+  assert.equal(wakes.length, 2);
+  assert.match(wakes[1].detail, /building Iva failed/u);
 });
 
 // Команда репейра — единственное, что пользователю остаётся сделать, поэтому она обязана

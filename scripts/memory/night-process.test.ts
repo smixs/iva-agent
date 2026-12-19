@@ -2377,7 +2377,7 @@ void test("Report ночи по-английски при language=en", async (t
   );
 });
 
-void test("Report ночи с провалом: одна человеческая строка, служебного текста нет", async (t) => {
+void test("Report ночи с провалом: провала в Report нет, его получает агент (ADR-0040)", async (t) => {
   const fx = await fixture(t);
   day(fx, "## 10:00 [text]\nПервый день\n", "2026-09-25");
   day(fx, "## 10:00 [text]\nЗапустил проект Аврора\n");
@@ -2396,11 +2396,19 @@ void test("Report ночи с провалом: одна человеческа�
       "Ночью я разобрала 1 день памяти.",
       "Новых фактов для карточек не было.",
       "26 сентября: Запущен проект Аврора",
-      "Не всё получилось: 1 день не разобран, попробую следующей ночью.",
     ].join("\n"),
     result.stderr,
   );
-  assert.doesNotMatch(report, /ответ A|не по форме|\d{4}-\d{2}-\d{2}/u);
+  assert.doesNotMatch(
+    report,
+    /ответ A|не по форме|не разобран|\d{4}-\d{2}-\d{2}/u,
+  );
+  assert.ok(
+    wakeTexts(fx.data).some((reason) =>
+      /1 day\(s\) were not processed/u.test(reason),
+    ),
+    "the failed day goes to the agent",
+  );
 });
 
 void test("пустая ночь Report не шлёт", async (t) => {

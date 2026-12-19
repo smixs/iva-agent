@@ -350,16 +350,11 @@ test("the Insight state file: last insight, a file of the paused version, missin
   ]) {
     writeFileSync(proactivePath, broken);
     text = render();
-    assert.match(
-      text,
-      /⚠️ data\/proactive\.json не читается: присмотра, обзора и инсайта не будет, пока файл не починят\./u,
-      broken,
-    );
+    // W1897/W1900: причина — агенту (пробуждение), экран — без текста сбоя.
+    assert.match(text, /Занялась этим — отвечу в чате\./u, broken);
+    assert.doesNotMatch(text, /не читается|proactive\.json/u, broken);
     assert.doesNotMatch(text, /каждый день в/u, broken);
-    assert.match(
-      render("en"),
-      /⚠️ data\/proactive\.json is unreadable: no Watch, Brief or Insight until it is fixed\./u,
-    );
+    assert.match(render("en"), /I'm on it — I'll answer in the chat\./u);
   }
   assert.ok(errors.length >= 3, "the reason goes to the journal");
   rmSync(proactivePath, { force: true });

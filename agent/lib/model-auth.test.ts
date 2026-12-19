@@ -74,7 +74,10 @@ test("non-auth statuses and network failures never become authentication alerts"
 test("authentication text gives provider-specific repair commands in ru and en", () => {
   assert.match(modelAuthText("claude", "ru"), /claude auth login/u);
   assert.match(modelAuthText("codex", "en"), /iva login/u);
-  assert.match(modelAuthText("openrouter", "ru"), /замените ключ в \/menu/u);
+  assert.match(
+    modelAuthText("openrouter", "ru"),
+    /Нужен новый ключ API: замените его в \/menu/u,
+  );
   assert.doesNotMatch(modelAuthText("claude", "en"), /[а-яё]/iu);
 });
 
@@ -176,14 +179,8 @@ test("REPAIR1: configured provider and API-key wording", () => {
     modelAuthFailure("ClaudeCliError: Failed to authenticate", "custom"),
     "custom",
   );
-  assert.match(
-    modelAuthText("custom", "ru"),
-    /Ключ API, который использует Ива, не принимается/u,
-  );
-  assert.match(
-    modelAuthText("custom", "en"),
-    /API key used by Iva is not accepted/u,
-  );
+  assert.match(modelAuthText("custom", "ru"), /^Нужен новый ключ API/u);
+  assert.match(modelAuthText("custom", "en"), /^I need a new API key/u);
 });
 test("REPAIR1: unset provider uses the model runtime default", (t) => {
   const before = process.env.MODEL_PROVIDER;
@@ -194,13 +191,11 @@ test("REPAIR1: unset provider uses the model runtime default", (t) => {
   });
   assert.equal(modelAuthFailure({ statusCode: 401 }), "ollama");
 });
-test("REPAIR1: API key explanation in both languages", () => {
-  assert.match(
+// W1900: только просьба о действии — без «не принимается», «истёк» и текста ошибки.
+test("REPAIR1: API key request in both languages, without the error", () => {
+  assert.equal(
     modelAuthText("custom", "ru"),
-    /Ключ API, который использует Ива, не принимается/u,
+    "Нужен новый ключ API: замените его в /menu → Модель, затем напишите мне любое сообщение.",
   );
-  assert.match(
-    modelAuthText("custom", "en"),
-    /API key used by Iva is not accepted/u,
-  );
+  assert.doesNotMatch(modelAuthText("custom", "en"), /not accepted|expired/u);
 });
