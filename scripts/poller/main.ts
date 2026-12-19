@@ -70,7 +70,7 @@ import {
   agentWakeUpdateId,
   drainAgentWakes,
   wakeAgent,
-} from "#lib/agent-wake.ts";
+} from "#lib/agent-wake-store.ts";
 
 /** Colleagues whose hire wrote both token and role/model settings may be polled at startup. */
 export function selectStartupColleagueBots(
@@ -622,7 +622,7 @@ function wakeOnConflict(key: string): boolean {
 
 /**
  * Системное сообщение в личный чат владельца: модель читает его обычным ходом. Общий путь
- * для неудачи отложенной команды и для пробуждения по ошибке (agent/lib/agent-wake.ts).
+ * для неудачи отложенной команды и для пробуждения по ошибке (agent/lib/agent-wake-store.ts).
  */
 async function admitOwnerSystemMessage(
   updateId: number,

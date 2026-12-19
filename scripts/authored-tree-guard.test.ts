@@ -152,6 +152,8 @@ test("the authored tree has only its explicit shared-package edges", () => {
       "agent/instructions/20-core.ts -> @iva/vault-dir",
       "agent/instructions/25-persona.ts -> @iva/vault-dir",
       "agent/instructions/now.ts -> @iva/timezone",
+      "agent/lib/agent-wake-store.ts -> ../../packages/secret-redaction/index.ts",
+      "agent/lib/agent-wake-store.ts -> ../../packages/telegram-bots/index.ts",
       "agent/lib/claude-admission.ts -> ../../packages/guards/index.ts",
       "agent/lib/claude-cli.ts -> ../../packages/claude-command/index.ts",
       "agent/lib/claude-cli.ts -> ../../packages/context-window/index.ts",

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { RETRY_LABEL } from "#lib/error-humanizer.ts";
-import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake.ts";
+import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake-store.ts";
 import { join } from "node:path";
 import {
   acknowledgeQueueItems,
