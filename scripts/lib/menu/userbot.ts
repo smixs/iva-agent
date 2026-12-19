@@ -14,6 +14,7 @@ import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { readEnvValues, upsertEnv } from "../env-file.ts";
 import {
+  handScreenFailure,
   screenHandedText,
   wakeOnScreenFailure,
 } from "#lib/agent-wake-store.ts";
@@ -245,9 +246,13 @@ async function buildScreen(st: MenuState, ctx: MenuContext): Promise<View> {
     const text = [
       `# ${head}`,
       statusLine,
-      T(
-        "The service is active, but its health endpoint did not answer. Run `iva userbot diagnose --json` for the fixed diagnostic.",
-        "Сервис активен, но health endpoint не ответил. Запусти `iva userbot diagnose --json` для точной диагностики.",
+      // Служба запущена, а прокси не отвечает на проверку здоровья: это разбирает агент
+      // (`iva userbot diagnose --json`), экран без текста сбоя и команды (W1897/W1900).
+      handScreenFailure(
+        "menu: Telegram userbot health",
+        `the userbot service is active, but its /healthz did not answer (${status.reason}); \`iva userbot diagnose --json\` gives the fixed diagnostic`,
+        T,
+        { step: "probing the userbot health for its screen" },
       ),
       turnOffLine(ctx),
       refreshLine(ctx),

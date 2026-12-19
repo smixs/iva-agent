@@ -309,10 +309,14 @@ async function renderPluginCard(
   }
 
   if (!report) {
+    // Плагин записан, а его файлов нет: вернуть их — дело Ивы (iva plugin sync), не владельца.
+    // Путь и команда — агенту, экран без текста сбоя (ADR-0040, W1897/W1900).
     lines.push(
-      T(
-        "Plugin folder is missing on disk. Run `iva plugin sync`.",
-        "Папки плагина нет на диске. Запусти `iva plugin sync`.",
+      handScreenFailure(
+        `menu: plugin ${name} files`,
+        `the plugin ${name} is installed, but its folder ${root} is gone; \`iva plugin sync\` puts it back`,
+        T,
+        { step: "reading the plugin folder for its card", dir: ctx.deps.dataDir },
       ),
     );
   } else if (mode === "no-processes" && hasTrustSurface(report)) {
@@ -603,8 +607,8 @@ async function applyFieldWrite(
   invalidateStatus(ctx.deps.dataDir, name);
   st.data.pluginConfigDirty = name;
   return T(
-    "Saved to config.json. Tap Restart Iva to apply.",
-    "Сохранено в config.json. Нажми «Перезапустить Иву» для применения.",
+    "Saved. Tap Restart Iva to apply.",
+    "Сохранено. Нажми «Перезапустить Иву» для применения.",
   );
 }
 
@@ -834,8 +838,8 @@ export default {
           [
             `# 🗑 ${escapeRichText(name)}`,
             T(
-              `Remove plugin ${name}? Its data in data/plugin-data/${name} is kept.`,
-              `Удалить плагин ${name}? Его данные в data/plugin-data/${name} сохранятся.`,
+              `Remove plugin ${name}? Its data is kept.`,
+              `Удалить плагин ${name}? Его данные сохранятся.`,
             ),
             buttonRow([
               button(T("Yes, remove", "Да, удалить"), `iva_menu:${SID}:rm:yes`, "danger"),

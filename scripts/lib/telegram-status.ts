@@ -333,7 +333,9 @@ export function createTelegramUpdateReporter({
     // команда репейра обязана доехать до чата символ в символ.
     async updaterTooOld(version: string) {
       currentPhase = null;
-      await finish(`⚠️ ${updaterTooOldMessage(version, lang)}`);
+      // Единственное исключение ADR-0040 (W1900): просьба о шаге, который Ива сделать не
+      // может, — без знака тревоги и текста сбоя.
+      await finish(updaterTooOldMessage(version, lang));
     },
     async postCommitFailure(message: string) {
       currentPhase = null;

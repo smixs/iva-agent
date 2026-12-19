@@ -946,8 +946,8 @@ test("a failure detail is capped for the agent and never reaches the chat", asyn
 // доехать до чата целиком: без обрезки хвостом, без разметки и на языке того, кто нажал.
 test("the update reporter hands the repair command to the chat whole", async () => {
   for (const [locale, expected] of [
-    ["ru", /Ваша Iva \(0\.3\.20\) слишком старая, чтобы обновиться сама\./u],
-    ["en", /Your Iva \(0\.3\.20\) is too old to update itself\./u],
+    ["ru", /Эту версию Ивы \(0\.3\.20\) обновляет только установщик\./u],
+    ["en", /This version of Iva \(0\.3\.20\) is updated by the installer only\./u],
   ] as const) {
     const calls: TelegramCall[] = [];
     const fetchImpl: MockFetch = async (url, init) => {

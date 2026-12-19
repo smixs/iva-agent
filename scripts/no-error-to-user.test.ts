@@ -168,16 +168,25 @@ void test("retired system error texts do not come back into the code", () => {
 // пользователя — строка на русском или аргумент перевода (tr, T, pick…); журнал, Error и
 // throw не в счёт. Ниже — файлы, чей текст читает не пользователь, а модель или терминал.
 const FAILURE_WORDS =
-  /не удал|не получил|не вышло|не всё получилось|ошибк|сбо[йея]|(?<![а-яё])упал|не смогл|не смог(?![а-яё])|поломк|почин|не могу(?![а-яё])|не может(?![а-яё])|не выполнен|не выполнил|не записал|не разобран|не завершил|завершилась с|заблокирован|истёк|не принимается|не читается|не открывается|повторить|не готов|не стартует|недоступ(?:ен|на|но|ны)(?![а-яё])|\bnot found\b|\bnot signed in\b|\bnot ready\b|\bunreadable\b|\bfailed\b|\bfailure\b|\berror\b|couldn['’]?t|could not|can['’]t\b|cannot|broke|crash|stack trace/iu;
+  /не удал|не получил|не вышло|не всё получилось|ошибк|сбо[йея]|(?<![а-яё])упал|не смогл|не смог(?![а-яё])|поломк|почин|не могу(?![а-яё])|не может(?![а-яё])|не выполнен|не выполнил|не записал|не разобран|не завершил|завершилась с|заблокирован|истёк|не принимается|не читается|не открывается|повторить|не готов|не стартует|недоступ(?:ен|на|но|ны)(?![а-яё])|нет на диске|не ответил|не найден|не авторизован|\bnot found\b|\bmissing\b|did not answer|didn['’]t answer|\bnot authori[sz]ed\b|\bnot signed in\b|\bnot ready\b|\bunreadable\b|\bfailed\b|\bfailure\b|\berror\b|couldn['’]?t|could not|can['’]t\b|cannot|broke|crash|stack trace/iu;
 // Команда терминала, путь или имя переменной окружения в тексте для пользователя: владелец
 // получает просьбу словами и путь кнопками (/menu → Модель), а не команду (W1900, решение pi
 // 19.12.2026). Команда и причина уходят агенту строкой пробуждения.
 const COMMAND_WORDS =
-  /claude auth|agy acp|(?<![\w/-])iva (?:login|doctor|update|config|logs|reset|rollback|diagnose|jobs|restart)\b|npm (?:run|install|i)\b|journalctl|systemctl|\.env\b|\.iva-dev|PATH:|\b[A-Z][A-Z0-9]*_[A-Z0-9_]{3,}\b/u;
+  /claude auth|agy acp|(?<![\w/-])iva [a-z][a-z-]*\b|npm (?:run|install|i)\b|journalctl|systemctl|launchctl|\b(?:git|gh|curl|wget|bash|sudo|tail)\s+-{0,2}[a-z]|\|\s*(?:ba|z)?sh\b|\.env\b|\.iva-dev|PATH:|\b[A-Z][A-Z0-9]*_[A-Z0-9_]{3,}\b/u;
+// Путь или имя файла в тексте для пользователя: `data/plugin-data/x`, `vault/core-interview.md`,
+// `~/Library/Logs/…`, `config.json`. Владелец не ходит по диску сервера — путь и файл знает
+// агент (W1900, ACCEPT-0525). Команда меню `/menu` и ссылка `https://` — не путь.
+// Путь — от `~/`, `./`, корня с двумя частями или три части через `/`; одна черта («H1/H2»,
+// «вкл/выкл», `${a}/${b}`) — не путь.
+const PATH_WORDS =
+  /(?:^|[\s(«"'`])(?:~|\.{1,2})\/[\w.<>…-]|(?:^|[\s(«"'`])\/[\w.-]+\/[\w.<>…-]|(?<![\w.:/…-])(?:[\w.<>-]*[A-Za-z][\w.<>-]*\/){2,}|\b[\w-]+\.(?:json|jsonl|md|env|log|ts|mjs|js|ya?ml|sh|txt|sqlite|db|toml|service|plist)\b/u;
 // Подстановка причины в текст для пользователя: `${status.hint}`, `${String(error)}`,
 // `${failure.reason}` — сырой текст сбоя, которого словарь в шаблоне не видит (ACCEPT-0523).
+// Помощник, который сам собирает команду или путь (`logHint` — `journalctl …` или путь журнала,
+// `repairInstructions` — команда установщика), тоже подстановка причины (ACCEPT-0525).
 const CAUSE_SUBSTITUTION =
-  /(?:^|[.(\s?!])(?:hint|reason|error|err|message|stderr|cause|detail)\b/u;
+  /(?:^|[.(\s?!])(?:hint|reason|error|err|message|stderr|cause|detail)\b|\b(?:logHint|logTail|repairInstructions|REPAIR_COMMAND)\b/u;
 const QUIET_CALL =
   /(?:^|\.)(?:log|logImpl|safeLog|warn|debug|error|info|trace)\??$|^console\.|Error$/u;
 const TRANSLATE_CALL = /(?:^|\.)(?:tr|T|trImpl|pick|translate)$/u;
@@ -220,6 +229,8 @@ const FAILURE_TEXT_READERS: Readonly<Record<string, string>> = {
     "agent: period problems go into the night wake (night:report-problems)",
   "scripts/lib/ports.ts":
     "terminal: the port holder in the doctor and update output",
+  "scripts/lib/marketplace.ts":
+    "terminal: `iva plugin` refusals; a menu run hands its output to the agent (menu/plugins.ts wakeOnScreenFailure)",
 };
 // Строки в файлах для пользователя, которым слово сбоя, команда или подстановка законны:
 // файл, часть строки (или текст подстановки) и кто её читает.
@@ -237,12 +248,22 @@ const NAMED_TEXTS: readonly (readonly [string, string, string])[] = [
   [
     "scripts/lib/update-check.ts",
     "REPAIR_COMMAND",
-    "owner: an updater too old to update itself; the only way out is the installer command, char for char",
+    "owner: the one exception of ADR-0040 — an updater too old to update itself; Iva cannot do it, the installer command goes char for char, with no file name and no failure text",
   ],
   [
-    "scripts/lib/userbot-health.ts",
-    "недоступен",
-    "owner: the state label of the userbot service on its own screen, no error text",
+    "scripts/lib/notice-policy.ts",
+    "iva plugin update",
+    "agent: the plugins-off Alert, update-finish.ts alertOwnerOnce wakes the agent; the terminal reads it in the update output",
+  ],
+  [
+    "agent/connections/telegram-userbot.ts",
+    "iva userbot setup",
+    "agent: the reason the model reads when the userbot connection is not set up",
+  ],
+  [
+    "scripts/lib/core-interview.ts",
+    "vault/CORE.md",
+    "agent: the distill message the model reads and acts on with its tools",
   ],
   [
     "scripts/lib/menu/plugins.ts",
@@ -253,6 +274,11 @@ const NAMED_TEXTS: readonly (readonly [string, string, string])[] = [
     "agent/lib/colleague-tool.ts",
     "MODEL_PROVIDER_NAMES",
     "agent: the tool schema the model reads",
+  ],
+  [
+    "agent/lib/colleague-tool.ts",
+    "t.me/newbot",
+    "agent: the tool description the model reads",
   ],
   [
     "scripts/lib/live-codex-auth.ts",
@@ -320,6 +346,7 @@ function userTextsWithFailureWords(file: string): string[] {
         ? [
             FAILURE_WORDS.test(text) && !named(source) ? "failure word" : "",
             COMMAND_WORDS.test(text) && !named(source) ? "command" : "",
+            PATH_WORDS.test(text) && !named(source) ? "path" : "",
             ...substitutions.map((expr) => `cause \${${expr}}`),
           ].filter(Boolean)
         : [];
@@ -418,6 +445,46 @@ void test("the meaning guard catches a failure word in a text for the user", () 
     "Сейчас ничего не выполняется.",
   ])
     assert.doesNotMatch(line, FAILURE_WORDS, line);
+});
+
+void test("the guard catches the commands, paths, failure words and helpers left on the menu screens in 0.5.25 (ACCEPT-0525)", () => {
+  for (const line of [
+    "Папки плагина нет на диске. Запусти `iva plugin sync`.",
+    "Запусти `iva userbot diagnose --json` для точной диагностики.",
+    "⏳ Всё ещё идёт — смотри: journalctl --user -u iva-brain.service -n 50",
+    "Откройте терминал на сервере и выполните: curl -fsSL https://example.org/repair.sh | bash",
+    "коммит незакоммиченного → граф ссылок → git push",
+  ])
+    assert.match(line, COMMAND_WORDS, line);
+  for (const line of [
+    "Ответы сохранены в vault/core-interview.md.",
+    "Его данные в data/plugin-data/demo сохранятся.",
+    "смотри: ~/Library/Logs/Iva/iva-brain.out.log",
+    "Сохранено в config.json.",
+    "Пришли client_secret.json текстом.",
+  ])
+    assert.match(line, PATH_WORDS, line);
+  for (const line of [
+    "/menu → Модель → Войти",
+    "Compiled Truth не принимает H1/H2",
+    "переключатель вкл/выкл",
+    "🎭 Характер · …/…",
+    "Создай приложение на https://my.telegram.org/apps",
+    "нужен раздел installed/web",
+    "Файл клиента Google на месте.",
+  ])
+    assert.doesNotMatch(line, PATH_WORDS, line);
+  for (const line of [
+    "Папки плагина нет на диске.",
+    "Сервис активен, но health endpoint не ответил.",
+    "CLI `gws` не найден на сервере.",
+    "gws ещё не авторизован.",
+    "Plugin folder is missing on disk.",
+    "its health endpoint did not answer",
+  ])
+    assert.match(line, FAILURE_WORDS, line);
+  for (const expr of ["logHint(MEM_UNIT)", "repairInstructions(locale)"])
+    assert.match(expr, CAUSE_SUBSTITUTION, expr);
 });
 
 // ── Поведение: каждый путь ошибки будит агента и молчит в Telegram ───────────────────────
@@ -1205,4 +1272,24 @@ void test("the wake prompt tells the agent to fix it, give only the useful resul
   assert.match(text, /ни слова об ошибке, поломке, починке или повторе/u);
   assert.match(text, /без кнопки «Починить»/u);
   assert.match(text, /ответь ровно <!-- iva:none -->/u);
+});
+
+// Единственное исключение ADR-0040 (W1900): обновлятель слишком старый, чтобы обновиться сам.
+// Владелец получает одну команду установщика как просьбу — без имени файла настроек и текста сбоя.
+void test("the one exception — a too-old updater — asks for one installer command with no file name and no failure text", async () => {
+  const { REPAIR_COMMAND, repairInstructions, updaterTooOldMessage } =
+    await import("./lib/update-check.ts");
+  for (const locale of ["ru", "en"]) {
+    for (const text of [
+      repairInstructions(locale),
+      updaterTooOldMessage("0.3.20", locale),
+    ]) {
+      assert.equal(text.split(REPAIR_COMMAND).length - 1, 1, text);
+      const rest = text.replace(REPAIR_COMMAND, "");
+      assert.doesNotMatch(rest, FAILURE_WORDS, text);
+      assert.doesNotMatch(rest, COMMAND_WORDS, text);
+      assert.doesNotMatch(rest, PATH_WORDS, text);
+      assert.doesNotMatch(rest, /слишком стар|too old|⚠️/iu, text);
+    }
+  }
 });

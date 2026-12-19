@@ -198,9 +198,13 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.25 · 19.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.26 · 19.12.2026 — expand the latest releases</b></summary>
 
 ### 19.12.2026
+
+#### v0.5.26
+
+- 🧯 **Menu screens no longer show terminal commands, paths or failure texts**. When a plugin has lost its files, the userbot does not answer, Google cannot connect because of a program on the server, or the nightly memory care runs longer than usual, the screen says «I'm on it — I'll answer in the chat» or «I'll send the outcome to the chat», and Iva herself gets the cause and the command she needs and fixes it. Instead of «Saved to config.json» — «Saved», instead of «Send client_secret.json» — «Send the Google client file you downloaded in Google Cloud». A terminal command is left in one place only: an installation too old to update itself — a step Iva cannot take.
 
 #### v0.5.25
 

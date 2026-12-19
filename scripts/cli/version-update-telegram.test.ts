@@ -393,7 +393,7 @@ test("a release that needs a newer updater says so in the chat, command intact",
   const refusal = iva.finals().at(-1) ?? "";
   assert.match(
     refusal,
-    /Ваша Iva \(\d+\.\d+\.\d+(?:-beta\.\d+)?\) слишком старая, чтобы обновиться сама\./u,
+    /Эту версию Ивы \(\d+\.\d+\.\d+(?:-beta\.\d+)?\) обновляет только установщик\./u,
   );
   assert.equal(
     refusal.includes(
@@ -402,7 +402,9 @@ test("a release that needs a newer updater says so in the chat, command intact",
     true,
     refusal,
   );
-  assert.match(refusal, /Данные и \.env остаются на месте\./u);
+  assert.match(refusal, /Данные и настройки останутся на месте\./u);
+  // Единственное исключение ADR-0040: одна команда, без имени файла настроек и знака тревоги.
+  assert.doesNotMatch(refusal, /\.env|⚠️/u);
   assert.doesNotMatch(refusal, /Повторить: \/update/u);
   // Ничего не собрано и не переключено.
   assert.equal(

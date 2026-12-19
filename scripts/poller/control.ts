@@ -628,8 +628,8 @@ async function rejectAttachment(
 function attachmentHint(awaited: AwaitText | null): string {
   return awaited?.file
     ? tr(
-        "Send client_secret.json as text or attach the .json file — not a photo.",
-        "Пришли client_secret.json текстом или прикрепи .json-файл — не фото.",
+        "Send the Google client file as text or attach the file itself — not a photo.",
+        "Пришли файл клиента Google текстом или прикрепи сам файл — не фото.",
       )
     : tr("Send it as text, please.", "Пришли это, пожалуйста, текстом.");
 }

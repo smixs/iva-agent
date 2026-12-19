@@ -238,19 +238,23 @@ export function belowFloor(home: string, tree: string): string | null {
     : null;
 }
 
-/** The way out of a too-old install: one text, every place that has to say it. */
+/**
+ * The way out of a too-old install: one text, every place that has to say it. The one
+ * exception of ADR-0040 (W1900): Iva physically cannot do this step herself, so the owner
+ * gets exactly one command as a request for action — no file name, no failure text.
+ */
 export function repairInstructions(locale = "en"): string {
   return locale === "ru"
-    ? `Откройте терминал на сервере и выполните:\n${REPAIR_COMMAND}\nДанные и .env остаются на месте.`
-    : `Open a terminal on the server and run:\n${REPAIR_COMMAND}\nYour data and .env stay in place.`;
+    ? `Нужен один шаг на сервере: откройте терминал и выполните\n${REPAIR_COMMAND}\nДанные и настройки останутся на месте.`
+    : `One step on the server: open a terminal and run\n${REPAIR_COMMAND}\nYour data and settings stay in place.`;
 }
 
-/** Why the update stopped, and what to run instead. */
+/** What the update needs from the owner instead, and the one command for it. */
 export function updaterTooOldMessage(own: string, locale = "en"): string {
   const lead =
     locale === "ru"
-      ? `Ваша Iva (${own}) слишком старая, чтобы обновиться сама.`
-      : `Your Iva (${own}) is too old to update itself.`;
+      ? `Эту версию Ивы (${own}) обновляет только установщик.`
+      : `This version of Iva (${own}) is updated by the installer only.`;
   return `${lead} ${repairInstructions(locale)}`;
 }
 

@@ -769,12 +769,12 @@ test("this checkout names its own release, and the refusal says how to repair it
   const english = updaterTooOldMessage("0.3.20", "en");
   assert.equal(
     english,
-    `Your Iva (0.3.20) is too old to update itself. Open a terminal on the server and run:\n${REPAIR_COMMAND}\nYour data and .env stay in place.`,
+    `This version of Iva (0.3.20) is updated by the installer only. One step on the server: open a terminal and run\n${REPAIR_COMMAND}\nYour data and settings stay in place.`,
   );
   const russian = updaterTooOldMessage("0.3.20", "ru");
   assert.equal(
     russian,
-    `Ваша Iva (0.3.20) слишком старая, чтобы обновиться сама. Откройте терминал на сервере и выполните:\n${REPAIR_COMMAND}\nДанные и .env остаются на месте.`,
+    `Эту версию Ивы (0.3.20) обновляет только установщик. Нужен один шаг на сервере: откройте терминал и выполните\n${REPAIR_COMMAND}\nДанные и настройки останутся на месте.`,
   );
 });
 

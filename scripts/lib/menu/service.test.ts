@@ -616,3 +616,48 @@ test("перерисовка после ухода с экрана и возвр
 
   assert.match(gatedFind(sent, /Доктор/u), /boom \[REDACTED\]/u);
 });
+
+// ACCEPT-0525: Brain дольше срока экрана — где журнал (journalctl или путь), знает агент.
+test("go:mem дольше срока: экран обещает итог в чате без журнала, агент получает журнал", async () => {
+  resetForTests();
+  const { listAgentWakes } = await import("#lib/agent-wake-store.ts");
+  const dataDir = tempDir("iva-data-mem-timeout-");
+  const before = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = dataDir;
+  try {
+    const execFileImpl: ExecFileImplementation = (
+      _cmd,
+      args,
+      _options,
+      callback,
+    ) => {
+      const a = args.join(" ");
+      if (a.includes("is-active")) return callback(null, "active", "");
+      return callback(null, "", "");
+    };
+    const h = makeCtx({
+      deps: {
+        dataDir,
+        root: "/x",
+        envPath: join(dataDir, ".env"),
+        svcRun: { ...fastRun, timeoutMs: 80, execFileImpl },
+      },
+    });
+    const st = newState();
+    h.st = st;
+    await service.on("go", ["mem"], st, h.ctx);
+    await waitFor(() =>
+      h.rendered.some((v) => /итог пришлю в чат/u.test(v.text)),
+    );
+    const last = h.rendered.filter((v) => /итог пришлю в чат/u.test(v.text)).at(-1);
+    assert.match(last?.text ?? "", /⏳ Всё ещё идёт \(.+\) — итог пришлю в чат\./u);
+    assert.doesNotMatch(last?.text ?? "", /journalctl|смотри|Logs|\.log/u);
+    const rows = listAgentWakes(dataDir);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.key, "screen:menu: maintenance mem");
+    assert.match(rows[0]?.reason ?? "", /still running.*(journalctl|\.log)/su);
+  } finally {
+    if (before === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = before;
+  }
+});

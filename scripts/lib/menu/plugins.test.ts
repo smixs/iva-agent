@@ -450,3 +450,32 @@ test("Marketplace list shows cards and triggers install-menu via launchIva, and 
   );
   assert.match(lastText(), /Demo Plugin|Демо-плагин/);
 });
+
+test("a plugin card whose folder is gone hands the path and the sync command to the agent; the owner sees no command", async () => {
+  const { rmSync } = await import("node:fs");
+  const { listAgentWakes } = await import("#lib/agent-wake-store.ts");
+  const { dataDir, menu, lastText } = setupMenuEnv();
+  await writeDemoPlugin(dataDir, true);
+  rmSync(pluginRoot(dataDir, "demo"), { recursive: true, force: true });
+  const st = await menu.open(10, "42");
+  const tap = (data: string) =>
+    menu.onCallback({
+      id: `cb-${data}`,
+      from: { id: "42" },
+      message: { chat: { id: 10, type: "private" }, message_id: st.msgId! },
+      data,
+    });
+  await tap("iva_menu:plg:p:demo");
+  assert.match(lastText(), /Занялась этим — отвечу в чате\./u);
+  assert.doesNotMatch(lastText(), /iva plugin|нет на диске|plugin-data|Запусти/u);
+  const rows = listAgentWakes(dataDir);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.key, "screen:menu: plugin demo files");
+  assert.match(rows[0]?.reason ?? "", /iva plugin sync/u);
+  // Удаление: данные остаются — словами, без пути.
+  await writeDemoPlugin(dataDir, true);
+  await tap("iva_menu:plg:p:demo");
+  await tap("iva_menu:plg:rm:ask");
+  assert.match(lastText(), /Удалить плагин demo\? Его данные сохранятся\./u);
+  assert.doesNotMatch(lastText(), /data\//u);
+});
