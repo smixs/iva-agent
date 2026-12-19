@@ -685,17 +685,18 @@ test("gws.gwsjson: bad JSON и неверная форма отвергаютс�
   // Невалидный JSON → повтор-приглашение, awaitText не снят, файла нет.
   await gws.texts?.gwsjson("не json {", fakeMsg(1), st, h.ctx);
   assert.ok(st.awaitText, "awaitText сохранён после битого JSON");
-  assert.match(st._last?.text ?? "", /JSON/i);
+  assert.match(st._last?.text ?? "", /файла клиента Google/u);
+  assert.doesNotMatch(st._last?.text ?? "", /client_secret|\.json/u);
 
   // JSON-примитив синтаксически валиден, но не проходит отдельную проверку формы.
   await gws.texts?.gwsjson("null", fakeMsg(2), st, h.ctx);
   assert.ok(st.awaitText, "awaitText сохранён после JSON-примитива");
-  assert.match(st._last?.text ?? "", /client_secret/);
+  assert.match(st._last?.text ?? "", /не файл клиента Google/u);
 
   // Валидный JSON, но не client_secret (нет installed/web с client_id).
   await gws.texts?.gwsjson(JSON.stringify({ foo: 1 }), fakeMsg(3), st, h.ctx);
   assert.ok(st.awaitText, "awaitText сохранён после неверной формы");
-  assert.match(st._last?.text ?? "", /client_secret/);
+  assert.match(st._last?.text ?? "", /не файл клиента Google/u);
 
   // Корректный client_secret.json (Desktop app: installed + client_id).
   const secret = JSON.stringify({

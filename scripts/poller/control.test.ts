@@ -2181,7 +2181,7 @@ test("a photo for a file prompt is deleted with a hint about the json file", asy
 
   assert.equal(consumed, true);
   assert.equal(events[0], "delete");
-  assert.match((events[1] as [string, string])[1], /client_secret\.json/u);
+  assert.match((events[1] as [string, string])[1], /файл клиента Google/u);
   assert.equal(events.length, 2);
 });
 

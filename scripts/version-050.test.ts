@@ -451,7 +451,7 @@ void test("StaysOnItsRelease, NothingWritten, RefusedIsTold: shipped v0.3.30/v0.
     const ran = await update(t, old, dir);
     assert.equal(ran.code, 1, `${tag}\n${ran.said}`);
     assert.ok(
-      ran.said.includes(`Your Iva (${from}) is too old to update itself.`),
+      ran.said.includes(`This version of Iva (${from}) is updated by the installer only.`),
       `${tag}\n${ran.said}`,
     );
     assert.ok(ran.said.includes(check.REPAIR_COMMAND), `${tag}\n${ran.said}`);
@@ -500,7 +500,7 @@ void test("StaysOnItsRelease, OnlyTheVersionDirectory: shipped v0.3.29 CLI hands
   );
   assert.equal(ran.code, 1, ran.said);
   assert.ok(
-    ran.said.includes("Your Iva (0.3.29) is too old to update itself."),
+    ran.said.includes("This version of Iva (0.3.29) is updated by the installer only."),
     ran.said,
   );
   assert.ok(ran.said.includes(check.REPAIR_COMMAND), ran.said);
@@ -636,7 +636,7 @@ void test("StaysOnItsRelease, NothingWritten, RefusedIsTold: shipped v0.3.14 CLI
     .map((name) => readFileSync(join(logs, name), "utf8"))
     .join("\n");
   assert.ok(
-    log.includes("Your Iva (0.3.14) is too old to update itself."),
+    log.includes("This version of Iva (0.3.14) is updated by the installer only."),
     log,
   );
   assert.ok(log.includes(check.REPAIR_COMMAND), log);

@@ -209,3 +209,48 @@ test("userbot menu tells the owner what to do on every login phase", async () =>
   }
   assert.match(await screen(undefined, false), /not connected.*scan a QR/u);
 });
+
+test("a userbot that does not answer its health check wakes the agent with the cause; the owner sees no command or failure text", async () => {
+  const { listAgentWakes } = await import("#lib/agent-wake-store.ts");
+  const dir = tempDir("iva-userbot-unreachable-");
+  const before = process.env.ASSISTANT_DATA_DIR;
+  process.env.ASSISTANT_DATA_DIR = join(dir, "data");
+  try {
+    const envPath = join(dir, ".env");
+    await writeFile(
+      envPath,
+      "TELEGRAM_API_ID=12345\nTELEGRAM_API_HASH=abcdef123456\n",
+    );
+    const ctx = {
+      deps: {
+        root: dir,
+        envPath,
+        probeUserbotHealth: async () => ({
+          state: "unreachable" as const,
+          reason: "probe_timeout",
+        }),
+      },
+      tr: (_en: string, ru: string) => ru,
+      flows: { get: () => null, screen: async () => {} },
+      show: async () => {},
+    };
+    const view = await userbot.render(
+      { chatId: 1, userId: "2", screen: "ub", data: {} },
+      ctx,
+    );
+    assert.match(view.text, /Статус: не на связи/u);
+    assert.match(view.text, /Занялась этим — отвечу в чате\./u);
+    assert.doesNotMatch(
+      view.text,
+      /iva userbot|diagnose|health endpoint|не ответил|недоступен/u,
+    );
+    const rows = listAgentWakes(join(dir, "data"));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.key, "screen:menu: Telegram userbot health");
+    assert.match(rows[0]?.reason ?? "", /probe_timeout/u);
+    assert.match(rows[0]?.reason ?? "", /iva userbot diagnose --json/u);
+  } finally {
+    if (before === undefined) delete process.env.ASSISTANT_DATA_DIR;
+    else process.env.ASSISTANT_DATA_DIR = before;
+  }
+});

@@ -1273,3 +1273,23 @@ void test("the wake prompt tells the agent to fix it, give only the useful resul
   assert.match(text, /без кнопки «Починить»/u);
   assert.match(text, /ответь ровно <!-- iva:none -->/u);
 });
+
+// Единственное исключение ADR-0040 (W1900): обновлятель слишком старый, чтобы обновиться сам.
+// Владелец получает одну команду установщика как просьбу — без имени файла настроек и текста сбоя.
+void test("the one exception — a too-old updater — asks for one installer command with no file name and no failure text", async () => {
+  const { REPAIR_COMMAND, repairInstructions, updaterTooOldMessage } =
+    await import("./lib/update-check.ts");
+  for (const locale of ["ru", "en"]) {
+    for (const text of [
+      repairInstructions(locale),
+      updaterTooOldMessage("0.3.20", locale),
+    ]) {
+      assert.equal(text.split(REPAIR_COMMAND).length - 1, 1, text);
+      const rest = text.replace(REPAIR_COMMAND, "");
+      assert.doesNotMatch(rest, FAILURE_WORDS, text);
+      assert.doesNotMatch(rest, COMMAND_WORDS, text);
+      assert.doesNotMatch(rest, PATH_WORDS, text);
+      assert.doesNotMatch(rest, /слишком стар|too old|⚠️/iu, text);
+    }
+  }
+});
