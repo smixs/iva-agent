@@ -120,10 +120,18 @@ function runHarness(
   ) as HarnessResult;
 }
 
+// Сбой доставки будит агента (ADR-0040, W1900): мост кладёт строку пробуждения в inbox
+// системным сообщением владельцу, update_id — диапазон agentWakeUpdateId. Это работа агента,
+// а не апдейт Telegram, и успеет ли мост её забрать до конца сценария — дело гонки.
+const WAKE_UPDATE_IDS = 2 ** 52 + 2 ** 33;
+const isAgentWake = (updateId: number) =>
+  updateId >= WAKE_UPDATE_IDS && updateId < WAKE_UPDATE_IDS + 2 ** 32;
+
 function ownedUpdates(result: Pick<HarnessResult, "inbox" | "queue">) {
   return [
     ...Object.values(result.inbox.queues)
       .flat()
+      .filter((item) => !isAgentWake(item.updateId))
       .map((item) => ({
         location: "inbox" as const,
         updateId: item.updateId,
@@ -967,7 +975,9 @@ test("one-shot core synthetic EIO retries the semantic message without callback-
     result.deliveries.some((update) => update.callback_query !== undefined),
     false,
   );
-  const owned = Object.values(result.inbox.queues).flat();
+  const owned = Object.values(result.inbox.queues)
+    .flat()
+    .filter((item) => !isAgentWake(item.updateId));
   assert.equal(owned.length, 1, "duplicate callback retries must dedup");
   const ownedUpdate = owned[0]?.update;
   assert.ok(ownedUpdate?.message);
