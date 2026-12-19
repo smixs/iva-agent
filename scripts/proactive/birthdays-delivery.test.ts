@@ -563,8 +563,9 @@ for (const kind of ["brief", "watch"] as const)
             check: () => Promise.resolve({ items: [failure], error: null }),
           },
         ],
-        recordAlert: () => {
-          alerts++;
+        // Считаем дроссель сбоя; отметка «передан агенту» (`unfixed:`) — отдельная запись (W1897).
+        recordAlert: (key: string) => {
+          if (key.startsWith("failure:")) alerts++;
           return true;
         },
         writeState: async (path: string, state: ProactiveState) => {

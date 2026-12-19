@@ -100,7 +100,7 @@ test("npm test writes into a temporary data folder, never into data/ of the clon
         join(fixture, `agent/${name}.test.ts`),
         `import { mkdirSync, writeFileSync } from "node:fs";\nimport { join } from "node:path";\nimport test from "node:test";\ntest("wake row", () => {\n  const dir = process.env.ASSISTANT_DATA_DIR ?? "";\n  mkdirSync(join(dir, "agent-wakes"), { recursive: true });\n  writeFileSync(join(dir, "agent-wakes", "row.json"), "{}");\n  console.log("DATA_DIR=" + dir);\n});\n`,
       );
-    const childEnv = { ...process.env, ASSISTANT_DATA_DIR: live };
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, ASSISTANT_DATA_DIR: live };
     delete childEnv.NODE_TEST_CONTEXT;
     delete childEnv.IVA_TEST_DATA_DIR;
     const result = spawnSync(
