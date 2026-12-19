@@ -12,7 +12,7 @@
 //    опрос нового коллеги в текущем процессе Bridge.
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isRecord } from "../../packages/guards/index.ts";
 import { redactSecretValues } from "../../packages/secret-redaction/index.ts";
 import {
@@ -42,6 +42,7 @@ import {
 import { getLang, tr } from "#lib/i18n.ts";
 import { writeFileAtomicSync } from "#lib/fs-atomic.ts";
 import { readSettings, updateSettings } from "#lib/settings.ts";
+import { appendTrace } from "#lib/trace.ts";
 import {
   applyRandomColleagueAvatar,
   type ColleagueAvatarDeps,
@@ -169,6 +170,24 @@ export function parseManagedBotUpdate(
     ...(botUsername ? { botUsername } : {}),
     ...(botFirstName ? { botFirstName } : {}),
   };
+}
+
+/** Сбой аватарки коллеги — событие Trace в каталоге данных рядом с settings.json. */
+function traceAvatarFailed(
+  settingsFile: string,
+  botId: string,
+  attempts: number,
+  error: string,
+): void {
+  appendTrace(
+    {
+      kind: "colleague",
+      name: "avatar_failed",
+      source: "bridge",
+      data: { botId, attempts, error },
+    },
+    { dir: dirname(settingsFile) },
+  );
 }
 
 function redactError(error: unknown, secrets: readonly string[]): string {
@@ -1111,6 +1130,7 @@ async function handleManagedBotEvent(
         `managed_bot ${event.botId}: avatar unavailable, scheduled retry:`,
         safeAvatarErr,
       );
+      traceAvatarFailed(settingsFile, event.botId, 1, safeAvatarErr);
       try {
         const next = updateSettings(
           (current) =>
@@ -1146,15 +1166,11 @@ async function handleManagedBotEvent(
     ? ` (@${storedColleague.username})`
     : "";
   const label = storedColleague.name ?? profileCopy.name;
-  const notice = avatarSet
-    ? tr(
-        `Hired colleague ${label}${handle} — ${storedColleague.provider}/${storedColleague.model}. Ready for messages.`,
-        `Наняла коллегу ${label}${handle} — ${storedColleague.provider}/${storedColleague.model}. Можно писать ему.`,
-      )
-    : tr(
-        `Hired colleague ${label}${handle} — ${storedColleague.provider}/${storedColleague.model}. Avatar couldn't be fetched yet — running without photo, will retry later.`,
-        `Наняла коллегу ${label}${handle} — ${storedColleague.provider}/${storedColleague.model}. Аватарку пока не удалось загрузить — бот без фото, повторю позже.`,
-      );
+  // Неудача аватарки — не строка владельцу, а событие Trace; повтор идёт сам (ADR-0035).
+  const notice = tr(
+    `Hired colleague ${label}${handle} — ${storedColleague.provider}/${storedColleague.model}. Ready for messages.`,
+    `Наняла коллегу ${label}${handle} — ${storedColleague.provider}/${storedColleague.model}. Можно писать ему.`,
+  );
   await replyImpl(event.ownerUserId, notice).catch((error: unknown) => {
     logImpl(
       `managed_bot ${event.botId}: owner confirmation reply failed:`,
@@ -1533,6 +1549,7 @@ export async function reconcilePendingColleagueAvatars(
         `colleague ${entry.botId}: avatar retry #${nextAttempts} failed:`,
         safeErr,
       );
+      traceAvatarFailed(settingsFile, entry.botId, nextAttempts, safeErr);
     }
   }
   return { attempted, succeeded };

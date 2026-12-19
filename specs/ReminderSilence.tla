@@ -63,7 +63,8 @@ OwnerCanStop == ~stopped => ENABLED OwnerStop
 DeadlineWins == now >= 180 /\ ~stopped => ENABLED Deadline
 \* Написанный ответ не выбрасывается при остановке.
 AnswerKept == stopped /\ answer => kept
-\* P3: при обрыве или сбое без готового ответа владелец получает «итог не получен», не сырой текст.
+\* P3: при обрыве или сбое без готового ответа владелец не получает сырой текст; с ADR-0040 и строку
+\*     «итог не получен» система не шлёт — причину получает агент (NoErrorToUser.tla).
 NoRawTextOnAbort ==
   stopped /\ ~kept /\ cause # "owner_stop" => delivered = "outcome_not_received"
 ====

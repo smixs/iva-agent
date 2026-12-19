@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { interruptedTurnText, RETRY_LABEL } from "#lib/error-humanizer.ts";
+import { RETRY_LABEL } from "#lib/error-humanizer.ts";
+import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake-store.ts";
 import { join } from "node:path";
 import {
   acknowledgeQueueItems,
@@ -1054,28 +1055,6 @@ async function sendStaleRunNotice(chatKey: string, text: string) {
     );
 }
 
-export async function sendInterruptedTurnNotice(chatKey: string, text: string) {
-  // Bridge стартует и с повреждённым outbound-Gate; Outbox нужен при отправке.
-  const { sendTelegramHtml } = await import("../lib/telegram-send.ts");
-  const target = telegramTargetOf(chatKey);
-  if (!target) throw new Error(`invalid Telegram chat key: ${chatKey}`);
-  const signal = AbortSignal.timeout(30_000);
-  const result = await sendTelegramHtml(
-    tokenForBotId(target.botId),
-    target.chat_id,
-    text,
-    {
-      rich: true,
-      trace: { source: "restart-notice" },
-      fetchImpl: (input, init) => fetch(input, { ...init, signal }),
-      ...(target.message_thread_id === undefined
-        ? {}
-        : { threadId: String(target.message_thread_id) }),
-    },
-  );
-  if (!result.ok) throw new Error(result.error);
-}
-
 function clearFailedDirectIngress(
   chatKey: string,
   {
@@ -1312,26 +1291,45 @@ export async function retireSettledSessions({
   return retired;
 }
 
-async function notifyInterruptedTurn(
+/**
+ * Оборванный ход (рестарт, падение процесса) будит агента, а не пишет владельцу «ход
+ * прерван» (ADR-0040, W1896/W1897): агент видит, где и на каком сообщении оборвался ход,
+ * и доводит его сам.
+ */
+export function interruptedTurnWake(
   key: string,
   status: RunStatus,
-  sendImpl: (chatKey: string, text: string) => Promise<unknown>,
-  trImpl: (en: string, ru: string) => string,
+): AgentWakeInput {
+  const question =
+    typeof status.turnQuestion === "string"
+      ? status.turnQuestion.replace(/\s+/gu, " ").trim()
+      : "";
+  return {
+    key: `interrupted:${key}`,
+    source: "interrupted",
+    where: `${/^\d+:$/u.test(key) ? "Chat" : "Group chat"} ${key}${typeof status.sessionId === "string" ? `, session ${status.sessionId}` : ""}`,
+    reason:
+      "the turn was interrupted (the agent process restarted or stopped answering); its session was reset",
+    step:
+      question === ""
+        ? null
+        : `answering the message: «${question.slice(0, 400)}»${status.turnQuestionMedia === true ? " (it had an attachment; ask to resend it only if you cannot get it)" : ""}`,
+    done: null,
+  };
+}
+
+function notifyInterruptedTurn(
+  key: string,
+  status: RunStatus,
+  wakeImpl: (input: AgentWakeInput) => unknown,
   safeLog: (...args: unknown[]) => void,
-): Promise<void> {
+): void {
   // A legacy `compacting` record held no turn: there is nothing to repeat.
   if ((status as { compacting?: unknown }).compacting === true) return;
-  const text = interruptedTurnText({
-    question:
-      typeof status.turnQuestion === "string" ? status.turnQuestion : "",
-    media: status.turnQuestionMedia === true,
-    group: !/^\d+:$/u.test(key),
-    data: String(status.restartRetryData),
-  });
   try {
-    await sendImpl(key, trImpl(text.en, text.ru));
+    wakeImpl(interruptedTurnWake(key, status));
   } catch (error) {
-    safeLog(`stale run notification failed for ${key}:`, errorMessage(error));
+    safeLog(`stale run agent wake failed for ${key}:`, errorMessage(error));
   }
 }
 
@@ -1339,7 +1337,7 @@ export async function reapStaleRuns({
   listStatusesImpl = listChatStatuses,
   setStatusIfImpl = setChatStatusIf,
   resetImpl = releaseScopedSession,
-  sendImpl = sendInterruptedTurnNotice,
+  wakeImpl = (input) => wakeAgent(input),
   now = Date.now,
   inFlight = queueInFlight,
   staleMs = RUN_STALE_MS,
@@ -1352,7 +1350,7 @@ export async function reapStaleRuns({
     chatKey: string,
     target: TelegramResetTarget,
   ) => Promise<unknown>;
-  sendImpl?: (chatKey: string, text: string) => Promise<unknown>;
+  wakeImpl?: (input: AgentWakeInput) => unknown;
   now?: () => number;
   inFlight?: ReadonlyMap<string, unknown>;
   staleMs?: number;
@@ -1428,11 +1426,10 @@ export async function reapStaleRuns({
       safeLog(`stale run ${key} has no session id`);
     }
 
-    await notifyInterruptedTurn(
+    notifyInterruptedTurn(
       key,
       { ...status, restartRetryData },
-      sendImpl,
-      trImpl,
+      wakeImpl,
       safeLog,
     );
   }

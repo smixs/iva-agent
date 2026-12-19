@@ -5,7 +5,9 @@
 //
 // Читаются два последних дневных файла: имя дня — в поясе владельца, `ts` — UTC, поэтому сутки
 // лежат в двух файлах. Сбой — `eve.turn.failed`/`step.failed`, `eve.action.result` с
-// `failure`, `outbox.failed`, `stop.failed` и `guard.repeat_stop`. Не сбой: `gate.*`,
+// `failure`, `outbox.failed`, `stop.failed`, `guard.repeat_stop`, `reminder.preflight_failed`,
+// `inbound.media.failed` (файл не скачался или не разобрался) и `deferred.failed` (отложенная
+// команда упала): модель видит такой сбой в своём ходе, а повторы — Insight (ADR-0035). Не сбой: `gate.*`,
 // `bridge.dropped`, Стоп владельца, `tool.rejected` (тот же вызов уже есть строкой
 // `action.result` с ходом) и всё в сессиях самого Insight — иначе его же ошибка завтра стала бы
 // причиной в списке.
@@ -79,13 +81,20 @@ function parseJson(raw: string): unknown {
   }
 }
 
-/** Причина из ответа-объекта: `error` (строка или его `message`), конец `stderr`, `message`. */
+/**
+ * Причина из ответа-объекта: `error` (строка или его `message`), конец `stderr`, `message`,
+ * `warning` (запись без подтверждённого полномочия владельца, ADR-0039).
+ */
 function recordReason(answer: Record<string, unknown>): string {
   const error = answer.error;
   if (typeof error === "string" && error.trim() !== "") return error;
   if (isRecord(error) && typeof error.message === "string")
     return error.message;
-  return lastLine(text(answer.stderr)) || text(answer.message);
+  return (
+    lastLine(text(answer.stderr)) ||
+    text(answer.message) ||
+    text(answer.warning)
+  );
 }
 
 // Ключи-скаляры подряд от начала объекта, каждый с запятой после себя: у строки, обрезанной с
@@ -119,6 +128,12 @@ function reasonText(kind: string, name: string, data: Line): string {
   if (kind === "guard") return text(data.errorHead);
   if (kind === "reminder" && name === "preflight_failed")
     return text(data.reason) || text(data.error);
+  if (kind === "inbound" && name === "media.failed") return text(data.reason);
+  // Ошибка, отданная агенту пробуждением (ADR-0040): причина — в `reason`.
+  if (kind === "agent") return text(data.reason) || text(data.error);
+  // Текст ошибки — в журнале команды, он и есть причина для разбора.
+  if (kind === "deferred" && name === "failed")
+    return text(data.log) ? `log ${text(data.log)}` : "";
   if (kind === "eve" && name === "action.result")
     return text(data.error) || resultReason(data.result);
   if (kind === "eve") return text(data.message);
@@ -169,6 +184,36 @@ const CAUSES: Readonly<Record<string, (data: Line) => Cause | null>> = {
       text(data.reminderId) ? `preflight ${text(data.reminderId)}` : "preflight",
     ),
     kind: "failed",
+  }),
+  "inbound.media.failed": (data) => ({
+    where: label(text(data.tag) ? `media ${text(data.tag)}` : "media"),
+    kind: label(
+      data.timedOut === true ? "timeout" : text(data.stage) || "failed",
+    ),
+  }),
+  // Ошибка без живого хода, отданная агенту пробуждением (ADR-0040). Упавший ход чата уже
+  // посчитан своим `eve.turn.failed`, второй раз его не считаем.
+  "agent.error": (data) =>
+    text(data.source) === "turn"
+      ? null
+      : {
+          where: label(text(data.key) || "agent"),
+          kind: "error",
+        },
+  // Агента так и не разбудили: сутки повторов или лимит ключа. Это и есть сбой для разбора.
+  "agent.wake_exhausted": (data) => ({
+    where: label(text(data.key) || "agent"),
+    kind: "wake exhausted",
+  }),
+  "agent.wake_suppressed": (data) => ({
+    where: label(text(data.key) || "agent"),
+    kind: "wake suppressed",
+  }),
+  "deferred.failed": (data) => ({
+    where: label(
+      text(data.command) ? `deferred iva ${text(data.command)}` : "deferred",
+    ),
+    kind: label(text(data.outcome) || "failed"),
   }),
 };
 

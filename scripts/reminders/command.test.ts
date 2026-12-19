@@ -46,9 +46,9 @@ test("command success stays quiet, inherits bash environment/cwd, and caps its j
   let sends = 0;
   await runCommandFire("c-test", {
     root: dir,
-    send: () => {
+    wake: () => {
       sends++;
-      return Promise.reject(new Error("success must be quiet"));
+      throw new Error("success must be quiet");
     },
   });
   const result = (await list(commandFile()))[0];
@@ -64,20 +64,19 @@ test("command success stays quiet, inherits bash environment/cwd, and caps its j
 });
 test("command error alerts once, preserves error fact and journal, repeated failure is throttled", async () => {
   await row("echo broken; exit 7");
+  // Сбой команды получает агент (ADR-0040), не владелец.
   const messages: string[] = [];
-  const send = (_token: string, _chat: string, text: unknown) => {
-    messages.push(String(text));
-    return Promise.resolve({ ok: true, fellBack: false, error: "" });
+  const wake = (input: { readonly reason: string }) => {
+    messages.push(input.reason);
+    return "wake-id";
   };
-  await runCommandFire("c-test", { root: dir, send });
-  assert.deepEqual(messages, [
-    "Задача «echo broken; exit 7» не выполнилась: завершилась с ошибкой. Журнал: list",
-  ]);
+  await runCommandFire("c-test", { root: dir, wake });
+  assert.deepEqual(messages, ["the command failed: exit 7"]);
   assert.equal((await list(commandFile()))[0]?.error, "exit 7");
   assert.match(readFileSync(commandLog("c-test"), "utf8"), /broken/);
   await reschedule("c-test", { nowMs: 3 }, commandFile());
   await fireDue(3, 5, commandFile());
-  await runCommandFire("c-test", { root: dir, send });
+  await runCommandFire("c-test", { root: dir, wake });
   assert.equal(messages.length, 1);
 });
 test("timeout kills the shell and its descendant process group and alerts once", async () => {
@@ -90,13 +89,13 @@ test("timeout kills the shell and its descendant process group and alerts once",
   await runCommandFire("c-test", {
     root: dir,
     timeoutMs: 250,
-    send: (_token, _chat, text) => {
-      messages.push(String(text));
-      return Promise.resolve({ ok: true, fellBack: false, error: "" });
+    wake: (input) => {
+      messages.push(input.reason);
+      return "wake-id";
     },
   });
   assert.equal(messages.length, 1);
-  assert.match(messages[0], /не уложилась в 2 мин/);
+  assert.match(messages[0], /did not finish within 2 min/);
   const pid = readFileSync(pidFile, "utf8").trim();
   let state = "";
   try {
@@ -225,7 +224,7 @@ for (const minutes of [undefined, 20])
         await runCommandFire("c-test", {
           root: dir,
           firedAt: now,
-          send: () => Promise.resolve({ ok: true, fellBack: false, error: "" }),
+          wake: () => "wake-id",
         });
         assert.equal((await list(commandFile()))[0].error, "timeout");
       }
@@ -253,9 +252,9 @@ test("a 20-minute command survives minute 3 and is killed by minute 21", async (
   const work = runCommandFire("c-test", {
     root: dir,
     firedAt: now,
-    send: (_bot, _chat, text) => {
-      messages.push(String(text));
-      return Promise.resolve({ ok: true, fellBack: false, error: "" });
+    wake: (input) => {
+      messages.push(input.reason);
+      return "wake-id";
     },
   }).then(() => {
     settled = true;
@@ -275,5 +274,5 @@ test("a 20-minute command survives minute 3 and is killed by minute 21", async (
     await work;
   }
   assert.equal((await list(commandFile()))[0].error, "timeout");
-  assert.match(messages[0], /20 мин/);
+  assert.match(messages[0], /20 min/);
 });

@@ -47,7 +47,7 @@ void test("the reaper deletes the queued sign of the stale record it closes", as
       return { status: "idle" };
     },
     resetImpl: () => Promise.resolve(),
-    sendImpl: () => Promise.resolve(),
+    wakeImpl: () => undefined,
     now: () => now,
     inFlight: new Map(),
     staleMs: 30_000,

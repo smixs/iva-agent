@@ -3,9 +3,10 @@
 // Запускает её минутный тик (agent/lib/reminder-tick.ts) на строке, которую уже перевёл в
 // fired. В срок идёт один ход агента: текст напоминания — это промпт, агент выполняет его
 // свежей сессией с инструментами, а код отправляет финальный текст хода в чат и тему, где
-// напоминание попросили. Ход упал, вышел со status "failed" или промолчал — код шлёт сам
-// начало текста напоминания (до ALERT_EXCERPT знаков) и строку «не выполнено»: короткое
-// напоминание доходит целиком, а длинное задание не уходит владельцу простынёй (14.11.2026).
+// напоминание попросили. Ход упал, вышел со status "failed" или промолчал там, где молчать
+// нельзя, — код владельцу не пишет ничего: причину, начало задания (до ALERT_EXCERPT знаков)
+// и уже написанный черновик получает агент новым ходом в чате владельца (agent/lib/agent-wake.ts,
+// ADR-0040, закон W1896/W1897 «никакой юзер не должен получать ошибки»).
 // Третий исход — явное молчание: ход Reminder с заданием кончается пометкой
 // `<!-- iva:none -->` и однострочным итогом; итог идёт в журнал и в факт строки
 // (quietNote, phase quiet), в чат не уходит ничего и провалом это не считается.
@@ -70,6 +71,7 @@ import {
   type ReminderProgress,
 } from "#lib/reminder-progress.ts";
 import { appendTrace } from "#lib/trace.ts";
+import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake.ts";
 import { formatOwnerActionAuthoritySummary } from "#lib/owner-action-auth.ts";
 import { formatZoned } from "#lib/zoned-time.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
@@ -87,7 +89,7 @@ import {
 import { sendTelegramHtml } from "../lib/telegram-send.ts";
 
 const USAGE = "usage: fire.ts <reminder id> [abandoned | running <minutes>]";
-/** Сколько текста строки называет Alert: по нему владелец узнаёт напоминание. */
+/** Сколько текста строки называет пробуждение агента: по нему агент узнаёт задание. */
 const ALERT_EXCERPT = 200;
 
 export type ReminderFireDependencies = {
@@ -104,6 +106,8 @@ export type ReminderFireDependencies = {
   readonly translator?: typeof noticeTranslator;
   readonly now?: () => number;
   readonly log?: (...args: unknown[]) => void;
+  /** Ошибка без живого хода будит агента (ADR-0040); владельцу система не пишет. */
+  readonly wake?: (input: AgentWakeInput) => unknown;
 };
 
 type Wiring = Required<ReminderFireDependencies>;
@@ -122,6 +126,7 @@ const DEFAULTS: Wiring = {
   translator: noticeTranslator,
   now: () => Date.now(),
   log: (...args: unknown[]) => console.log(...args),
+  wake: (input) => wakeAgent(input),
 };
 
 /** Куда и чем отправлять: разобранный адресат срабатывания. */
@@ -153,6 +158,11 @@ type Outcome = {
    * владельцу не отправляется ничего. Назван — значит молчание, пустая строка тоже.
    */
   readonly quietNote?: string;
+  /**
+   * Ход не дал итога: причину и уже написанное получает агент новым ходом (ADR-0040).
+   * Владельцу система ничего не отправляет — ни причину, ни черновик.
+   */
+  readonly wake?: { readonly reason: string; readonly done?: string };
 };
 
 /** Итог отправки: причина есть, только если Telegram отказал. */
@@ -349,7 +359,7 @@ function route(row: Reminder, deps: Wiring): Route {
   };
 }
 
-/** Начало текста строки одной строкой: задание-промпт владельцу целиком не уходит. */
+/** Начало текста строки одной строкой: полное задание агент читает по id строки. */
 function excerpt(text: string): string {
   const flat = text.replace(/\s+/gu, " ").trim();
   return flat.length > ALERT_EXCERPT
@@ -360,7 +370,7 @@ function excerpt(text: string): string {
 const isSignal = (row: { readonly id: string }) => row.id.startsWith("signal-");
 
 /**
- * Что владелец видит от строки, когда ход её не выполнил. Строка Signal — данные плагина, она
+ * Что агент видит от строки, когда ход её не выполнил. Строка Signal — данные плагина, она
  * идёт целиком. Текст Reminder — задание модели: от него идёт начало.
  */
 const subject = (row: Reminder) =>
@@ -384,15 +394,15 @@ function replyOf(
     readonly cancelled?: boolean;
     readonly draft?: string;
   },
-  fallbackFor: (cause: string) => string,
   allowQuiet: boolean,
   tr: (en: string, ru: string) => string,
 ): Outcome {
   if (turn.cancelled === true)
     return { parts: [], error: CANCELLED_BY_OWNER, cancelled: true };
   const fallback = (cause: string, error: string): Outcome => ({
-    parts: [fallbackFor(cause)],
+    parts: [],
     error,
+    wake: { reason: cause },
   });
   const outcome = turn.outcome;
   if (outcome.kind === "text") {
@@ -431,13 +441,10 @@ function replyOf(
   const cause = describeTurnFailure(outcome.reason, tr);
   const draft = turn.draft?.trim() ?? "";
   return {
-    parts: [
-      draft === ""
-        ? fallbackFor(cause)
-        : `${fallbackFor(cause)}\n\n${tr("What was written", "Что успел написать")}: ${draft}`,
-    ],
+    parts: [],
     error: `agent turn failed: ${outcome.reason}`,
     draftAttached: draft !== "",
+    wake: draft === "" ? { reason: cause } : { reason: cause, done: draft },
   };
 }
 
@@ -468,16 +475,6 @@ async function agentOutcome(
   // Молчать вправе ход Reminder с заданием; Signal — данные плагина, у него всегда ответ.
   const allowQuiet = !isSignal(row);
   let ownerStopped: boolean | undefined;
-  const fallbackFor = (cause: string) => {
-    if (isSignal(row)) {
-      const note = tr(`Not done: ${cause}.`, `Не выполнено: ${cause}.`);
-      return `${subject(row)}\n\n${note}`;
-    }
-    return tr(
-      `Reminder ${row.id}: outcome not received — ${cause}.`,
-      `Напоминание ${row.id}: итог не получен — ${cause}.`,
-    );
-  };
 
   try {
     const [savedProgress, ownerAuthority] = await Promise.all([
@@ -574,16 +571,44 @@ async function agentOutcome(
       },
     });
     return {
-      ...replyOf(turn, fallbackFor, allowQuiet, tr),
+      ...replyOf(turn, allowQuiet, tr),
       trace: turn.trace,
       ownerStopped,
     };
   } catch (error) {
     const rawError = message(error);
     return {
-      parts: [fallbackFor(describeTurnFailure(rawError, tr))],
+      parts: [],
       error: `agent turn failed: ${rawError}`,
+      wake: { reason: describeTurnFailure(rawError, tr) },
     };
+  }
+}
+
+/**
+ * Ход строки не дал итога: агент получает задание строки, причину и уже сделанное новым ходом
+ * в чате владельца и решает сам — повторить, обойти, объяснить (ADR-0040, W1896/W1897).
+ */
+function wakeForRow(
+  row: Reminder,
+  wake: NonNullable<Outcome["wake"]>,
+  deps: Wiring,
+): void {
+  const kind = isSignal(row) ? "signal" : "reminder";
+  try {
+    const id = deps.wake({
+      key: `${kind}:${row.id}`,
+      source: kind,
+      where: isSignal(row)
+        ? `Signal ${row.id}: ${subject(row)}`
+        : `Reminder ${row.id} (${formatZoned(row.firedAt ?? row.nextRunAtMs, resolveTimeZone(deps.env.ASSISTANT_TIMEZONE))}): ${excerpt(row.text)}`,
+      reason: wake.reason,
+      done: wake.done ?? null,
+    });
+    // wakeAgent не бросает: неудачу записи он возвращает null (и пишет в Trace).
+    if (id === null) deps.log(`reminders: ${row.id} agent wake not written`);
+  } catch (error) {
+    deps.log(`reminders: ${row.id} agent wake failed: ${message(error)}`);
   }
 }
 
@@ -685,15 +710,27 @@ async function fireRow(row: Reminder, deps: Wiring): Promise<void> {
       : await agentOutcome(row, routed.target, deps);
   if (outcome.cancelled === true && outcome.ownerStopped === false) {
     // /stop leaves wasCancelled in the watched Chat record before turn.cancelled.
-    // A session reset cancels the turn without that explicit owner-stop fact.
-    const tr = await deps.translator(deps.env);
+    // A session reset cancels the turn without that explicit owner-stop fact: the agent
+    // gets that fact and decides whether to redo the task (ADR-0040).
     outcome = {
-      parts: [`${subject(row)}\n\n${tr("Execution was interrupted by a conversation reset.", "Выполнение прервал сброс разговора.")}`],
+      parts: [],
       error: "conversation reset interrupted the turn",
+      wake: { reason: "a conversation reset interrupted the reminder turn" },
     };
   }
 
   noteTurnFailure(row, outcome, deps);
+  if (outcome.wake !== undefined) {
+    // Ошибка не идёт владельцу: её получает агент (ADR-0040). Строка — несостоявшаяся доставка.
+    wakeForRow(row, outcome.wake, deps);
+    await recordFact(
+      row,
+      { delivered: false, error: null },
+      outcome.error,
+      deps,
+    );
+    return;
+  }
   if (outcome.quietNote !== undefined) {
     // Ход отработал и решил молчать: итог — в журнал и в факт строки, в чат ничего,
     // даже тихого. Провалом это не считается: ни error, ни Alert.
@@ -797,6 +834,7 @@ async function retryAbandoned(id: string, deps: Wiring): Promise<number> {
     );
     if (claim.attempt < ABANDONED_RETRY_LIMIT) return 1;
     const reasonText = `abandoned: failed after ${ABANDONED_RETRY_LIMIT} retries (${failureReason})`;
+    wakeForRow(row, { reason: reasonText }, deps);
     const recorded = await recordFact(
       row,
       { delivered: false, error: null },

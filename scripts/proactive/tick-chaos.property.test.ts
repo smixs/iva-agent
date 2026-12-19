@@ -15,8 +15,10 @@
 // Свойства (сид в имени теста, повтор — FC_SEED=<сид>):
 //   1) runProactiveTick не бросает и возвращает 0 или 1;
 //   2) файл состояния после тика либо не тронут, либо проходит readProactiveState;
-//   3) сбой не помечен сообщённым и не получает записи дросселя без доставленной владельцу
-//      строки о нём; неотправленный сбой приходит следующим спокойным тиком вне тихих часов;
+//   3) сбой не помечен сообщённым и не получает записи дросселя без пробуждения агента,
+//      которое его называет; неотданный сбой приходит следующим спокойным тиком вне тихих часов;
+//   3') ни сбой юнита, ни неработающая проверка, ни непочиненный сбой не попадают в промпт Watch
+//      или Brief, и на проводе нет кнопки «Починить» (ADR-0040, W1899);
 //   4) тик не поднимает wakes выше watchCapPerDay и modelWakes выше modelWakesPerDay;
 //   5) не больше одного Brief на слот в сутки;
 //   6) на проводе нет ни одного сгенерированного секрета, и ни одно сообщение — не голое QUIET;
@@ -513,6 +515,8 @@ class World {
   readonly starting = new Set<string>();
   readonly wire: Wire[] = [];
   readonly sent: { tick: number; part: string }[] = [];
+  /** Пробуждения агента (ADR-0040): сбой, о котором модель не сказала, уходит сюда. */
+  readonly woken: { tick: number; reason: string }[] = [];
   readonly turns: {
     tick: number;
     prompt: string;
@@ -737,6 +741,10 @@ class World {
           : Promise.reject(new Error("ENOSPC: no space left on device"));
       },
       log: (line) => this.logs.push(line),
+      wake: (input) => {
+        this.woken.push({ tick: this.tick, reason: input.reason });
+        return "wake-id";
+      },
     };
   }
 
@@ -827,7 +835,10 @@ async function runSeries(s: Series, checks: Checks): Promise<void> {
   await checks.end?.(w);
 }
 
-/** (3) Запись дросселя и «сообщён» у сбоя — только после доставленной строки о нём в этом тике. */
+/**
+ * (3) Запись дросселя и «сообщён» у сбоя — только после доставленной строки о нём в этом тике
+ * или пробуждения агента, которое его называет (ADR-0040: системой владельцу сбой не идёт).
+ */
 function failureTold(
   w: World,
   {
@@ -835,9 +846,10 @@ function failureTold(
     after,
   }: { before: ProactiveState | null; after: ProactiveState | null },
 ) {
-  const delivered = w.wire
-    .filter((m) => m.tick === w.tick && m.accepted)
-    .map((m) => decoded(m.text));
+  const delivered = [
+    ...w.wire.filter((m) => m.tick === w.tick && m.accepted).map((m) => decoded(m.text)),
+    ...w.woken.filter((x) => x.tick === w.tick).map((x) => x.reason),
+  ];
   const told = (key: string) =>
     delivered.some((text) => text.includes(unitOf(key)));
   for (const { key } of w.recorded.filter((r) => r.tick === w.tick))
@@ -903,9 +915,10 @@ async function calmTick(w: World): Promise<void> {
     0,
     `(3) the calm tick failed: ${w.logs.slice(-3).join(" | ")}`,
   );
-  const delivered = w.wire
-    .filter((m) => m.tick === w.tick && m.accepted)
-    .map((m) => decoded(m.text));
+  const delivered = [
+    ...w.wire.filter((m) => m.tick === w.tick && m.accepted).map((m) => decoded(m.text)),
+    ...w.woken.filter((x) => x.tick === w.tick).map((x) => x.reason),
+  ];
   for (const key of pending)
     assert.ok(
       w.throttled(key) && delivered.some((text) => text.includes(unitOf(key))),
@@ -973,7 +986,7 @@ test(`chaos (3): a failure is marked told only after a delivered line about it, 
   );
 });
 
-test(`chaos (4): a tick never lifts wakes over watchCapPerDay, and lifts modelWakes over modelWakesPerDay only by a failure-only turn (seed ${SEED})`, async () => {
+test(`chaos (4): a tick never lifts wakes over watchCapPerDay, nor modelWakes over modelWakesPerDay (seed ${SEED})`, async () => {
   await fc.assert(
     property({
       each: (w, { before, after }) => {
@@ -994,15 +1007,9 @@ test(`chaos (4): a tick never lifts wakes over watchCapPerDay, and lifts modelWa
           count(before, "modelWakes"),
           count(after, "modelWakes"),
         ];
-        if (mNow <= Math.max(modelCap, mWas)) return;
-        const watch = w.turns.filter(
-          (t) => t.tick === w.tick && /^Watch: /mu.test(t.prompt),
-        );
         assert.ok(
-          watch.length === 1 &&
-            /^- failure:/mu.test(watch[0]?.prompt ?? "") &&
-            !/^- (?:tg|mail|check):/mu.test(watch[0]?.prompt ?? ""),
-          `(4) modelWakes ${mWas} → ${mNow} over the cap ${modelCap} by a turn that is not failure-only`,
+          mNow <= Math.max(modelCap, mWas),
+          `(4) modelWakes ${mWas} → ${mNow} over the cap ${modelCap}: a failure no longer needs a Watch turn`,
         );
       },
     }),
@@ -1010,12 +1017,30 @@ test(`chaos (4): a tick never lifts wakes over watchCapPerDay, and lifts modelWa
   );
 });
 
-// Буквально «modelWakes.count ≤ modelWakesPerDay» не держится намеренно: ход только со сбоями
-// идёт сверх предела и считается (tick.test.ts «after modelWakesPerDay turns only a failure wakes
-// the model» ждёт 16 при пределе 15). Считать ли такие ходы — решение владельца.
-test.todo(
-  "chaos (4'): modelWakes never goes over modelWakesPerDay, even by a failure-only turn — conflicts with tick.test.ts, owner's call",
-);
+test(`chaos (3'): no failure reaches a Watch or Brief prompt, and no «Починить» button reaches the wire (seed ${SEED})`, async () => {
+  await fc.assert(
+    property({
+      end: (w) => {
+        for (const { prompt } of w.turns) {
+          if (!/^(?:Watch|Brief): /mu.test(prompt)) continue;
+          assert.ok(
+            !/^- (?:failure|check):/mu.test(prompt),
+            `(3') a failure item in a turn prompt: ${prompt.slice(0, 300)}`,
+          );
+          assert.ok(
+            !prompt.includes("Unfixed failures"),
+            `(3') unfixed failures in the Brief prompt: ${prompt.slice(0, 300)}`,
+          );
+          assert.ok(
+            !prompt.includes("«Починить» button"),
+            "(3') the prompt asks for a «Починить» button",
+          );
+        }
+      },
+    }),
+    options,
+  );
+});
 
 test(`chaos (5): no more than one Brief per slot a day (seed ${SEED})`, async () => {
   await fc.assert(

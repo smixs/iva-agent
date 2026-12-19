@@ -14,6 +14,7 @@ import {
   vaultGitCeiling,
 } from "#lib/vault-commit.ts";
 import { writeFileAtomicSync as writeAtomic } from "#lib/fs-atomic.ts";
+import { wakeAgent } from "#lib/agent-wake.ts";
 import { imageRefsIn } from "#lib/attachment-ref.ts";
 import { SECTION_KIND, setLastDayPointer } from "#lib/core-clamp.ts";
 import { coreExcess, textHash, writeCore } from "#lib/core-write.ts";
@@ -1135,19 +1136,34 @@ function telegram() {
     : null;
 }
 
-/** essence — стабильный факт: язык и счётчик поднятий не делают проблему новой. */
+/**
+ * Сбой ночи получает агент, а не владелец (ADR-0040, W1896/W1897): суть Alert и подсказка,
+ * что сделать, идут строкой пробуждения; агент разбирается и пишет владельцу сам.
+ * essence — стабильный факт: язык и счётчик поднятий не делают проблему новой (ADR-0007).
+ */
 async function notify(
   key: string,
   english: string,
   russian: string,
   essence = english,
+  cause?: string,
 ) {
-  const [send, body] = [telegram(), T(english, russian)];
-  await notice.alertOnce(dataDir, key, essence, async () => {
-    const sent = send ? await send(body) : { ok: false, error: "нет чата" };
-    if (!sent.ok)
-      console.error(`memory-night alert ${key}: ${body} (${sent.error})`);
-    return sent.ok;
+  const body = T(english, russian);
+  await notice.alertOnce(dataDir, key, essence, () => {
+    const id = wakeAgent(
+      {
+        key: `night:${key}`,
+        source: "night",
+        where: "Night memory run (memory-night)",
+        reason: cause === undefined ? body : `${body}\n${cause}`,
+      },
+      { dir: dataDir },
+    );
+    // Строка в журнал запуска — всегда: по ней видно, что ночь отдала агенту.
+    console.error(
+      `memory-night alert ${key}: ${body} (${id === null ? "agent wake not written" : "to the agent"})`,
+    );
+    return Promise.resolve(id !== null);
   });
 }
 
@@ -1347,10 +1363,15 @@ async function night(manual: string | undefined): Promise<number> {
     call = await import("./night-call.ts");
     Object.assign(call.nightCeiling.limits, nightSettings.values);
   } catch (error) {
+    // Сырая ошибка — в журнал запуска; Alert говорит словами, что сломано и что делать, а
+    // его суть не меняется от текста ошибки: дроссель ADR-0007 держит раз в неделю.
+    console.error(`memory-night: the model did not start: ${String(error)}`);
     await notify(
       "night-model",
-      `Night memory cannot start the model: ${String(error)}`,
-      `Ночная память не запускает модель: ${String(error)}`,
+      "Night memory could not start the model, so the days were not processed. Check iva doctor and the run log (iva jobs status).",
+      "Ночная память не смогла запустить модель, и дни не разобраны. Проверь iva doctor и журнал запуска (iva jobs status).",
+      undefined,
+      `error: ${String(error)}`,
     );
     throw error;
   }

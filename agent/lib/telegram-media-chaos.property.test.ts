@@ -282,7 +282,9 @@ await test("зелёное: тот же файл дважды описывает
   assert.ok(second.context.join("\n").includes("a whiteboard"));
 });
 
-await test("зелёное: файл больше 20 МБ получает одно честное уведомление и подпись", async () => {
+// Честное уведомление о файле >20 МБ даёт модель: она получает факт и подпись строками
+// контекста, системного сообщения владельцу нет (ADR-0023, ADR-0035).
+await test("зелёное: файл больше 20 МБ — модель получает факт и подпись, системного сообщения нет", async () => {
   const { calls, effects } = harness({ tooBig: true });
   const { raw, descriptor } = rawDocument({
     fileName: "huge.zip",
@@ -294,7 +296,7 @@ await test("зелёное: файл больше 20 МБ получает од�
   const part = await media.processMediaPart(effects, raw, descriptor);
 
   assert.equal(part.kind, "too-big");
-  assert.equal(calls.sent.length, 1);
-  assert.ok(calls.sent[0].includes("20 MB"));
+  assert.equal(calls.sent.length, 0);
+  assert.ok(part.context.join("\n").includes("over 20 MB"));
   assert.ok(part.context.join("\n").includes("вот архив"));
 });

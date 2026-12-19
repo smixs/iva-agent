@@ -198,9 +198,25 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.19 · 18.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.22 · 19.12.2026 — expand the latest releases</b></summary>
+
+### 19.12.2026
+
+#### v0.5.22
+
+- 🧯 **The Brief and Watch no longer show failures or ask «Fix?» — Iva fixes them herself**. The morning and afternoon Brief, Watch over chats and mail, and the daily Insight no longer tell you about failed reminders, jobs or timers and no longer show a «Починить» (Fix) button. Iva gets the failure: she retries the reminder, reruns or fixes the job herself, and sends you only the useful result — for example the poster itself after the retry. If she cannot do without you (a login, a payment, a decision), she asks for exactly that step.
+
+#### v0.5.21
+
+- 🧯 **Errors no longer reach you — Iva gets them and sorts them out herself**. When a reminder or review turn, a chat turn, the nightly memory, the backup, a scheduled command or an update breaks, the system no longer sends you an error line: Iva gets the cause, retries, works around or fixes it, and tells you her own outcome in plain words. A reminder turn no longer breaks off on a long script. The one exception stays: when the model login has expired, the request to log in again comes as before.
+- 🗣️ **Iva herself answers about file and command errors**. When a voice note, photo or file cannot be downloaded, a file is over 20 MB, or a command Iva started after replying fails, Iva now gets the reason and explains it to you herself instead of a canned bot message.
 
 ### 18.12.2026
+
+#### v0.5.20
+
+- 🛡️ **False authority warnings no longer reach the owner**. Warnings like “Iva sent an external action… without confirmed authority” now go to Iva herself in the tool result so she can correct course. Read-only tools of third-party services (MCP) respect `readOnlyHint` and are not treated as sends.
+- 🧩 **Plugin turn checks**. Plugins can check Iva's reply before it is sent and have it rewritten in the same turn, or refuse a tool call with a hint.
 
 #### v0.5.19
 

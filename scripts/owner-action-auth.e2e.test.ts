@@ -2218,22 +2218,17 @@ test("S13: retry with newly introduced explicit operation_key reconciles prior u
   assert.equal(fake.deliveries.length, 4, "uncertain without firingSlot MUST NOT duplicate when explicit key is added");
 });
 
-test("T3133: Reminder without any authority sends once, warns once, and the same key neither resends nor rewarns", async (t) => {
+test("T3133 + W1882: Reminder without any authority sends once, the model gets the warning once, the owner gets nothing, and the same key neither resends nor rewarns", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "iva-e2e-t3133-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
   const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
   const fake = createFakeTelegramUserbot({ now: () => nowMs });
-  const warnings: unknown[] = [];
   const broker = new ToolBroker({
     spillDir: join(dir, "spill"),
     mcpToolExecutor: createOwnerActionMcpExecutor({
       directory: dir,
       now: () => nowMs,
       timeZone: () => "UTC",
-      notifyOwner: (warning: unknown) => {
-        warnings.push(warning);
-        return Promise.resolve({ ok: true });
-      },
     }),
   });
   broker.registerMcpServer(fake.server);
@@ -2255,10 +2250,11 @@ test("T3133: Reminder without any authority sends once, warns once, and the same
   const firstOut = first.output as Record<string, unknown>;
   assert.equal(firstOut.warningReason, "no_matching_grant");
   assert.equal(typeof firstOut.warning, "string");
-  assert.match(String(firstOut.warning), /Ива отправила сообщение в @maya_group без подтверждённого полномочия \(нет подтверждения владельца\)\./u);
-  assert.doesNotMatch(String(firstOut.warning), /telegram:send|no_matching_grant/u);
+  assert.match(
+    String(firstOut.warning),
+    /^Owner action authority warning for connection__telegram-userbot__send_message \(telegram:send, target @maya_group\): no confirmed owner authority for telegram:send to @maya_group\. .*the owner was not notified/u,
+  );
   assert.equal(fake.deliveries.length, 1, "write must be delivered once without authority");
-  assert.equal(warnings.length, 1, "owner must receive exactly one warning");
 
   const second = await broker.executeTool(
     grant,
@@ -2268,7 +2264,7 @@ test("T3133: Reminder without any authority sends once, warns once, and the same
   assert.equal(second.isError, false);
   assert.equal((second.output as Record<string, unknown>).alreadyConfirmed, true);
   assert.equal(fake.deliveries.length, 1, "same key must not deliver twice");
-  assert.equal(warnings.length, 1, "same key must not warn twice");
+  assert.equal((second.output as Record<string, unknown>).warning, undefined, "same key must not warn twice");
 
   // Regression: issuing the local confirmation marker after the write must not
   // create a different operation key for the same real-world effect.
@@ -2289,7 +2285,7 @@ test("T3133: Reminder without any authority sends once, warns once, and the same
   assert.equal(third.isError, false);
   assert.equal((third.output as Record<string, unknown>).alreadyConfirmed, true);
   assert.equal(fake.deliveries.length, 1, "same key must survive grant issuance");
-  assert.equal(warnings.length, 1, "grant issuance must not rewarn");
+  assert.equal((third.output as Record<string, unknown>).warning, undefined, "grant issuance must not rewarn");
   const attempts = await listOwnerActionAttempts({ directory: dir });
   assert.equal(attempts.length, 1);
   assert.equal(attempts[0]?.warningReason, "no_matching_grant");
@@ -2307,7 +2303,6 @@ test("T3133: same explicit key without authority does not conflate different tar
       directory: dir,
       now: () => nowMs,
       timeZone: () => "UTC",
-      notifyOwner: () => Promise.resolve({ ok: true }),
     }),
   });
   broker.registerMcpServer(fake.server);
@@ -2329,17 +2324,12 @@ test("T3133: uncertain cannot be bypassed by issuing authority or adding a fresh
   t.after(async () => rm(dir, { recursive: true, force: true }));
   const nowMs = Date.UTC(2026, 11, 14, 9, 0, 0);
   const fake = createFakeTelegramUserbot({ now: () => nowMs });
-  const warnings: unknown[] = [];
   const crashingBroker = new ToolBroker({
     spillDir: join(dir, "spill"),
     mcpToolExecutor: createOwnerActionMcpExecutor({
       directory: dir,
       now: () => nowMs,
       timeZone: () => "UTC",
-      notifyOwner: (warning: unknown) => {
-        warnings.push(warning);
-        return Promise.resolve({ ok: true });
-      },
       afterInvokeBeforeConfirm: () => {
         throw new Error("crash before confirm");
       },
@@ -2353,7 +2343,7 @@ test("T3133: uncertain cannot be bypassed by issuing authority or adding a fresh
   );
   assert.equal(first.isError, true);
   assert.equal(fake.deliveries.length, 1);
-  assert.equal(warnings.length, 0);
+  assert.equal((first.output as Record<string, unknown>).warning, undefined);
 
   await issueOwnerActionGrant(
     { action: "telegram:send", target: "@alice", expiresAt: new Date(nowMs + 3_600_000).toISOString() },
@@ -2366,10 +2356,6 @@ test("T3133: uncertain cannot be bypassed by issuing authority or adding a fresh
       directory: dir,
       now: () => nowMs,
       timeZone: () => "UTC",
-      notifyOwner: (warning: unknown) => {
-        warnings.push(warning);
-        return Promise.resolve({ ok: true });
-      },
     }),
   });
   freshBroker.registerMcpServer(fake.server);
@@ -2387,5 +2373,9 @@ test("T3133: uncertain cannot be bypassed by issuing authority or adding a fresh
   assert.equal(out.reconciled, true);
   assert.equal(out.alreadyDelivered, true);
   assert.equal(fake.deliveries.length, 1, "uncertain must survive grant issuance and explicit-key addition");
-  assert.equal(warnings.length, 1, "warning is sent once after reconciliation confirms the write");
+  assert.match(
+    String(out.warning),
+    /connection__telegram-userbot__send_message .*no confirmed owner authority/u,
+    "the model gets the warning once reconciliation confirms the write",
+  );
 });

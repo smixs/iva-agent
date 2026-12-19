@@ -1,11 +1,12 @@
 // Временно до встроенной в eve защиты от повторов; удалить, когда eve остановит ход
 // на повторяющемся невалидном вызове сам. См. docs/tech-debt.md.
+//
+// Сторож не отвечает пользователю сам (ADR-0040, W1896/W1897: «никакой юзер не должен
+// получать ошибки»): на третьем одинаковом провале он добавляет модели подсказку — инструмент
+// падает одинаково, больше его так не зови, дай владельцу свой итог — и модель пишет ответ
+// сама. Подсказка не сохраняется в разговоре; `guard.repeat_stop` идёт в Trace → Insight.
 import type { LanguageModelMiddleware } from "ai";
-import type {
-  LanguageModelV4Prompt,
-  LanguageModelV4StreamPart,
-  LanguageModelV4Usage,
-} from "@ai-sdk/provider";
+import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { tr } from "./i18n.ts";
 import { traceRepeatGuard } from "./trace.ts";
 
@@ -134,11 +135,12 @@ function humanErrorHead(error: string): string {
   return (head || tr("HTML response", "Ответ HTML")).slice(0, 160);
 }
 
+/** Подсказка модели, а не текст владельцу: что повторяется и что делать дальше. */
 function stopMessage(tool: string, count: number, errorHead: string): string {
-  const shortError = errorHead.slice(0, 150);
+  const shortError = errorHead.slice(0, 300);
   return tr(
-    `Tool ${tool} failed ${count} times in a row: ${shortError}. I stopped this turn to save tokens. You can rephrase your request.`,
-    `Инструмент ${tool} завершился ошибкой ${count} ${count === 3 ? "раза" : "раз"} подряд: ${shortError}. Ход остановлен, чтобы не тратить токены. Можно переформулировать просьбу.`,
+    `[Repeat guard — system note, not from the owner] Tool ${tool} failed ${count} times in a row with the same error: ${shortError}. Do not call it the same way again. Change the approach (other arguments, another tool) only if you clearly see a different way; otherwise stop calling tools and give the owner your own short answer in plain words: what you tried, why it did not work, what you suggest. No raw error text.`,
+    `[Сторож повторов — системная пометка, не от владельца] Инструмент ${tool} ${count} ${count === 3 ? "раза" : "раз"} подряд упал с одной и той же ошибкой: ${shortError}. Так его больше не зови. Меняй подход (другие аргументы, другой инструмент), только если ясно видишь другой путь; иначе прекрати вызовы и дай владельцу свой короткий ответ простыми словами: что пробовала, почему не вышло, что предлагаешь. Без сырого текста ошибки.`,
   );
 }
 
@@ -299,11 +301,6 @@ export function inspectRepeatGuard(prompt: LanguageModelV4Prompt): {
   return stop ? { rejected, stop } : { rejected };
 }
 
-const zeroUsage: LanguageModelV4Usage = {
-  inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
-  outputTokens: { total: 0, text: 0, reasoning: 0 },
-};
-
 // Только журналу нужен учёт ID; решение о стопе целиком выводится из prompt. Ограничение
 // размера не даёт журналу расти в памяти вместе с длинной сессией.
 const loggedIds = new Set<string>();
@@ -327,41 +324,19 @@ function logVerdict(verdict: ReturnType<typeof inspectRepeatGuard>): void {
 }
 
 export const repeatGuardMiddleware: LanguageModelMiddleware = {
-  wrapGenerate({ doGenerate, params }) {
+  transformParams({ params }) {
     const verdict = inspectRepeatGuard(params.prompt);
     logVerdict(verdict);
-    if (!verdict.stop) return doGenerate();
+    if (!verdict.stop) return Promise.resolve(params);
     return Promise.resolve({
-      content: [{ type: "text", text: verdict.stop.message }],
-      finishReason: { unified: "stop", raw: "repeat-guard" },
-      usage: zeroUsage,
-      warnings: [],
-    });
-  },
-  wrapStream({ doStream, params }) {
-    const verdict = inspectRepeatGuard(params.prompt);
-    logVerdict(verdict);
-    if (!verdict.stop) return doStream();
-    const message = verdict.stop.message;
-    return Promise.resolve({
-      stream: new ReadableStream<LanguageModelV4StreamPart>({
-        start(controller) {
-          controller.enqueue({ type: "stream-start", warnings: [] });
-          controller.enqueue({ type: "text-start", id: "repeat-guard" });
-          controller.enqueue({
-            type: "text-delta",
-            id: "repeat-guard",
-            delta: message,
-          });
-          controller.enqueue({ type: "text-end", id: "repeat-guard" });
-          controller.enqueue({
-            type: "finish",
-            finishReason: { unified: "stop", raw: "repeat-guard" },
-            usage: zeroUsage,
-          });
-          controller.close();
+      ...params,
+      prompt: [
+        ...params.prompt,
+        {
+          role: "user" as const,
+          content: [{ type: "text" as const, text: verdict.stop.message }],
         },
-      }),
+      ],
     });
   },
 };

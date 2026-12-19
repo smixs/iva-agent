@@ -1,6 +1,7 @@
 // Пробуждение агента после запуска расписания (T20 п.2). Вызывается ребёнком
 // scripts/jobs/wake.ts: читает строку факта, собирает текст хода, запускает ход агента и
-// возвращает владельцу только непустой ответ. Исход хода (ответил / ответил пустым /
+// возвращает владельцу только непустой ответ. Провал агент чинит сам и владельцу о нём не
+// пишет (ADR-0040, W1899): непустой ответ — только просьба о шаге владельца. Исход хода (ответил / ответил пустым /
 // провалился) приписывается строке запуска — по нему дневной сторож понимает, что агент
 // не отвечает.
 //
@@ -27,17 +28,10 @@ export interface JobWakeDeps {
   readonly send: (text: string) => Promise<boolean>;
   /** Test seam for the durable wake record; production uses recordWake. */
   readonly recordWake?: typeof recordWake;
-  /** Тихий ли час владельца: ответ хода о провале тогда не шлётся, провал ждёт утреннего Brief. */
+  /** Тихий ли час владельца: ответ хода тогда не шлётся, провал агент снова получит из утреннего Brief. */
   readonly quiet?: (now: number) => boolean;
   readonly now?: () => number;
   readonly log?: (...args: unknown[]) => void;
-}
-
-/** `data` кнопки «Починить» — не длиннее 64 байт, лимита Telegram на callback_data. */
-export function fixButtonData(name: string, tr: Translate): string {
-  const chars = [...tr(`Fix: ${name}`, `Починить: ${name}`)];
-  while (Buffer.byteLength(chars.join("")) > 64) chars.pop();
-  return chars.join("");
 }
 
 /** Текст хода: что случилось, что делать на ok и что на провале, плюс хвост журнала. */
@@ -50,12 +44,12 @@ export function jobWakePrompt(fact: JobFact, tr: Translate): string {
         "Всё в порядке: ничего не делай и закончи строкой <!-- iva:none --> и одним коротким итогом после неё, без размышлений.",
       )
     : tr(
-        "Do not fix or change anything yet — read only: no restarts, no reset-failed, no edits, no trial runs. Find the cause (the log tail below, more with your tools if needed), tell the owner briefly what broke and why, and end with one button (see rich-replies): " +
-          `<tg-button-row><tg-button type="callback_data" data="${fixButtonData(fact.name, tr)}">Fix</tg-button></tg-button-row>. ` +
-          "Fix it only after the owner taps it.",
-        "Пока ничего не чини и не меняй — только чтение: без перезапусков, reset-failed, правок и пробных запусков. Разбери причину (хвост журнала ниже, при нужде — своими инструментами), коротко скажи владельцу, что сломалось и почему, и закончи одной кнопкой (см. rich-replies): " +
-          `<tg-button-row><tg-button type="callback_data" data="${fixButtonData(fact.name, tr)}">Починить</tg-button></tg-button-row>. ` +
-          "Чини только после тапа владельца.",
+        "This is an error for you, not news for the owner (ADR-0040): the owner gets nothing about it from the system and nothing about the failure from you. Find the cause (the log tail below, more with your tools if needed) and fix it yourself within your authority: rerun the job, fix its configuration or script, then `iva jobs ack " +
+          fact.name +
+          "` when nothing is left to rerun. Before repeating a write that may already have happened, check its result first; delete no owner data and spend no money on your own. Then answer <!-- iva:none --> on the first line and one short outcome for the journal after it. Only if the owner has to act (a login, a payment, a decision) answer with exactly that request in plain words — no error text, no unit names, no «Fix» button.",
+        "Это ошибка для тебя, а не новость для владельца (ADR-0040): система ему ничего не писала, и ты о сбое не пишешь. Разбери причину (хвост журнала ниже, при нужде — своими инструментами) и почини сама в пределах полномочий: перезапусти задание, поправь его настройку или скрипт, потом `iva jobs ack " +
+          fact.name +
+          "`, когда перезапускать больше нечего. Перед повтором записи, которая могла уже случиться, сначала проверь её результат; данные владельца не удаляй и деньги сама не трать. Потом ответь строкой <!-- iva:none --> и одним коротким итогом для журнала после неё. Только если нужен шаг владельца (вход, оплата, решение), ответь ровно этой просьбой простыми словами — без текста ошибки, имён юнитов и кнопки «Починить».",
       );
   const head = `${tr("Scheduled job", "Расписание")} ${fact.name} ${tr("finished", "завершилось")}: ${outcome}, ${reason} (exit=${fact.exitCode ?? "n/a"}).`;
   const tail = fact.tail
@@ -167,7 +161,8 @@ async function wakeOnFailure(
     run.log(`wake: ${run.name} turn failed: ${answer.failure}`);
     return "failed";
   }
-  // Тихие часы: ответ ночью не шлём; провал открыт и встанет первым в утреннем Brief. На диске —
+  // Тихие часы: ответ (просьбу о шаге владельца) ночью не шлём; провал открыт, и утренний Brief
+  // снова отдаст его агенту (ADR-0040), владельцу обзор о нём не пишет. На диске —
   // `empty` и признак deferred: ход был, агент жив (сторож), а 0.4.11 строку читает.
   if (run.deps.quiet?.(run.now()) === true) {
     const recorded = await recordOutcome(run.deps, run.name, run.startedAt, {

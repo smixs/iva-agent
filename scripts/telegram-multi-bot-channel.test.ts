@@ -357,7 +357,8 @@ void test("replies go out from the exact bot token that received each message (t
   assert.equal(sentMessages[1]?.token, COLLEAGUE_TOKEN);
   assert.match(String(sentMessages[1]?.body.text), /Answer from Critic/u);
 
-  // Failure notice on colleague session also goes out from colleague's token!
+  // A failed colleague turn says nothing to the chat from either token (ADR-0040): the
+  // failure wakes the agent through data/agent-wakes/ instead.
   calls.length = 0;
   await runChannelEvent(
     adapter,
@@ -369,9 +370,18 @@ void test("replies go out from the exact bot token that received each message (t
       message: "provider timeout",
     },
   );
-  const failureCalls = calls.filter((c) => c.method === "sendMessage");
-  assert.ok(failureCalls.length >= 1);
-  assert.ok(failureCalls.every((c) => c.token === COLLEAGUE_TOKEN));
+  assert.deepEqual(
+    calls.filter(
+      (c) => c.method === "sendMessage" || c.method === "sendRichMessage",
+    ),
+    [],
+  );
+  const { listAgentWakes } = await import("#lib/agent-wake.ts");
+  const wakes = listAgentWakes(dataPath).filter((row) =>
+    row.where.includes(colleagueSession.id),
+  );
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0]?.reason, "provider timeout");
 });
 
 void test("callback answer on the acceptance route keeps the tapper's production auth and colleague bot", async () => {

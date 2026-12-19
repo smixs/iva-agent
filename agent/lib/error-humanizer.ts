@@ -118,6 +118,42 @@ function evidenceOf(message: string, details: Record<string, unknown>): string {
   return lines.join("\n");
 }
 
+/**
+ * Через сколько модель снова ответит, если ход упал на исчерпанном лимите провайдера; null —
+ * это не лимит. «Resets in 3hr 59min» разбирается; без срока — 15 минут (ADR-0040: агента
+ * будят, когда он сможет ответить, а не сразу, чтобы пробуждение не сгорело на том же лимите).
+ */
+export function modelLimitWaitMs(data: {
+  readonly message?: string;
+  readonly details?: unknown;
+}): number | null {
+  const details = detailsRecord(data.details);
+  const evidence = evidenceOf(data.message ?? "", details);
+  if (!LIMIT.test(evidence)) return null;
+  const reset = resetAfter(evidence) ?? "";
+  const unit = (pattern: RegExp, ms: number) => {
+    const value = pattern.exec(reset)?.[1];
+    return value === undefined ? 0 : Number(value) * ms;
+  };
+  const total =
+    unit(/(\d+)\s*d(?:ays?)?\b/iu, 86_400_000) +
+    unit(/(\d+)\s*h(?:r|rs|ours?)?\b/iu, 3_600_000) +
+    unit(/(\d+)\s*m(?:in|ins|inutes?)?\b/iu, 60_000) +
+    unit(/(\d+)\s*s(?:ec|ecs|econds?)?\b/iu, 1_000);
+  return total > 0 ? Math.min(total + 60_000, 86_400_000) : 15 * 60_000;
+}
+
+/** Причина сбоя для агента: сообщение и то, что сказал провайдер (статус, текст). */
+export function failureEvidence(data: {
+  readonly message?: string;
+  readonly details?: unknown;
+}): string {
+  const details = detailsRecord(data.details);
+  return evidenceOf(data.message ?? "", details)
+    .replace(/\n+/gu, "; ")
+    .trim();
+}
+
 function resetAfter(text: string): string | undefined {
   const match = /resets\s+in\s+([^.;\n"'}`\]]+)/iu.exec(text);
   const reset = match?.[1]?.trim();
@@ -302,24 +338,6 @@ function midAnswerText(situation: Situation): ProviderErrorText {
   return {
     en: `The connection to ${situation.name.en} broke off in the middle of the answer${to.en}.${again.en}${ask.en}`,
     ru: `Связь с ${situation.name.ins} оборвалась на середине ответа${to.ru}${again.ru}.${ask.ru}`,
-  };
-}
-
-/** Перезапуск: тот же вопрос, кнопка и просьба о вложении, что при обрыве связи. */
-export function interruptedTurnText(input: {
-  question?: string;
-  media: boolean;
-  group: boolean;
-  data: string;
-}): ProviderErrorText {
-  const situation = { ...input, question: input.question ?? "" };
-  const to = answerTarget(situation);
-  const ask = input.group
-    ? { en: " Send it again.", ru: " Пришли его ещё раз." }
-    : midAnswerAsk(situation, input.data);
-  return {
-    en: `The previous turn was interrupted${to.en}.${ask.en}`,
-    ru: `Предыдущий ход оборвался${to.ru}.${ask.ru}`,
   };
 }
 

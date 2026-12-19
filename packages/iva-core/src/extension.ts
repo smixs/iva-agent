@@ -29,3 +29,17 @@ export type ResponseStyleHintContext = {
 export type ResponseStyleHintHandler = (
   context: ResponseStyleHintContext,
 ) => string | Promise<string>;
+
+/**
+ * Проверка финального ответа хода (IVA-CHECKS-1218): строка — ошибка с подсказкой для
+ * модели, ответ не уходит и переписывается в том же ходе; null — замечаний нет.
+ */
+export type ReplyCheckHandler = (
+  text: string,
+) => string | null | Promise<string | null>;
+
+/** Отказ вызову инструмента до исполнения: строка — ошибка для модели, null — можно. */
+export type ToolCallGuardHandler = (call: {
+  readonly toolName: string;
+  readonly input: unknown;
+}) => string | null | Promise<string | null>;

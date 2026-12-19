@@ -40,6 +40,8 @@ check OwnerActionAuth-mut-skip-target-action UnconfirmedWriteVisible
 check OwnerActionAuth-mut-skip-revoke UnconfirmedWriteVisible
 check OwnerActionAuth-mut-skip-expiry UnconfirmedWriteVisible
 check OwnerActionAuth-mut-skip-window UnconfirmedWriteVisible
+check OwnerActionAuth-mut-journal-only UnconfirmedWriteVisible
+check OwnerActionAuth-mut-warn-owner NoOwnerWarningMessage
 check OwnerActionAuth-mut-escalation AuthorityOnlyFromOwnerChat
 check OwnerActionAuth-mut-blind-retry NoDuplicateDelivery
 check OwnerActionAuth-mut-conflate-autodelivery AutoDeliveryIndependent

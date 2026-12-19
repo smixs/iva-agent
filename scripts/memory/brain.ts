@@ -9,7 +9,6 @@ import {
   alertResolved,
   noticeTranslator,
 } from "../lib/notice-policy.ts";
-import { notificationChat } from "../../packages/notification-chat/index.ts";
 import { vaultDirOrExit } from "../lib/vault-boundary.ts";
 
 let vault = "";
@@ -179,6 +178,7 @@ function pushDelaysMs(): readonly number[] {
  * нет или он переписан наполовину (scripts/authored-tree-guard.test.ts). */
 async function authoredTree() {
   return {
+    ...(await import("#lib/agent-wake.ts")),
     ...(await import("#lib/core-cap.ts")),
     ...(await import("#lib/telegram-format.ts")),
     ...(await import("#lib/vault-commit.ts")),
@@ -190,15 +190,21 @@ let tree: Awaited<ReturnType<typeof authoredTree>>;
 // Язык владельца (settings.language), как в v0.4.8: каждый Alert — парой en/ru.
 let T: Awaited<ReturnType<typeof noticeTranslator>>;
 
-// Alert тем же швом, что у ночи и сторожа: Outbox, разметка, трасса.
-async function send(text: string): Promise<boolean> {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const chat = notificationChat();
-  const sent =
-    token && chat ? await tree.sendTelegramHtml(token, chat, text) : null;
-  if (!sent?.ok)
-    console.error(`brain alert: ${text} (${sent?.error ?? "no chat"})`);
-  return sent?.ok ?? false;
+// Сбой Brain получает агент, а не владелец (ADR-0040, W1896/W1897): строка пробуждения с
+// сутью Alert и подсказкой, что сделать; агент разбирается и пишет владельцу сам. Недельный
+// дроссель по существу (alertOnce, ADR-0007) прежний.
+function send(key: string, text: string): Promise<boolean> {
+  const id = tree.wakeAgent({
+    key: `brain:${key}`,
+    source: "brain",
+    where: "Nightly Brain (vault backup, graph, search index)",
+    reason: text,
+  });
+  // Строка в журнал запуска — всегда: по ней видно, что Brain отдал агенту.
+  console.error(
+    `brain alert: ${text} (${id === null ? "agent wake not written" : "to the agent"})`,
+  );
+  return Promise.resolve(id !== null);
 }
 
 async function commitOwnerChanges(): Promise<boolean> {
@@ -219,6 +225,7 @@ async function alertOversize(paths: readonly string[]): Promise<void> {
   const list = names.map((name) => `• ${tree.escHtml(name)}`).join("\n");
   await alertOnce(dataDir, "vault-oversize", names.join("\n"), () =>
     send(
+      "vault-oversize",
       T(
         `These vault files are larger than 90 MB, so they stay out of the backup (GitHub refuses them and the whole push would stop). They are still on the disk; the rest is backed up. Move them out of the vault or add them to its .gitignore:\n${list}`,
         `Эти файлы vault больше 90 МБ и остаются вне бэкапа (GitHub их не принимает, и не ушёл бы весь push). На диске они на месте, остальное бэкапится. Вынеси их из vault или добавь в его .gitignore:\n${list}`,
@@ -245,6 +252,7 @@ async function alertCoreCap(): Promise<void> {
   if (length <= tree.CORE_CAP) return;
   await alertOnce(dataDir, "core-over-cap", String(length), () =>
     send(
+      "core-over-cap",
       T(
         `CORE.md is longer than ${tree.CORE_CAP} characters (${length}). Shorten it in the vault; Brain does not trim the file itself.`,
         `CORE.md длиннее ${tree.CORE_CAP} знаков (${length}). Сократи его в vault; Brain не режет файл автоматически.`,
@@ -264,6 +272,7 @@ async function refreshEmbeddings(): Promise<boolean> {
   console.error(`brain: embed-index failed (exit ${status})`);
   await alertOnce(dataDir, "embed-index", "failed", () =>
     send(
+      "embed-index",
       T(
         "The hybrid search index was not rebuilt: new Cards are found by words only. Check the embeddings key and run: node --env-file=.env scripts/memory/embed-index.ts",
         "Индекс эмбеддингов не пересобран: новые Card находятся только по словам. Проверь ключ эмбеддингов и выполни: node --env-file=.env scripts/memory/embed-index.ts",
@@ -334,7 +343,7 @@ async function pushBackup(): Promise<boolean> {
   if (missing) {
     console.error("brain: no private remote — backup skipped");
     await alertOnce(dataDir, "vault-remote", missing.essence, () =>
-      send(missing.text),
+      send("vault-remote", missing.text),
     );
     return false;
   }
@@ -360,6 +369,7 @@ async function pushBackup(): Promise<boolean> {
   console.error(`brain: backup push failed: ${reason}`);
   await alertOnce(dataDir, "brain-backup", reason, () =>
     send(
+      "brain-backup",
       T(
         "The vault backup did not reach the git remote. Check `git -C vault push origin HEAD` and access to the remote.",
         "Бэкап vault не ушёл в git remote. Проверь `git -C vault push origin HEAD` и доступ к remote.",

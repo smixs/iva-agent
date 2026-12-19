@@ -104,22 +104,19 @@ void test(
     eve = startEve(app, env, port, () => {});
     await waitForHealth(port, eve);
 
-    const notices: string[] = [];
+    // Оборванный ход будит агента (ADR-0040), владельцу система не пишет.
+    const wakes: string[] = [];
     assert.equal(
       await queue.reapStaleRuns({
-        sendImpl: (_key, text) => {
-          notices.push(text);
-          return Promise.resolve();
+        wakeImpl: (input) => {
+          wakes.push(input.reason);
         },
         logImpl: () => {},
       }),
       1,
     );
-    assert.equal(notices.length, 1);
-    assert.match(
-      notices[0],
-      /Предыдущий ход оборвался|previous turn was interrupted/iu,
-    );
+    assert.equal(wakes.length, 1);
+    assert.match(wakes[0], /interrupted/iu);
     assert.equal(
       (await queue.loadQueue({ strict: true })).queues["1:"]?.length,
       1,

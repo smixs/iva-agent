@@ -28,14 +28,16 @@ turn and:
 
 - on success the turn says "nothing is broken — answer with an empty message",
   and an empty answer sends nothing;
-- on failure the agent finds the cause, tells the owner briefly what broke and
-  why, and ends with a «Починить» (Fix) button. It fixes nothing until the owner
-  taps it.
+- on failure the agent finds the cause and fixes it itself within its authority
+  (rerun, fix the setting or the script, `iva jobs ack`), and tells the owner
+  nothing about the failure (ADR-0040): no «what broke», no «Починить» button. It
+  answers with an empty message, or — only when the owner has to act (a login, a
+  payment, a decision) — with exactly that request.
 
 Only a non-empty answer is sent, to the owner's private chat (the first id of
-`TELEGRAM_ALLOWED_USER_IDS`: the button is accepted only there). In the quiet hours
-(23:00–08:00 by default) with Watch and Brief on, the answer is not sent at night:
-the failure stays open and comes first in the morning Brief. With Watch and Brief
+`TELEGRAM_ALLOWED_USER_IDS`). In the quiet hours (23:00–08:00 by default) with
+Watch and Brief on, the answer is not sent at night: the failure stays open, and
+the morning Brief hands it to the agent again instead of showing it. With Watch and Brief
 off, or with no Brief times, it is sent at once. The outcome of the turn
 (answered / empty / failed, plus a `deferred` mark for a failure that waits for
 the Brief) is written back into the same row.

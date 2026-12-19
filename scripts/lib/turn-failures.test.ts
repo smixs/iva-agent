@@ -219,6 +219,69 @@ test("guard.repeat_stop is a cause with no turn; stop.failed without a session n
   assert.ok(lines.every((l) => !l.includes("turn_3")));
 });
 
+test("inbound.media.failed and deferred.failed are causes: repeats reach Insight with a reason (ADR-0035)", () => {
+  const media = (messageId: number, ms: number) =>
+    line({
+      ts: iso(NOW - ms),
+      turn: `tg:42:${messageId}`,
+      kind: "inbound",
+      name: "media.failed",
+      data: {
+        tag: "voice",
+        fileId: `f${messageId}`,
+        stage: "download",
+        attempts: 3,
+        transient: true,
+        timedOut: false,
+        reason: "getFile 502 after 3 attempts",
+        ms: 900,
+        budgetMs: 60_000,
+      },
+    });
+  const data = journal({
+    "2026-10-06": [
+      media(7, 120_000),
+      media(8, 60_000),
+      line({
+        kind: "deferred",
+        name: "failed",
+        data: {
+          command: "update",
+          outcome: "unconfirmed",
+          log: "/data/deferred-command.1.log",
+        },
+      }),
+    ],
+  });
+  const found = causes(data);
+  assert.deepEqual(
+    found.map(({ where, kind, reason, count }) => ({
+      where,
+      kind,
+      reason,
+      count,
+    })),
+    [
+      {
+        where: "media voice",
+        kind: "download",
+        reason: "getFile 502 after 3 attempts",
+        count: 2,
+      },
+      {
+        where: "deferred iva update",
+        kind: "unconfirmed",
+        reason: "log /data/deferred-command.1.log",
+        count: 1,
+      },
+    ],
+  );
+  assert.deepEqual(insightFailureLines(found), [
+    "2× media voice · download · getFile 502 after 3 attempts · last 09:59 UTC · no turn in the Trace",
+    "1× deferred iva update · unconfirmed · log /data/deferred-command.1.log · last 09:59 UTC · no turn in the Trace",
+  ]);
+});
+
 test("a failure in a session whose prompt starts with «Insight:» gives no line", () => {
   const data = journal({
     "2026-10-05": [
@@ -390,6 +453,18 @@ test("failureReason: bash — the last stderr line; an error object — its mess
     "bad key",
   );
   assert.equal(failureReason(result({ ok: false, message: "m" })), "m");
+  // Запись без полномочия владельца (ADR-0039): причина — текст предупреждения для модели.
+  assert.equal(
+    failureReason(
+      result({
+        ok: true,
+        warning:
+          "Owner action authority warning for connection__acme__remember",
+        warningReason: "invalid_target",
+      }),
+    ),
+    "Owner action authority warning for connection__acme__remember",
+  );
   assert.equal(
     failureReason({
       kind: "eve",

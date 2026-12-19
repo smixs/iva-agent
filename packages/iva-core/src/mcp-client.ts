@@ -8,6 +8,8 @@ export interface McpToolMetadata {
   readonly qualifiedName: string;
   readonly description: string;
   readonly inputSchema: Record<string, unknown>;
+  /** `readOnlyHint`/`destructiveHint` из `tools/list`, когда сервер их дал: подсказка для журнала внешних записей. */
+  readonly annotations?: { readonly readOnlyHint?: boolean; readonly destructiveHint?: boolean };
 }
 
 export interface ConnectedMcpServer {
@@ -121,6 +123,19 @@ function describeError(error: unknown): string {
   const cause = error.cause as { code?: unknown; message?: unknown } | undefined;
   const why = typeof cause?.code === "string" ? cause.code : typeof cause?.message === "string" ? cause.message : "";
   return why ? `${error.message} (${why})` : error.message;
+}
+
+/** Только булевы `readOnlyHint` и `destructiveHint`; прочие аннотации журналу записей не нужны. */
+function toolHints(
+  raw: unknown,
+): { readonly readOnlyHint?: boolean; readonly destructiveHint?: boolean } | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const { readOnlyHint, destructiveHint } = raw as Record<string, unknown>;
+  const hints = {
+    ...(typeof readOnlyHint === "boolean" ? { readOnlyHint } : {}),
+    ...(typeof destructiveHint === "boolean" ? { destructiveHint } : {}),
+  };
+  return Object.keys(hints).length > 0 ? hints : undefined;
 }
 
 export interface McpConnectionClientOptions {
@@ -304,20 +319,28 @@ export function createMcpConnectionClient(
       warnedUnconfigured = null;
       if (cachedTools && Date.now() - cachedAt < TOOLS_CACHE_MS) return cachedTools;
       try {
-        const res = (await request(url, "tools/list", {})) as {
-          tools?: Array<{ name?: string; description?: string; inputSchema?: Record<string, unknown> }>;
+        type ListedTool = {
+          name?: string;
+          description?: string;
+          inputSchema?: Record<string, unknown>;
+          annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown };
         };
+        const res = (await request(url, "tools/list", {})) as { tools?: ListedTool[] };
         const tools = (res?.tools ?? [])
-          .filter((t): t is { name: string; description?: string; inputSchema?: Record<string, unknown> } =>
+          .filter((t): t is ListedTool & { name: string } =>
             typeof t.name === "string" && t.name.length > 0,
           )
-          .map((t) => ({
-            connectionName: name,
-            toolName: t.name,
-            qualifiedName: `connection__${name}__${t.name}`,
-            description: t.description ?? "",
-            inputSchema: t.inputSchema ?? { type: "object", properties: {} },
-          }));
+          .map((t): McpToolMetadata => {
+            const hints = toolHints(t.annotations);
+            return {
+              connectionName: name,
+              toolName: t.name,
+              qualifiedName: `connection__${name}__${t.name}`,
+              description: t.description ?? "",
+              inputSchema: t.inputSchema ?? { type: "object", properties: {} },
+              ...(hints ? { annotations: hints } : {}),
+            };
+          });
         cachedTools = tools;
         cachedAt = Date.now();
         lastFailure = null;

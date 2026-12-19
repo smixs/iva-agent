@@ -17,9 +17,7 @@ import {
 } from "#lib/reminder-store.ts";
 import { dataDir } from "#lib/data-dir.ts";
 import { alertOnce, alertResolved } from "../lib/notice-policy.ts";
-import { ownerChat } from "../../packages/notification-chat/index.ts";
-import { sendTelegramHtml } from "../lib/telegram-send.ts";
-import { redactNotice } from "../lib/notice.ts";
+import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake.ts";
 import { isEntrypoint } from "../lib/version-layout.ts";
 
 const MAX_LOG = 32_000;
@@ -94,7 +92,8 @@ export async function runCommandFire(
     root?: string;
     timeoutMs?: number;
     firedAt?: number;
-    send?: typeof sendTelegramHtml;
+    /** Сбой команды будит агента (ADR-0040); владельцу система не пишет. */
+    wake?: (input: AgentWakeInput) => unknown;
     now?: () => number;
     log?: (...args: unknown[]) => void;
     /** Тик закрыл запуск без исхода: команда молча повторяется без системного Alert. */
@@ -112,20 +111,22 @@ export async function runCommandFire(
   const key = `schedule-${id}`;
   const log = commandLog(id);
   const logLine = options.log ?? ((...args: unknown[]) => console.log(...args));
+  // Сбой регулярной команды получает агент (ADR-0040): он читает журнал, разбирается и
+  // пишет владельцу сам. Недельный дроссель по существу сбоя прежний (ADR-0007).
   const alert = (essence: string, what: string) =>
-    alertOnce(dataDir(), key, essence, async () => {
-      const chat = ownerChat(process.env);
-      if (!chat) return false;
-      return (
-        await (options.send ?? sendTelegramHtml)(
-          process.env.TELEGRAM_BOT_TOKEN ?? "",
-          chat,
-          await redactNotice(
-            `Задача «${(await redactNotice(row.text)).replace(/\s+/gu, " ").slice(0, 60)}» ${what}. Журнал: list`,
-          ),
-        )
-      ).ok;
-    });
+    alertOnce(
+      dataDir(),
+      key,
+      essence,
+      async () =>
+        (await (options.wake ?? wakeAgent)({
+          key,
+          source: "schedule",
+          where: `Scheduled command ${id}: ${row.text.replace(/\s+/gu, " ").slice(0, 200)}`,
+          reason: what,
+          done: `log: ${log}`,
+        })) !== null,
+    );
   if (options.abandoned) {
     // Брошенный запуск не шлёт владельцу системного Alert и текста команды никогда:
     // близкий cron пропускается, иначе команда молча повторяется (до 3 попыток).
@@ -257,7 +258,9 @@ export async function runCommandFire(
   else
     await alert(
       result.error ?? "error",
-      `не выполнилась: ${result.error?.startsWith("timeout") ? `не уложилась в ${commandTimeoutMs(row) / 60_000} мин` : "завершилась с ошибкой"}`,
+      result.error?.startsWith("timeout")
+        ? `the command did not finish within ${commandTimeoutMs(row) / 60_000} min`
+        : `the command failed: ${result.error ?? "error"}`,
     );
   if (!(await list(file)).some((candidate) => candidate.id === id))
     clearCommandAlert(id);

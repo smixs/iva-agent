@@ -1,3 +1,4 @@
+import { runToolCallGuard } from "./turn-checks.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -735,7 +736,12 @@ export class ToolBroker {
     let output: unknown;
     let threw = false;
     try {
-      output = await this.dispatchTool(effectiveGrant, toolName, rawArgs, callId);
+      // IVA-CHECKS-1218: owner guard before the tool runs; a refusal is the tool result.
+      const refused = await runToolCallGuard({ toolName, input: rawArgs });
+      if (refused !== null) {
+        threw = true;
+        output = { error: refused };
+      } else output = await this.dispatchTool(effectiveGrant, toolName, rawArgs, callId);
     } catch (error) {
       threw = true;
       output = { error: error instanceof Error ? error.message : String(error) };

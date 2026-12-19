@@ -100,6 +100,13 @@ Native draft stops (`stopped_message_generation`) use `tg:<chatId>:stop:<update_
 | `outbox.delivered` / `outbox.failed`                              | `ok`, `delivered`, `fellBack`, `error`, `chars`, `ms`                                                                                                                                                                                                           |
 | `status.post` / `status.edit`                                     | the progress message of a long turn, only when a request went to Telegram: `ok`, `answer` (`ok`, `gone`, `wait`, `error`), `error`, `chars`, `ms`. Never the turn's delivery or failure: `iva trace` and `iva diagnose` skip it                                 |
 | `stop.requested` / `stop.idle` / `stop.failed`                    | `chatKey`, `outcome`                                                                                                                                                                                                                                            |
+| `deferred.failed`                                                 | a deferred CLI command from a turn failed or its runner died before the outcome: `command`, `outcome` (`failed`/`unconfirmed`), `log`; the model gets the outcome in the owner chat                                                                             |
+| `colleague.avatar_failed`                                         | the colleague avatar did not upload: `botId`, `attempts`, `error` (secrets cut); the Bridge retries by itself                                                                                                                                                   |
+| `agent.error`                                                     | an error with no live turn goes to the agent instead of the user (ADR-0040): `key`, `source`, `where`, `reason` (secrets cut), `step`, `wakeId` (null — the wake row was not written)                                                                           |
+| `agent.wake_admitted`                                             | the Bridge put the wake into the owner chat as a system message: `key`, `source`, `where`, `wakeId`                                                                                                                                                             |
+| `agent.wake_retry`                                                | the wake was not admitted, the next try waits 1, 5, 15 min, then hourly: `key`, `attempts`, `error`                                                                                                                                                             |
+| `agent.wake_exhausted` / `agent.wake_suppressed`                  | the agent was not woken: a day of retries, or the key used its 3 wakes in 6 hours (a failing wake turn); goes to Insight                                                                                                                                        |
+| `agent.wake_damaged`                                              | an unreadable wake row was dropped: `file`                                                                                                                                                                                                                      |
 
 Any Eve event may also carry `sessionId` in `data` (whenever its payload has one) and
 `input` in content (with `inputChars`); the hook copies both by name.
@@ -107,7 +114,10 @@ Any Eve event may also carry `sessionId` in `data` (whenever its payload has one
 **`failure`** marks a failed tool call with its class, never with text: `isError` (eve or the
 tool flagged the answer as an error), `status:failed` (the answer named its own `code` and
 `message`; `errorCode` holds the code), `ok:false`, `error`, `timeout`, `exit <code>` (bash,
-only with a non-empty stderr). `rejected` and a cancelled call are not failures. A failure
+only with a non-empty stderr), `warning` (an external write ran without a confirmed Owner
+action authority: the answer carries `warningReason` and the `warning` text the model got,
+ADR-0039; the owner is not messaged, Insight sees repeats). `rejected` and a cancelled call
+are not failures. A failure
 hidden by a pipe or `2>&1` has no `failure`. A string answer that holds a JSON object is
 read as that object, as eve and the repeat guard read it. Lines written before this change
 carry `result` as an object and no `failure`.

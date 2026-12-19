@@ -455,7 +455,8 @@ test("stalled Telegram download recovers on retry inside one acceptance POST", a
   );
 });
 
-test("stalled Telegram getFile and batch download fit acceptance window, warn once, and write inbound/media.failed trace", async (t) => {
+// ADR-0023, ADR-0035: сбой медиа — строка контекста хода, а не системное сообщение владельцу.
+test("stalled Telegram getFile and batch download fit acceptance window, reach the model as a turn without a system message, and write inbound/media.failed trace", async (t) => {
   const realTimeout = AbortSignal.timeout.bind(AbortSignal);
   const deadlines: number[] = [];
   t.mock.method(AbortSignal, "timeout", (ms: number) => {
@@ -472,13 +473,14 @@ test("stalled Telegram getFile and batch download fit acceptance window, warn on
     getFileMode = "ok";
   });
 
-  // 1) Single stalled getFile: 3×20s inside 90s acceptance window, 1 owner notice, trace recorded.
+  // 1) Single stalled getFile: 3×20s inside 90s acceptance window, the failure starts a turn,
+  // no system message to the owner, trace recorded.
   const singleResult = await deliver(mediaUpdate(712, "stalled-getfile-photo"));
-  assert.equal(singleResult, "handled");
+  assert.equal(singleResult, "turn");
+  assert.equal(counts.turns - before.turns, 1);
   assert.equal(counts.getFile - before.getFile, 3);
   assert.equal(counts.getFileWithSignal - before.getFileWithSignal, 3);
-  assert.equal(sentMessages.length - before.sent, 1);
-  assert.match(sentMessages.at(-1) ?? "", /after 3 attempts \(20s each\)/u);
+  assert.equal(sentMessages.length - before.sent, 0);
   const singleTrace = readMediaFailedEvents().slice(before.trace);
   assert.equal(singleTrace.length, 1);
   assert.equal(singleTrace[0].turn, "tg:7:712");
@@ -490,7 +492,7 @@ test("stalled Telegram getFile and batch download fit acceptance window, warn on
     60_000,
   );
 
-  // 2) Multi-photo batch (iva_parts): shares the same 60s budget across parts and warns once.
+  // 2) Multi-photo batch (iva_parts): shares the same 60s budget across parts, no system message.
   const batchDeadlinesStart = deadlines.length;
   const batchBefore = {
     ...counts,
@@ -524,7 +526,7 @@ test("stalled Telegram getFile and batch download fit acceptance window, warn on
   const batchResult = await deliver(batchUpdate);
   assert.equal(batchResult, "turn");
   assert.equal(counts.getFile - batchBefore.getFile, 3);
-  assert.equal(sentMessages.length - batchBefore.sent, 1);
+  assert.equal(sentMessages.length - batchBefore.sent, 0);
   const batchMediaDeadlines = deadlines
     .slice(batchDeadlinesStart)
     .filter((ms) => ms === 20_000);
@@ -534,7 +536,7 @@ test("stalled Telegram getFile and batch download fit acceptance window, warn on
   assert.equal(batchTrace[0].data.stage, "getFile");
   assert.equal(batchTrace[1].data.stage, "budget");
 
-  // 3) rich_message with two stalled photos also shares the 60s budget and warns once.
+  // 3) rich_message with two stalled photos also shares the 60s budget, no system message.
   const richBefore = {
     ...counts,
     sent: sentMessages.length,
@@ -565,7 +567,7 @@ test("stalled Telegram getFile and batch download fit acceptance window, warn on
   const richResult = await deliver(richUpdate);
   assert.equal(richResult, "turn");
   assert.equal(counts.getFile - richBefore.getFile, 3);
-  assert.equal(sentMessages.length - richBefore.sent, 1);
+  assert.equal(sentMessages.length - richBefore.sent, 0);
   const richTrace = readMediaFailedEvents().slice(richBefore.trace);
   assert.equal(richTrace.length, 2);
   assert.equal(richTrace[0].turn, "tg:7:715");

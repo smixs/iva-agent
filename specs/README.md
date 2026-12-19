@@ -9,7 +9,7 @@ the draft stop of a turn, the tap on a model's button and the drain of the Bridg
 queue in batches (`DraftStop`, `ButtonTap`, `QueueDrain`), the userbot login (`UserbotLogin`),
 the launchd unit (`LaunchdUnit`), the helper run, its outcome and the goal check (`Helpers`, `GoalCheck`), the chat
 record (`ChatRecord`), the status message of a long turn (`ProgressMessage`), the reminder row and its turn (`ReminderLifecycle`, `TurnLifecycle`), the session and turn lifecycle of iva-core with its event stream contract (`SessionTurn`), the reset intent of a
-private chat (`ResetEpoch`), the run of a schedule (`JobRun`), and Antigravity ACP lifecycle,
+private chat (`ResetEpoch`), the run of a schedule (`JobRun`), the law that no error reaches the user (`NoErrorToUser`), and Antigravity ACP lifecycle,
 auto-compaction and durable rotation across restarts (`AcpSessionLifecycle`, `AcpCompactionRotation`). Run them from a temporary directory because TLC writes state files beside the model. Every `*-check.sh` takes `tlc` from `PATH`, and `~/.local/bin/tlc` otherwise; `TLC=` names another path, `TLC_TIMEOUT` and `JAVA_TOOL_OPTIONS` set the time and the heap.
 
 ## FileLock
@@ -1014,4 +1014,21 @@ sh specs/delivery-auth-hooks-check.sh
 
 ```sh
 specs/schedule-host-check.sh
+```
+
+## NoErrorToUser
+
+`NoErrorToUser.tla` models the owner's law of 19.12.2026 (W1896/W1897, ADR-0040): no user ever gets an error from the system; errors come back and wake the agent, and the agent sorts it out. Every delivery to the user carries the origin "model answer"; an error with a live turn goes back into that turn as a tool result, an error without one becomes an agent wake row (`agent/lib/agent-wake.ts`) that the Bridge admits as a new turn in the owner's chat (`scripts/poller/main.ts`, task `agent-wakes`). A row the Bridge cannot admit stays and is retried with backoff; one key wakes the agent at most `Budget` times per window, and every drop is in Trace. Bounds: four errors, budget 2, two admission attempts. Action-to-code: `ToolError` — tool results inside a turn (eve/iva-core); `Answer` — the model's reply; `TurnFails` — `agent/lib/telegram-failure-notice.ts` and `scripts/poller/queue.ts` (`reapStaleRuns`, a turn cut by a restart); `BackgroundFails` — `scripts/reminders/fire.ts` and `scripts/proactive/tick.ts`; `SystemError` — `scripts/memory/{night,brain}.ts`, `scripts/reminders/command.ts`, `scripts/update-finish.ts`, `scripts/lib/telegram-status.ts`, the Bridge's `getUpdates` conflict; `AdmitWake`/`AdmitFails`/`Exhaust`/`Suppress` — `drainAgentWakes` (`Exhaust` is the 24-hour age of a row in the code, a bounded attempt count in the model); `AgentFlip` — the agent process going down and up; `ProactiveTurn` — a scheduled Brief or Watch turn in `scripts/proactive/tick.ts`, which hands the open failures (`open`: reminder rows with an error, failed jobs and timers) to the agent with one wake row (`handUnfixed`, `handToAgent`, counted in `handed`) and delivers only an overview without them (W1899); `Repair` — the wake turn fixing an open failure. The guard test `scripts/no-error-to-user.test.ts` enumerates the outbound primitives and fails on a new system path or a retired error text.
+
+| Config | Mutation | Expected |
+| --- | --- | --- |
+| `NoErrorToUser` | none | none (`TypeOK`, `NoErrorToUser`, `NoSilentLoss`, `WakesBounded`) |
+| `NoErrorToUser-fire-fallback` | `fire.ts` sends «Напоминание …: итог не получен» to the owner (0.5.20) | `NoErrorToUser` |
+| `NoErrorToUser-turn-failed-text` | `turn.failed` sends the humanized provider error to the chat (0.5.20) | `NoErrorToUser` |
+| `NoErrorToUser-no-budget` | no per-key wake budget | `WakesBounded` |
+| `NoErrorToUser-drop-on-down` | a wake the Bridge cannot admit is dropped silently | `NoSilentLoss` |
+| `NoErrorToUser-brief-fix-button` | Brief/Watch get the open failures and write them to the user with a «Починить» button (0.5.21, the Brief of 19.12.2026, W1899) | `NoErrorToUser` |
+
+```sh
+specs/no-error-to-user-check.sh
 ```

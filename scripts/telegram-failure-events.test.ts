@@ -118,6 +118,7 @@ const [
 ]);
 
 const adapter = (channel as unknown as { adapter: FailureAdapter }).adapter;
+const { listAgentWakes } = await import("#lib/agent-wake.ts");
 
 // Журнал хода (ADR-0010): «Стоп» пишет свой исход из ЕДИНОЙ политики остановки, поэтому
 // одинаково виден и в webhook-режиме, и через мост.
@@ -201,7 +202,20 @@ function holdSend(chatId: string) {
   return { release: releaseResolve, started };
 }
 
-test("turn.failed posts a humanized error without error id even when finishStatus CAS misses", async () => {
+// ADR-0040: сбой хода в чате никому ничего не пишет — ни Bot API, ни rich-сообщения. Канал
+// кладёт строку пробуждения агента в data/agent-wakes/, разбирает сбой сама Ива.
+function wakesOf(chatId: string) {
+  return listAgentWakes().filter((row) => row.key === `turn:${chatId}`);
+}
+
+function userMessagesSince(index: number) {
+  return [
+    ...callsSince(index, "sendMessage"),
+    ...callsSince(index, "sendRichMessage"),
+  ];
+}
+
+test("turn.failed on a provider limit wakes the agent after the reset, says nothing to the chat, even when finishStatus CAS misses", async () => {
   const chatId = "701";
   const sessionId = "failed-session-cas-miss";
   const key = chatKeyOf(chatId);
@@ -222,16 +236,22 @@ test("turn.failed posts a humanized error without error id even when finishStatu
     sequence: 0,
     turnId: "turn_0",
   };
+  const startedAt = Date.now();
 
   await emitTurnFailed(turnData, { chatId, sessionId });
 
-  const sends = callsSince(before, "sendMessage");
-  assert.equal(sends.length, 1);
-  assert.equal(
-    sends[0].body!.text,
-    "Provider limit exhausted - resets in 3hr 59min; wait or switch models: /model",
-  );
+  assert.deepEqual(userMessagesSince(before), []);
   assert.equal(getChatStatus(key)!.sessionId, "newer-session");
+  const wakes = wakesOf(chatId);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].source, "turn");
+  assert.match(wakes[0].where, /session failed-session-cas-miss, turn turn_0/u);
+  assert.match(wakes[0].reason, /usage limit reached/u);
+  assert.equal(wakes[0].reason.includes("err-limit-701"), false);
+  // Будить после сброса лимита (3 ч 59 мин + минута запаса), а не сразу.
+  const wait = wakes[0].nextAttemptAt - startedAt;
+  assert.ok(wait >= (3 * 60 + 59 + 1) * 60_000 - 1_000, `wait ${wait}`);
+  assert.ok(wait <= (3 * 60 + 59 + 1) * 60_000 + 60_000, `wait ${wait}`);
 
   await emitSessionFailed(
     {
@@ -243,10 +263,11 @@ test("turn.failed posts a humanized error without error id even when finishStatu
     { chatId, sessionId },
   );
 
-  assert.equal(callsSince(before, "sendMessage").length, 1);
+  assert.deepEqual(userMessagesSince(before), []);
+  assert.equal(wakesOf(chatId).length, 1);
 });
 
-test("session.failed clears its run-status and deduplicates repeated delivery", async () => {
+test("session.failed clears its run-status, wakes the agent once and deduplicates repeated delivery", async () => {
   const chatId = "702";
   const sessionId = "terminal-session-cleanup";
   const key = chatKeyOf(chatId);
@@ -263,6 +284,7 @@ test("session.failed clears its run-status and deduplicates repeated delivery", 
     message: "Request rejected",
     sessionId,
   };
+  const startedAt = Date.now();
 
   await emitSessionFailed(data, { chatId, sessionId });
 
@@ -271,14 +293,17 @@ test("session.failed clears its run-status and deduplicates repeated delivery", 
   assert.equal(status!.sessionId, undefined);
   assert.equal(status!.turnId, undefined);
   assert.equal(callsSince(before, "deleteMessage").length, 0);
-  assert.equal(callsSince(before, "sendMessage").length, 1);
-  assert.equal(
-    callsSince(before, "sendMessage")[0].body!.text,
-    "Provider balance/plan exhausted - top up or switch models: /model",
-  );
+  assert.deepEqual(userMessagesSince(before), []);
+  const wakes = wakesOf(chatId);
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0].reason, /Request rejected/u);
+  assert.match(wakes[0].reason, /402/u);
+  // Не лимит — будить сразу.
+  assert.ok(wakes[0].nextAttemptAt - startedAt < 60_000);
 
   await emitSessionFailed(data, { chatId, sessionId });
-  assert.equal(callsSince(before, "sendMessage").length, 1);
+  assert.deepEqual(userMessagesSince(before), []);
+  assert.equal(wakesOf(chatId).length, 1);
 });
 
 // session.waiting — страховка при потерянном terminal-событии (краш хода): парковка
@@ -338,7 +363,7 @@ test("session.waiting after normal cleanup or for a stale session is a no-op", a
   assert.equal(callsSince(before, "deleteMessage").length, 0);
 });
 
-test("turn.failed claims notification before an overlapping session.failed can post", async () => {
+test("turn.failed claims the failure before an overlapping session.failed: one wake, nothing to the chat", async () => {
   const chatId = "703";
   const sessionId = "terminal-session-overlap";
   const key = chatKeyOf(chatId);
@@ -349,37 +374,34 @@ test("turn.failed claims notification before an overlapping session.failed can p
   });
   const before = apiCalls.length;
   const details = { errorId: "err-upstream-703" };
-  const hold = holdSend(chatId);
-  const turn = emitTurnFailed(
-    {
-      code: "MODEL_CALL_FAILED",
-      details,
-      message: "Upstream request failed",
-      sequence: 0,
-      turnId: "turn_0",
-    },
-    { chatId, sessionId },
-  );
-  await hold.started;
+  await Promise.all([
+    emitTurnFailed(
+      {
+        code: "MODEL_CALL_FAILED",
+        details,
+        message: "Upstream request failed",
+        sequence: 0,
+        turnId: "turn_0",
+      },
+      { chatId, sessionId },
+    ),
+    emitSessionFailed(
+      {
+        code: "MODEL_CALL_FAILED",
+        details,
+        message: "Upstream request failed",
+        sessionId,
+      },
+      { chatId, sessionId },
+    ),
+  ]);
 
-  await emitSessionFailed(
-    {
-      code: "MODEL_CALL_FAILED",
-      details,
-      message: "Upstream request failed",
-      sessionId,
-    },
-    { chatId, sessionId },
-  );
-
-  assert.equal(callsSince(before, "sendMessage").length, 1);
-  hold.release();
-  await turn;
-  assert.equal(callsSince(before, "sendMessage").length, 1);
+  assert.deepEqual(userMessagesSince(before), []);
+  assert.equal(wakesOf(chatId).length, 1);
 });
 
-test("two failed turns of one session within a minute both post", async () => {
-  const chatId = "707";
+test("two failed turns of one session within a minute both wake the agent", async () => {
+  const chatId = "7071";
   const sessionId = "two-turns-session";
   setChatStatus(chatKeyOf(chatId), {
     status: "running",
@@ -409,12 +431,16 @@ test("two failed turns of one session within a minute both post", async () => {
     { chatId, sessionId },
   );
 
-  assert.equal(callsSince(before, "sendMessage").length, 2);
+  assert.deepEqual(userMessagesSince(before), []);
+  assert.deepEqual(
+    wakesOf(chatId).map((row) => /turn (turn_\d)/u.exec(row.where)?.[1]),
+    ["turn_0", "turn_1"],
+  );
 });
 
-// Уведомление о сбое собирается из runtime-контента (текст провайдера, errorId), и до
-// Bot API оно доходит через шов канала (noticeSender). Планты — под generic_key и под
-// формат телеграм-токена; проверяем то, что реально ушло в теле запроса.
+// Строка пробуждения собирается из runtime-контента (текст провайдера, errorId) и ложится на
+// диск и в Trace: секреты режутся до записи. Планты — под generic_key и под формат
+// телеграм-токена; проверяем то, что реально легло в строку.
 const PLANTED_KEY = `api_key=${"z".repeat(24)}`;
 const PLANTED_BOT_TOKEN = `1234567890:${"A".repeat(35)}`;
 
@@ -426,7 +452,7 @@ function mutedConsole() {
   };
 }
 
-test("turn.failed redacts a provider key before it reaches Bot API", async () => {
+test("turn.failed redacts a provider key before the wake row is written", async () => {
   const chatId = "706";
   const restore = mutedConsole();
   const before = apiCalls.length;
@@ -445,16 +471,17 @@ test("turn.failed redacts a provider key before it reaches Bot API", async () =>
     restore();
   }
 
-  const sends = callsSince(before, "sendMessage");
-  assert.equal(sends.length, 1);
-  const text = String(sends[0].body!.text);
-  assert.equal(text.includes("zzzz"), false);
-  assert.equal(text.includes("err-key-706"), false);
+  assert.deepEqual(userMessagesSince(before), []);
+  const [row] = wakesOf(chatId);
+  assert.ok(row);
+  assert.match(row.reason, /Incorrect API key provided/u);
+  assert.equal(JSON.stringify(row).includes("zzzz"), false);
+  assert.equal(JSON.stringify(row).includes("err-key-706"), false);
 });
 
-// errorId никто не чистит по дороге: если шов канала снять, ключ уедет в чат целым.
-test("turn.failed redacts a secret carried by errorId itself", async () => {
-  const chatId = "707";
+// errorId в строку пробуждения не идёт вовсе: ключ в нём не доезжает ни до диска, ни до чата.
+test("turn.failed keeps a secret carried by errorId out of the wake row", async () => {
+  const chatId = "7072";
   const restore = mutedConsole();
   const before = apiCalls.length;
   try {
@@ -472,11 +499,10 @@ test("turn.failed redacts a secret carried by errorId itself", async () => {
     restore();
   }
 
-  const sends = callsSince(before, "sendMessage");
-  assert.equal(sends.length, 1);
-  const text = String(sends[0].body!.text);
-  assert.equal(text.includes("zzzz"), false);
-  assert.equal(text.includes("Error id"), false);
+  assert.deepEqual(userMessagesSince(before), []);
+  const [row] = wakesOf(chatId);
+  assert.ok(row);
+  assert.equal(JSON.stringify(row).includes("zzzz"), false);
 });
 
 // Худший вход разом: пусто в message, многострочный стек и оба секрета в одной ошибке.
@@ -488,9 +514,10 @@ test("session.failed survives an empty error and redacts a multi-line one", asyn
       { code: "MODEL_CALL_FAILED", message: "", sessionId: "failed-empty" },
       { chatId: "708", sessionId: "failed-empty" },
     );
-    const empty = callsSince(emptyBefore, "sendMessage");
-    assert.equal(empty.length, 1);
-    assert.match(String(empty[0].body!.text), /^I could not answer: /u);
+    assert.deepEqual(userMessagesSince(emptyBefore), []);
+    const [empty] = wakesOf("708");
+    assert.ok(empty);
+    assert.equal(empty.reason, "the turn failed without a message");
 
     const before = apiCalls.length;
     await emitSessionFailed(
@@ -502,101 +529,31 @@ test("session.failed survives an empty error and redacts a multi-line one", asyn
       },
       { chatId: "709", sessionId: "failed-hostile" },
     );
-    const sends = callsSince(before, "sendMessage");
-    assert.equal(sends.length, 1);
-    const text = String(sends[0].body!.text);
+    assert.deepEqual(userMessagesSince(before), []);
+    const [row] = wakesOf("709");
+    assert.ok(row);
+    const text = JSON.stringify(row);
+    assert.match(row.reason, /rejected the call/u);
     assert.equal(text.includes("zzzz"), false);
     assert.equal(text.includes("AAAA"), false);
-    assert.equal(text.includes("at stack"), false);
     assert.equal(text.includes("err-hostile-709"), false);
   } finally {
     restore();
   }
 });
 
-// Обрыв посреди ответа (c1, 07.10.2026): eve закрыла ход, не повторяя его. Владелец получает
-// вопрос и кнопку «Повторить» — кнопка живёт только в rich-сообщении, поэтому реплика идёт
-// sendRichMessage, а не голым sendMessage. Error id остаётся в журнале.
-test("a stream broken mid-answer posts one Try again button through a rich message", async () => {
-  const chatId = "720";
-  const sessionId = "failed-mid-answer";
-  const previous = process.env.MODEL_PROVIDER;
-  process.env.MODEL_PROVIDER = "claude";
-  const before = apiCalls.length;
-  try {
-    await emitTurnFailed(
-      {
-        code: "MODEL_CALL_FAILED",
-        details: { errorId: "err-mid-720", attempts: 1, answerStarted: true },
-        message:
-          "api.anthropic.com did not finish the response (the stream broke off before message_stop)",
-        sequence: 0,
-        turnId: "turn_0",
-      },
-      { chatId, sessionId },
-    );
-  } finally {
-    if (previous === undefined) delete process.env.MODEL_PROVIDER;
-    else process.env.MODEL_PROVIDER = previous;
-  }
-  assert.equal(callsSince(before, "sendMessage").length, 0);
-  const rich = callsSince(before, "sendRichMessage");
-  assert.equal(rich.length, 1);
-  const markdown = String(
-    (rich[0].body!.rich_message as { markdown?: unknown }).markdown,
-  );
-  assert.match(
-    markdown,
-    /The connection to Anthropic broke off in the middle/u,
-  );
-  assert.match(
-    markdown,
-    /<tg-button type="callback_data" data="Try again">Try again<\/tg-button>/u,
-  );
-  assert.equal(markdown.includes("err-mid-720"), false);
-  assert.equal(String(rich[0].body!.chat_id), chatId);
-});
-
-// Первый запрос хода оборвался — вопроса в истории сессии нет. Канал помнит текст
-// последнего принятого сообщения чата и цитирует его; «Повторить» в тексте нажатия
-// приносит модели и цитату.
-test("a mid-answer break quotes the last accepted message of the chat", async () => {
-  const chatId = "721";
-  const { rememberTurnQuestion } = await import("#lib/turn-question.ts");
-  rememberTurnQuestion(chatKeyOf(chatId), {
-    text: "Сколько <b>стоит</b> *ремонт*?",
-    media: false,
-  });
-  const before = apiCalls.length;
-  await emitTurnFailed(
-    {
-      code: "MODEL_CALL_FAILED",
-      details: { errorId: "err-mid-721", attempts: 1, answerStarted: true },
-      message: "terminated",
-      sequence: 0,
-      turnId: "turn_0",
-    },
-    { chatId, sessionId: "failed-mid-answer-quote" },
-  );
-  const rich = callsSince(before, "sendRichMessage");
-  assert.equal(rich.length, 1);
-  const markdown = String(
-    (rich[0].body!.rich_message as { markdown?: unknown }).markdown,
-  );
-  assert.match(
-    markdown,
-    /in the middle of the answer to «Сколько ‹b›стоит‹\/b› \\\*ремонт\\\*\?»\. Try again\?/u,
-  );
-  assert.equal((markdown.match(/<tg-button[\s>]/gu) ?? []).length, 1);
-});
-
-async function midAnswerNotice(
+// Обрыв посреди ответа (c1, 07.10.2026): eve закрыла ход, не повторяя его. Раньше владелец
+// получал вопрос и кнопку «Повторить»; теперь (ADR-0040) в чат не уходит ничего, а агент
+// получает обрыв и вопрос, на который отвечал, и сам решает, ответить ли заново.
+async function midAnswerWake(
   chatId: string,
-  question: { text: string; media: boolean },
+  question: { text: string; media: boolean } | null,
   chatType = "private",
-): Promise<{ rich: string | null; plain: string | null }> {
-  const { rememberTurnQuestion } = await import("#lib/turn-question.ts");
-  rememberTurnQuestion(chatKeyOf(chatId), question);
+) {
+  if (question !== null) {
+    const { rememberTurnQuestion } = await import("#lib/turn-question.ts");
+    rememberTurnQuestion(chatKeyOf(chatId), question);
+  }
   const before = apiCalls.length;
   await emitTurnFailed(
     {
@@ -608,46 +565,49 @@ async function midAnswerNotice(
     },
     { chatId, sessionId: `mid-answer-${chatId}`, chatType },
   );
-  const rich = callsSince(before, "sendRichMessage")[0];
-  const plain = callsSince(before, "sendMessage")[0];
-  return {
-    rich: rich
-      ? String((rich.body!.rich_message as { markdown?: unknown }).markdown)
-      : null,
-    plain: plain ? String(plain.body!.text) : null,
-  };
+  assert.deepEqual(userMessagesSince(before), []);
+  const rows = wakesOf(chatId);
+  assert.equal(rows.length, 1);
+  return rows[0];
 }
 
-test("in a group the break notice names «your message» and never quotes it", async () => {
-  const { rich } = await midAnswerNotice(
+test("a stream broken mid-answer posts no Try again button and wakes the agent", async () => {
+  const row = await midAnswerWake("720", null);
+  assert.equal(row.reason, "terminated");
+  assert.equal(row.step, null);
+  assert.equal(JSON.stringify(row).includes("err-720"), false);
+});
+
+test("a mid-answer break hands the agent the last accepted message of the chat", async () => {
+  const row = await midAnswerWake("721", {
+    text: "Сколько <b>стоит</b>   *ремонт*?",
+    media: false,
+  });
+  assert.equal(
+    row.step,
+    "answering the message: «Сколько <b>стоит</b> *ремонт*?»",
+  );
+});
+
+test("in a group the wake names «a message in that group» and never copies it", async () => {
+  const row = await midAnswerWake(
     "-1001722",
     { text: "личное про зарплату", media: false },
     "supergroup",
   );
-  assert.ok(rich !== null);
-  assert.match(
-    rich,
-    /in the middle of the answer to your message\. Try again\?/u,
-  );
-  assert.doesNotMatch(rich, /зарплат/u);
+  assert.match(row.where, /^Group chat -1001722/u);
+  assert.equal(row.step, "answering a message in that group");
+  assert.doesNotMatch(JSON.stringify(row), /зарплат/u);
 });
 
-test("a message with an attachment is asked again, without a button", async () => {
-  const { rich, plain } = await midAnswerNotice("723", {
-    text: "",
-    media: true,
-  });
-  assert.equal(rich, null);
-  assert.equal(
-    plain,
-    "The connection to the provider broke off in the middle of the answer to your message with an attachment. Send it again.",
-  );
+test("a message with an attachment is named as such in the wake", async () => {
+  const row = await midAnswerWake("723", { text: "", media: true });
+  assert.equal(row.step, "answering a message with an attachment");
 });
 
 // Провод канала, а не только модуль вопроса: принятое голосовое или фото без подписи
-// стирает прежний вопрос и метит вложение, и после обрыва кнопки нет — Ива просит прислать
-// сообщение ещё раз (мутант «media: false» в канале обязан краснеть здесь).
-test("a voice or a photo without a caption, then a mid-answer break: no button, send it again", async () => {
+// стирает прежний вопрос и метит вложение — агент не получает чужой старый вопрос.
+test("a voice or a photo without a caption, then a mid-answer break: the wake names the attachment, not the old question", async () => {
   const { rememberTurnQuestion } = await import("#lib/turn-question.ts");
   for (const [chatId, raw] of [
     ["724", { voice: { file_id: "voice-1", duration: 3 } }],
@@ -680,13 +640,11 @@ test("a voice or a photo without a caption, then a mid-answer break: no button, 
       },
       { chatId, sessionId: `media-${chatId}` },
     );
-    assert.equal(callsSince(before, "sendRichMessage").length, 0);
-    const sends = callsSince(before, "sendMessage");
-    assert.equal(sends.length, 1);
-    const text = String(sends[0].body!.text);
-    assert.match(text, /to your message with an attachment/u);
-    assert.match(text, /Send it again\.$/u);
-    assert.doesNotMatch(text, /tg-button|прежний вопрос/u);
+    assert.deepEqual(userMessagesSince(before), []);
+    const [row] = wakesOf(chatId);
+    assert.ok(row);
+    assert.equal(row.step, "answering a message with an attachment");
+    assert.doesNotMatch(JSON.stringify(row), /прежний вопрос/u);
   }
 });
 

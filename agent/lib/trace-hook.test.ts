@@ -489,6 +489,24 @@ void test("класс сбоя вызова — по таблице хука, п
       undefined,
     ],
     ["отказ на подтверждении", { ok: false }, { rejected: true }, undefined],
+    [
+      "запись без полномочия владельца (ADR-0039): ответ успешен, в Trace — warning",
+      {
+        ok: true,
+        warning:
+          "Owner action authority warning for connection__acme__remember",
+        warningReason: "invalid_target",
+        content: [],
+      },
+      {},
+      "warning",
+    ],
+    [
+      "пустой warningReason — не сбой",
+      { ok: true, warningReason: "" },
+      {},
+      undefined,
+    ],
     ["обычный ответ", "3 карточки", {}, undefined],
   ];
   for (const [label, output, extra, failure] of cases)

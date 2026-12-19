@@ -66,12 +66,18 @@ function deferred() {
   });
   return { promise, resolve };
 }
+// Пробуждения агента (ADR-0040) ловим здесь: в чат система ошибок не шлёт.
+let wakes: Array<{ key: string; reason: string }> = [];
 function delivery(sends: string[], ok = true): ReminderFireDependencies {
   return {
     env,
     chat: () => "555",
     translator: async () => (_en, ru) => ru,
     log: () => {},
+    wake: (input) => {
+      wakes.push({ key: input.key, reason: input.reason });
+      return "wake-id";
+    },
     send: async (_bot, _chat, text) => {
       sends.push(String(text));
       return { ok, error: ok ? "" : "403 forbidden", fellBack: false };
@@ -123,6 +129,7 @@ for (const address of [false, true])
         ReturnType<ReminderClient["sessions"]["create"]>
       >["response"];
       const sends: string[] = [];
+      wakes = [];
       let turns = 0;
       const firing = runReminderFire("r-f1", {
         ...delivery(sends, transport),
@@ -160,20 +167,22 @@ for (const address of [false, true])
       assert.equal(result.status, 200);
       assert.equal(await firing, 0);
       assert.equal(turns, 1);
-      assert.equal(
-        sends.length,
-        1,
-        "ResetRetainsDelivery: reset must preserve the original text",
+      // ADR-0040: сброс не закрывает ход как /stop — задание уходит агенту строкой
+      // пробуждения, а не владельцу текстом системы; транспорт в этом пути не участвует.
+      assert.deepEqual(sends, [], "the system sends nothing to the owner");
+      assert.deepEqual(
+        wakes,
+        [
+          {
+            key: "reminder:r-f1",
+            reason: "a conversation reset interrupted the reminder turn",
+          },
+        ],
+        "ResetRetainsDelivery: reset hands the task to the agent",
       );
-      assert.equal(sends[0], `${TEXT}\n\nВыполнение прервал сброс разговора.`);
       const [row] = await list();
-      assert.equal(
-        row?.delivered,
-        transport,
-        "delivery fact is the transport answer",
-      );
+      assert.equal(row?.delivered, false);
       assert.match(row?.error ?? "", /conversation reset/);
-      if (!transport) assert.match(row?.error ?? "", /403 forbidden/);
       assert.equal(reasons[0], "Telegram recovery command");
     });
   }
@@ -181,6 +190,7 @@ for (const address of [false, true])
 test("ReminderLifecycle ResetRetainsDelivery: explicit /stop still sends nothing", async () => {
   await accepted("task");
   const sends: string[] = [];
+  wakes = [];
   assert.equal(
     await runReminderFire("r-f1", {
       ...delivery(sends),
@@ -194,6 +204,7 @@ test("ReminderLifecycle ResetRetainsDelivery: explicit /stop still sends nothing
     0,
   );
   assert.deepEqual(sends, []);
+  assert.deepEqual(wakes, [], "an owner's /stop wakes nobody");
   assert.equal((await list())[0]?.delivered, false);
   assert.equal((await list())[0]?.error, "cancelled by owner");
 });

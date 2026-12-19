@@ -2,8 +2,8 @@
 // `node --env-file-if-exists=.env scripts/jobs/wake.ts <name> <startedAt>`.
 // Запускает её schedule-runner (agent/lib/schedule-runner.ts) после каждого запуска.
 // Ход агента идёт через тот же шлюз, что у напоминаний (scripts/lib/reminder-turn.ts),
-// а ответ уходит владельцу кодом только если он непустой — в личный чат: в нём кнопка
-// «Починить», а тап кнопки принимается только в личном чате.
+// а ответ уходит владельцу кодом только если он непустой — в личный чат. Провал агент чинит
+// сам (ADR-0040): непустой ответ — только просьба о шаге владельца (вход, оплата, решение).
 import { join } from "node:path";
 import { dataDir } from "#lib/data-dir.ts";
 import { jobFactsFile } from "#lib/job-facts.ts";
@@ -54,7 +54,7 @@ async function wakeDeps(
         throw new Error(
           "TELEGRAM_BOT_TOKEN or TELEGRAM_ALLOWED_USER_IDS is missing — run: iva doctor",
         );
-      // rich: кнопка «Починить» доходит кнопкой, а не текстом (без неё sendTelegramHtml шлёт HTML).
+      // rich: кнопки ответа модели доходят кнопками, а не текстом (без неё sendTelegramHtml шлёт HTML).
       const result = await sendHtml(token, chat, text, { rich: true });
       return result.ok;
     },

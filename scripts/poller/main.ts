@@ -17,7 +17,10 @@ import {
   type TelegramUpdateBatchItem,
 } from "../lib/telegram-queue.ts";
 import { alertOnce, alertResolved } from "../lib/notice-policy.ts";
-import { notificationChat } from "../../packages/notification-chat/index.ts";
+import {
+  notificationChat,
+  ownerChat,
+} from "../../packages/notification-chat/index.ts";
 import { redactSecretValues } from "../../packages/secret-redaction/index.ts";
 import { tr } from "#lib/i18n.ts";
 import {
@@ -63,6 +66,11 @@ import * as routing from "./routing.ts";
 import * as updateFlow from "./update-flow.ts";
 import * as control from "./control.ts";
 import * as wizards from "./wizards.ts";
+import {
+  agentWakeUpdateId,
+  drainAgentWakes,
+  wakeAgent,
+} from "#lib/agent-wake-store.ts";
 
 /** Colleagues whose hire wrote both token and role/model settings may be polled at startup. */
 export function selectStartupColleagueBots(
@@ -595,6 +603,45 @@ export async function runBotPollLoop({
   return { offset };
 }
 
+/**
+ * Конфликт getUpdates (другой экземпляр держит токен) получает агент, а не владелец
+ * (ADR-0040): Bridge сам кладёт строку пробуждения в чат владельца — приём входящих стоит,
+ * но системное сообщение и ответ агента идут мимо getUpdates.
+ */
+function wakeOnConflict(key: string): boolean {
+  return (
+    wakeAgent({
+      key: `bridge:${key}`,
+      source: "bridge",
+      where: "Telegram Bridge: receiving messages (getUpdates)",
+      reason:
+        "Telegram returned a getUpdates conflict: another bot instance is holding this token, so messages are not received. The owner has to stop the other instance (another server or a copy of Iva running with the same bot token).",
+    }) !== null
+  );
+}
+
+/**
+ * Системное сообщение в личный чат владельца: модель читает его обычным ходом. Общий путь
+ * для неудачи отложенной команды и для пробуждения по ошибке (agent/lib/agent-wake-store.ts).
+ */
+async function admitOwnerSystemMessage(
+  updateId: number,
+  text: string,
+): Promise<string> {
+  const owner = ownerChat();
+  if (!owner) return "owner chat is missing";
+  return admitTelegramUpdate({
+    update_id: updateId,
+    message: {
+      message_id: updateId,
+      date: Math.floor(Date.now() / 1000),
+      from: { id: Number(owner), is_bot: false, first_name: "Owner" },
+      chat: { id: Number(owner), type: "private" },
+      text,
+    },
+  });
+}
+
 function createWakeSignal(): {
   wake: () => void;
   wait: (maxMs: number) => Promise<void>;
@@ -766,18 +813,7 @@ export async function main({
           DATA_DIR,
           conflictKey,
           "telegram getUpdates conflict",
-          async () => {
-            const chat = notificationChat();
-            if (!chat) return false;
-            const res = (await tg("sendMessage", {
-              chat_id: chat,
-              text: tr(
-                "Receiving messages has stopped: another bot instance is holding this token. Stop the other instance.",
-                "Приём сообщений остановлен: другой инстанс бота держит этот токен — останови его.",
-              ),
-            })) as TelegramResponse;
-            return Boolean(res.ok);
-          },
+          () => Promise.resolve(wakeOnConflict(conflictKey)),
         );
         return outcome === "sent";
       },
@@ -870,6 +906,27 @@ export async function main({
           if (!chat || !(await reply(chat, text)))
             throw new Error("Deferred command report failed");
         },
+        // Неудачу отложенной команды читает модель в личном чате владельца — тем же
+        // системным сообщением, что исход помощника (helper-outcomes.ts).
+        wake: async (id, text) => {
+          // Помощники занимают 2^52 + 24 бита, отложенные команды — следующий диапазон.
+          const updateId = 2 ** 52 + 2 ** 32 + parseInt(id.slice(0, 8), 16);
+          const admitted = await admitOwnerSystemMessage(updateId, text);
+          if (admitted !== "owned")
+            throw new Error(
+              `deferred command outcome not admitted: ${admitted}`,
+            );
+        },
+        log,
+      });
+    });
+    // Ошибка без живого хода будит агента (ADR-0040): строка из data/agent-wakes/ становится
+    // системным сообщением в личном чате владельца, ответ пишет модель.
+    scheduleBridgeTask("agent-wakes", async () => {
+      await drainAgentWakes({
+        admit: (row, text) =>
+          admitOwnerSystemMessage(agentWakeUpdateId(row.id), text),
+        tr,
         log,
       });
     });
@@ -931,18 +988,7 @@ export async function main({
               DATA_DIR,
               "getupdates-conflict",
               "telegram getUpdates conflict",
-              async () => {
-                const chat = notificationChat();
-                if (!chat) return false;
-                const res = (await tg("sendMessage", {
-                  chat_id: chat,
-                  text: tr(
-                    "Receiving messages has stopped: another bot instance is holding this token. Stop the other instance.",
-                    "Приём сообщений остановлен: другой инстанс бота держит этот токен — останови его.",
-                  ),
-                })) as TelegramResponse;
-                return Boolean(res.ok);
-              },
+              () => Promise.resolve(wakeOnConflict("getupdates-conflict")),
             );
           } catch (error) {
             log(

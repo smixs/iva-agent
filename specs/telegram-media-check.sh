@@ -2,7 +2,8 @@
 # TelegramMedia: bounded Telegram media download retries inside the poller's direct
 # acceptance window (issue #421). Green on single-file and 2-part batch configs; red on
 # each defect mutant (legacy 300s timeout, unbounded getFile, unshared batch budget,
-# no retry on transient stall, silent media loss, retrying permanent errors).
+# no retry on transient stall, silent media loss, a failure sent to the owner instead of the
+# model, retrying permanent errors).
 set -eu
 cd "$(dirname "$0")"
 . ./tlc-result.sh
@@ -34,5 +35,6 @@ check TelegramMedia-unbounded-getfile DownloadFitsAcceptanceWindow
 check TelegramMedia-no-batch-budget DownloadFitsAcceptanceWindow
 check TelegramMedia-no-retry-transient SingleTransientBlinkCannotExhaust
 check TelegramMedia-silent-failure NoSilentMediaLoss
+check TelegramMedia-owner-notice ErrorReachesModel
 check TelegramMedia-retry-permanent NoRetryOnPermanentError
 [ "$failed" -eq 0 ]

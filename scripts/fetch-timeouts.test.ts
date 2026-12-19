@@ -148,8 +148,8 @@ const cases = [
         { tag: "voice", fileId: "timeout-file", transcribe: false },
       );
       assert.equal(result.kind, "error");
-      assert.equal(notices.length, 1);
-      assert.match(notices[0], /Telegram.*3 попытки.*20 с/);
+      // Причина идёт модели строкой контекста; системного сообщения нет (ADR-0023).
+      assert.equal(notices.length, 0);
       throw new Error(result.context.join("\n"));
     },
   },

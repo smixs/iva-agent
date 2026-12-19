@@ -40,7 +40,7 @@ const at = (hh: number, mm = 0) => MIDNIGHT + hh * HOUR + mm * MIN;
 const DAY = "2026-10-05";
 
 for (const english of [false, true])
-  test(`empty-response turn.failed gives a readable Brief failure, English=${english}`, async () => {
+  test(`empty-response turn.failed hands a readable Brief failure to the agent, English=${english}`, async () => {
     const { reminderFromEvents } =
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness();
@@ -57,12 +57,13 @@ for (const english of [false, true])
       ]),
     );
     assert.equal(await runProactiveTick(at(8, 30), h.deps), 1);
-    assert.deepEqual(h.sent, [
+    assert.deepEqual(h.sent, []);
+    assert.deepEqual(h.wakes, [
       {
-        source: "brief",
-        part: english
-          ? "The review was not prepared — outcome not received: the turn failed: The model did not return a response."
-          : "Обзор не собран — итог не получен: ход упал: The model did not return a response.",
+        key: "proactive:brief",
+        reason: english
+          ? "the turn failed: The model did not return a response"
+          : "ход упал: The model did not return a response",
       },
     ]);
     assert.ok(h.logs.some((l) => l.includes("brief turn failed:")));
@@ -76,6 +77,8 @@ type Harness = {
   readonly prompts: string[];
   readonly sent: Sent[];
   readonly logs: string[];
+  /** Пробуждения агента (ADR-0040): несобранный обзор идёт сюда, а не в `sent`. */
+  readonly wakes: Array<{ key: string; reason: string }>;
   reply: ReminderTurn | Error;
   config: ProactiveConfig;
   english: boolean;
@@ -101,6 +104,7 @@ function harness(overrides: Partial<TickDeps> = {}): Harness {
     prompts: [],
     sent: [],
     logs: [],
+    wakes: [],
     reply: turn("Доброе утро."),
     config: PROACTIVE_DEFAULTS,
     english: false,
@@ -133,6 +137,10 @@ function harness(overrides: Partial<TickDeps> = {}): Harness {
         h.english ? english : russian,
       ),
     log: (line) => h.logs.push(line),
+    wake: (input) => {
+      h.wakes.push({ key: input.key, reason: input.reason });
+      return "wake-id";
+    },
     ...overrides,
   };
   return h;
@@ -296,12 +304,9 @@ test("the Brief turn fails: no Brief for the slot, Watch still runs, the run end
   assert.equal(await runProactiveTick(at(9), h.deps), 1);
   assert.equal(h.prompts.length, 2);
   assert.match(h.prompts[1] ?? "", /^Watch:/u);
-  assert.deepEqual(h.sent, [
-    {
-      part: "Обзор не собран — итог не получен: ход упал: provider unreachable.",
-      source: "brief",
-    },
-    { part: "Иван ждёт ответа.", source: "watch" },
+  assert.deepEqual(h.sent, [{ part: "Иван ждёт ответа.", source: "watch" }]);
+  assert.deepEqual(h.wakes, [
+    { key: "proactive:brief", reason: "ход упал: provider unreachable" },
   ]);
   assert.ok(
     h.logs.some(
@@ -579,19 +584,16 @@ test(`Brief: one per slot on any sequence of late, skipped and failing ticks (se
 });
 
 for (const english of [false, true])
-  test(`r339 brief failure cause reaches the owner, English=${english}`, async () => {
+  test(`r339 brief failure cause reaches the agent, English=${english}`, async () => {
     const { failedModelEvents, reminderFromEvents } =
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness();
     h.english = english;
     h.reply = await reminderFromEvents(failedModelEvents());
     assert.equal(await runProactiveTick(at(8, 30), h.deps), 1);
+    assert.deepEqual(h.sent, []);
     assert.deepEqual(
-      h.sent.map((s) => s.part),
-      [
-        english
-          ? "The review was not prepared — outcome not received: the turn failed: upstream failure."
-          : "Обзор не собран — итог не получен: ход упал: upstream failure.",
-      ],
+      h.wakes.map((w) => w.reason),
+      [english ? "the turn failed: upstream failure" : "ход упал: upstream failure"],
     );
   });

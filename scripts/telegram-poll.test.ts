@@ -77,7 +77,12 @@ type ReaperOptions = {
     chatKey: string,
     target: { sessionId: string } | { address: { chatId: string } },
   ) => Promise<unknown>;
-  sendImpl: (chatKey: string, text: string) => Promise<unknown>;
+  /** ADR-0040: оборванный ход будит агента; в чат система не пишет. */
+  wakeImpl: (input: {
+    key: string;
+    reason: string;
+    step?: string | null;
+  }) => unknown;
   now: () => number;
   inFlight: Map<string, InFlight>;
   staleMs: number;
@@ -725,7 +730,7 @@ function reaperDeps(
     listStatusesImpl: async () => statuses,
     setStatusIfImpl: () => ({ status: "idle" }),
     resetImpl: async () => {},
-    sendImpl: async () => {},
+    wakeImpl: () => "wake-id",
     now: () => reaperNow,
     inFlight: new Map(),
     staleMs: 30_000,
@@ -735,7 +740,7 @@ function reaperDeps(
   };
 }
 
-test("reapStaleRuns flips one stale run, resets Eve, notifies, and removes working status", async () => {
+test("reapStaleRuns flips one stale run, resets Eve, wakes the agent, and removes working status", async () => {
   const calls: Call[] = [];
   const reaped = await reapStaleRuns(
     reaperDeps([{ chatKey: "1:", status: staleStatus }], {
@@ -744,7 +749,7 @@ test("reapStaleRuns flips one stale run, resets Eve, notifies, and removes worki
         return { ...staleStatus, ...patch, generation: 8 };
       },
       resetImpl: async (key, target) => calls.push(["reset", key, target]),
-      sendImpl: async (key, text) => calls.push(["send", key, text]),
+      wakeImpl: (input) => calls.push(["wake", input.key, input.step ?? null]),
     }),
   );
 
@@ -758,12 +763,7 @@ test("reapStaleRuns flips one stale run, resets Eve, notifies, and removes worki
   assert.equal((calls[0][3] as StatusRecord).resetAt, reaperNow);
   assert.deepEqual(calls[1], ["reset", "1:", { sessionId: "session-1" }]);
   assert.equal(calls.length, 3);
-  assert.deepEqual(calls[2].slice(0, 2), ["send", "1:"]);
-  const data = (calls[0][3] as StatusRecord).restartRetryData;
-  assert.equal(
-    calls[2][2],
-    `Предыдущий ход оборвался на твоё сообщение. Повторить?\n\n<tg-button-row><tg-button type="callback_data" data="${String(data)}">Повторить</tg-button></tg-button-row>`,
-  );
+  assert.deepEqual(calls[2].slice(0, 2), ["wake", "interrupted:1:"]);
 });
 test("reapStaleRuns closes a legacy compacting record like a stale turn, but silently", async () => {
   const compaction = {
@@ -780,7 +780,7 @@ test("reapStaleRuns closes a legacy compacting record like a stale turn, but sil
         return { status: "idle" };
       },
       resetImpl: async (key, target) => calls.push(["reset", key, target]),
-      sendImpl: async (key, text) => calls.push(["send", key, text]),
+      wakeImpl: (input) => calls.push(["wake", input.key]),
     });
 
   // Срок тот же, что у хода: живую запись не трогаем.
@@ -789,7 +789,7 @@ test("reapStaleRuns closes a legacy compacting record like a stale turn, but sil
   assert.equal(await reapStaleRuns(deps(reaperNow - 31_000)), 1);
   const patch = calls[0]?.[3] as StatusRecord;
   assert.equal(patch.status, "idle");
-  // Запроса человека в пересказе не было: сессию сбрасываем, «повтори запрос» не шлём.
+  // Запроса человека в пересказе не было: сессию сбрасываем, агента не будим.
   assert.deepEqual(
     calls.map((call) => call[0]),
     ["cas", "reset"],
@@ -847,7 +847,7 @@ test("reapStaleRuns stops after a CAS conflict", async () => {
     reaperDeps([{ chatKey: "1:", status: staleStatus }], {
       setStatusIfImpl: () => null,
       resetImpl: async () => reset++,
-      sendImpl: async () => sent++,
+      wakeImpl: () => sent++,
     }),
   );
 
@@ -936,13 +936,13 @@ test("a long silent turn survives the reaper while its heartbeat runs; a dead on
   assert.equal(reaped, 1);
 });
 
-test("reapStaleRuns swallows and logs a notification failure", async () => {
+test("reapStaleRuns swallows and logs an agent wake failure", async () => {
   const logs: string[] = [];
   const deleted = 0;
   const reaped = await reapStaleRuns(
     reaperDeps([{ chatKey: "1:", status: staleStatus }], {
-      sendImpl: async () => {
-        throw new Error("Telegram unavailable");
+      wakeImpl: () => {
+        throw new Error("disk full");
       },
       logImpl: (...args) => logs.push(args.join(" ")),
     }),
@@ -951,10 +951,7 @@ test("reapStaleRuns swallows and logs a notification failure", async () => {
   assert.equal(reaped, 1);
   assert.equal(deleted, 0);
   assert.equal(logs.length, 1);
-  assert.match(
-    logs[0],
-    /stale run notification failed for 1:: Telegram unavailable/,
-  );
+  assert.match(logs[0], /stale run agent wake failed for 1:: disk full/);
 });
 
 test("a fresh message is delivered after its stale status is reaped", async () => {

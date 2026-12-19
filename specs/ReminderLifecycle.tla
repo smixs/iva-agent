@@ -3,7 +3,9 @@ EXTENDS Naturals
 
 \* AcceptedVisibleOutcome: принятое напоминание с адресатом при восстанавливающемся
 \* транспорте получает текст в чате либо явный отказ; только явный /stop владельца
-\* закрывает отменённый ход без текста. Сброс разговора сохраняет доставку текста.
+\* закрывает отменённый ход без текста. Сброс разговора сохраняет исход: с ADR-0040 ход без
+\* итога (сбой, сброс) отдаёт задание агенту строкой пробуждения (NoErrorToUser.tla), а не
+\* текстом системы владельцу; здесь этот исход считается тем же `texts` — ответ пишет модель.
 \* TextNeverRunsTurn: текст с сохранённым видом не запускает ход.
 \* Content lives in data/reminder-content.json beside the unchanged schema-2 row.
 \* A missing entry means task, including after a crash or loss of the content file.
@@ -171,7 +173,9 @@ Spawn(f) == /\ agent = "up" /\ handler[f] /\ child[f] = "none"
                          IF Fault = "text" THEN "text-dropped" ELSE "text") ELSE "turn"]
             /\ UNCHANGED <<agent, tick, matured, row, handler, retry, tracked,
                            crashes, faults, ghost>>
-\* Telegram accepts the reply of the turn or the row text as is.
+\* Telegram accepts the reply of the turn or the row text as is. For a turn without a result
+\* (failure, reset) the same step is the durable agent wake row (ADR-0040): the owner then gets
+\* the model's answer, never system error text; NoErrorToUser.tla checks that path.
 ChildSend(f) == /\ child[f] \in {"turn", "text", "text-turn", "reset", "resend"} /\ child' = [child EXCEPT ![f] = "accepted"]
                 /\ texts' = [texts EXCEPT ![f] = @ + 1]
                 /\ UNCHANGED <<agent, tick, matured, row, handler, retry, tracked,
@@ -187,7 +191,7 @@ ChildAnswerLost(f) ==
   /\ UNCHANGED <<agent, tick, matured, row, handler, retry, tracked, crashes,
                  texts, retries, retryMisses, alerts, reasons, captures, overdue,
                  falseRetry, dropped, lateCapture>>
-\* Cancellation reasons are separate transitions. A reset uses the existing sender;
+\* Cancellation reasons are separate transitions. A reset uses the existing outcome path (agent wake);
 \* a stop alone deliberately suppresses it. No route and transport refusal are explicit.
 ChildReset(f) == /\ child[f] = "turn"
                  /\ child' = [child EXCEPT ![f] = IF Fault = "resetdrop" THEN "reset-dropped" ELSE "reset"]
