@@ -333,7 +333,8 @@ test("the managed update refuses an invalid MODEL_PROVIDER before it touches any
 
   const refusal = iva.finals().at(-1) ?? "";
   assert.match(refusal, /First choose the model provider in \/menu → Model/u);
-  assert.match(refusal, /"ollmaa"/u);
+  // Значение переменной видит терминал `iva update`, а не чат (W1900, 0.5.25).
+  assert.doesNotMatch(refusal, /ollmaa|MODEL_PROVIDER|iva config/u);
   // Список имён берётся у рантайма: вписанный сюда рукой устаревает на первом же вендоре.
   assert.ok(
     refusal.includes(MODEL_PROVIDER_NAMES.join(", ")),
