@@ -12,7 +12,11 @@
 // путь до поля схемы взяты из ответа провайдера. Отправку модуль поэтому просит брендованную
 // (NoticeSend): гейт стоит на вызове Bot API, а не тут (правило в outbox.ts). Реплика с
 // кнопкой «Повторить» канал везёт швом Outbox: кнопка живёт только в rich-сообщении.
-import { humanizeProviderError } from "./error-humanizer.ts";
+import {
+  failureEvidence,
+  humanizeProviderError,
+  modelLimitWaitMs,
+} from "./error-humanizer.ts";
 import { notificationChat } from "../../packages/notification-chat/index.ts";
 import { modelAuthFailure } from "./model-auth.ts";
 import {
@@ -89,24 +93,38 @@ export function telegramFailureMessage(
   return tr(text.en, text.ru);
 }
 
+function failedStep(
+  question: string,
+  group: boolean,
+  media: boolean,
+): string | null {
+  const attachment = media ? " (it had an attachment)" : "";
+  if (question === "" && !media) return null;
+  if (group) return `answering a message in that group${attachment}`;
+  if (question === "") return "answering a message with an attachment";
+  return `answering the message: «${question.slice(0, 400)}»${attachment}`;
+}
+
 /** Строка пробуждения по упавшему ходу: где, причина, вопрос владельца. */
 export function turnFailureWake(
   sessionId: string,
   turnId: string | null,
   data: TelegramFailureData,
+  now: number = Date.now(),
 ): AgentWakeInput {
+  // Лимит провайдера: будить после сброса, иначе ход пробуждения упадёт на том же лимите.
+  const wait = modelLimitWaitMs(data);
   const chat = String(data.chatId ?? "unknown");
   const question = (data.question ?? "").replace(/\s+/gu, " ").trim();
   return {
     key: `turn:${chat}`,
     source: "turn",
     where: `${data.group === true ? "Group chat" : "Chat"} ${chat}, session ${sessionId}${turnId ? `, turn ${turnId}` : ""}`,
-    reason: data.message || "the turn failed without a message",
-    step:
-      question === ""
-        ? null
-        : `answering the message: «${question.slice(0, 400)}»${data.media === true ? " (it had an attachment)" : ""}`,
+    reason: failureEvidence(data) || "the turn failed without a message",
+    // Текст из группы в чат владельца не переносим: агент знает только, что это было сообщение группы.
+    step: failedStep(question, data.group === true, data.media === true),
     done: null,
+    notBefore: wait === null ? null : now + wait,
   };
 }
 
@@ -165,7 +183,7 @@ export function notifyTelegramFailure(
     return Promise.resolve();
   }
   try {
-    if (wake(turnFailureWake(sessionId, turnId, data)) === null)
+    if (wake(turnFailureWake(sessionId, turnId, data, now)) === null)
       throw new Error("wake row not written");
   } catch (error) {
     releaseFailureNotification(sessionId, claim);

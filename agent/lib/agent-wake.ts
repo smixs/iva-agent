@@ -46,6 +46,11 @@ export type AgentWakeInput = {
   readonly step?: string | null;
   /** Что уже сделано: черновик ответа, прогресс источников, путь к журналу. */
   readonly done?: string | null;
+  /**
+   * Не будить раньше (мс эпохи): модель не ответит до сброса лимита провайдера, и
+   * пробуждение не должно сгореть на том же лимите.
+   */
+  readonly notBefore?: number | null;
 };
 
 export type AgentWakeRow = {
@@ -132,7 +137,10 @@ export function wakeAgent(
     done: input.done ? cap(clean(input.done, env), DONE_MAX) : null,
     at: now,
     attempts: 0,
-    nextAttemptAt: now,
+    nextAttemptAt:
+      typeof input.notBefore === "number" && Number.isFinite(input.notBefore)
+        ? Math.max(now, input.notBefore)
+        : now,
   };
   let written = true;
   try {
