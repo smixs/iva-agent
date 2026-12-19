@@ -346,8 +346,8 @@ async function finish(
     return ctx.flows.screen(
       st,
       `${ctx.tr(
-        "Answers saved to vault/core-interview.md. Iva is busy right now — send her «update your memory core» once she's free.",
-        "Ответы сохранены в vault/core-interview.md. Ива сейчас занята — напиши ей «обнови ядро памяти», когда освободится.",
+        "Answers saved to your memory. Iva is busy right now — send her «update your memory core» once she's free.",
+        "Ответы сохранены в памяти. Ива сейчас занята — напиши ей «обнови ядро памяти», когда освободится.",
       )}\n\n${menuBackLine(ctx, PARENT)}`,
     );
   }
@@ -390,8 +390,8 @@ export default {
     // имени переменной (W1900); причина и имя переменной уходят агенту.
     const body = excerpt.error
       ? T(
-          "To open the memory core, set the right memory folder in Iva's settings or remove that setting — the vault folder is then used.",
-          "Чтобы открыть ядро памяти, укажи в настройках Ивы верную папку хранилища памяти или убери эту настройку — тогда хранилищем станет папка vault.",
+          "To open the memory core, set the right memory folder in Iva's settings or remove that setting — Iva then uses her default memory.",
+          "Чтобы открыть ядро памяти, укажи в настройках Ивы верную папку хранилища памяти или убери эту настройку — тогда Ива возьмёт хранилище по умолчанию.",
         )
       : excerpt.text
         ? `${T("Current core:", "Текущее ядро:")}\n\n${escapeRichText(excerpt.text)}`

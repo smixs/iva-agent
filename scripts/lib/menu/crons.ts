@@ -297,7 +297,7 @@ export default {
     const reminders = await remindersBlock(T, ctx.deps.dataDir);
     const timerBlock =
       timers.length === 0
-        ? T("No Iva timers found.", "Таймеров Iva не найдено.")
+        ? T("Iva has no timers.", "Таймеров у Ивы нет.")
         : timersBlock(timers, st, T);
     const text = [
       `# ${T("⏰ Timers & tasks", "⏰ Кроны и задачи")}`,

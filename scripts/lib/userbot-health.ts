@@ -77,7 +77,7 @@ export const userbotStateLabel = (
   ({
     off: tr("off", "выкл"),
     starting: tr("starting", "запускается"),
-    unreachable: tr("unreachable", "недоступен"),
+    unreachable: tr("offline", "не на связи"),
     unauthorized: tr("login required", "нужен вход"),
     ready: tr("ready", "готов"),
   })[state];

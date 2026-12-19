@@ -96,8 +96,8 @@ const describe = (cmd: ServiceCommand, T: MenuServiceContext["tr"]): string =>
       "Проходит по карточкам памяти стримингом и убирает раздутые description из бага 0.3.0. Тела карточек не трогает.\nОбычно меньше минуты; гигабайтные файлы — дольше.",
     ),
     mem: T(
-      "Runs the nightly brain now, without waiting for 05:00: commit what is uncommitted → link graph → CORE alert → git push.\nUsually under a minute.",
-      "Запускает ночной уход за vault сейчас, не дожидаясь 05:00: коммит незакоммиченного → граф ссылок → Alert по CORE → git push.\nОбычно меньше минуты.",
+      "Runs the nightly brain now, without waiting for 05:00: commit what is uncommitted → link graph → CORE alert → send to the remote copy of the vault.\nUsually under a minute.",
+      "Запускает ночной уход за vault сейчас, не дожидаясь 05:00: коммит незакоммиченного → граф ссылок → Alert по CORE → отправка в удалённую копию vault.\nОбычно меньше минуты.",
     ),
   })[cmd];
 
@@ -166,11 +166,22 @@ function summaryText(run: ServiceRun, ctx: MenuServiceContext): string {
   if (run.status === "cancelled")
     return T(`✖ Cancelled: ${name} · ${took}`, `✖ Прервано: ${name} · ${took}`);
   if (run.status === "timeout") {
-    if (run.cmd === "mem")
+    if (run.cmd === "mem") {
+      // Brain идёт дольше срока экрана: где смотреть журнал, знает агент, а не владелец
+      // (logHint — команда journalctl или путь журнала; W1900). Одна строка на запуск.
+      if (!handedRuns.has(run)) {
+        handedRuns.add(run);
+        wakeOnScreenFailure(
+          `menu: maintenance ${run.cmd}`,
+          `${MEM_UNIT} is still running after ${took}; its journal: ${logHint(MEM_UNIT)}`,
+          { step: `${name} (still running after ${took}): see it through and send the owner the outcome` },
+        );
+      }
       return T(
-        `⏳ Still running after ${took} — check: ${logHint(MEM_UNIT)}`,
-        `⏳ Всё ещё идёт (${took}) — смотри: ${logHint(MEM_UNIT)}`,
+        `⏳ Still running after ${took} — I'll send the outcome to the chat.`,
+        `⏳ Всё ещё идёт (${took}) — итог пришлю в чат.`,
       );
+    }
     return handRun(run, name, took, T);
   }
   const ok = run.status === "done";
