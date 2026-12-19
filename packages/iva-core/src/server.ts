@@ -1965,17 +1965,15 @@ export async function startIvaServer(options: StartServerOptions = {}) {
         // history, apply it directly instead of running a redundant second summarizer pass.
         const pendingSummary = record.compaction.pendingSummary;
         const pendingCompactedCount = record.compaction.pendingCompactedCount;
-        if (
-          pendingSummary &&
-          pendingCompactedCount &&
-          pendingCompactedCount > 0 &&
-          pendingCompactedCount < record.messages.length
-        ) {
+        if (pendingSummary && pendingCompactedCount && pendingCompactedCount > 0) {
           const prevMessages = record.messages;
           const nextMessages = applyPendingBackgroundCheckpoint(
             record.messages,
             record.compaction,
             systemTokens,
+            undefined,
+            undefined,
+            { allowFullHistory: true },
           );
           if (nextMessages !== prevMessages) {
             const afterTokens = measureContextTokensAfterCompaction(
