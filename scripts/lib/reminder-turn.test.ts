@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/require-await -- Async client doubles preserve the external I/O boundary. */
-// TLA+ conformance: specs/ReminderStream.tla (DoneHasOutcome, LiveWorkNotCut, NoDuplicateTurn, OneNoticePerTick, DeadServerEndsTurn, TurnVisibleOrEnded), specs/BackgroundTurnResult.tla, specs/TurnLifecycle.tla
+// TLA+ conformance: specs/ReminderStream.tla (DoneHasOutcome, LiveWorkNotCut, TransportBreakKeepsLiveTurn, NoDuplicateTurn, OneNoticePerTick, DeadServerEndsTurn, TurnVisibleOrEnded), specs/BackgroundTurnResult.tla, specs/TurnLifecycle.tla
 // Контракт хода напоминания: потолка длительности и сторожа тишины нет (D4849, W1078),
 // ход кончается ответом, ошибкой, закрытием потока, сроком (signal) или стопом владельца,
 // а пока ход идёт — чат видит его сессию, чтобы ⏹ и /stop гасили её тем же путём, что и

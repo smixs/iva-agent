@@ -82,7 +82,9 @@ terminated.»:
 отправил владельцу системный текст. Починка: сервер eve пишет в поток пустую строку раз в 30 с
 (`packages/iva-core/src/server.ts`, `STREAM_KEEPALIVE_MS`), а читатель при обрыве потока и живом
 ходе на сервере ждёт исход опросом состояния, держит пульс чата и ход не гасит
-(`scripts/lib/reminder-turn.ts`, `awaitServerOutcome`).
+(`scripts/lib/reminder-turn.ts`, `awaitServerOutcome`). Свойство «обрыв транспорта не отменяет
+живой ход» — `TransportBreakKeepsLiveTurn` в `specs/ReminderStream.tla`; мутант поведения 0.5.20
+(`ReminderStream-mut-break-cuts`: обрыв → сброс сессии → отмена хода) красный.
 
 ## Отвергнутые альтернативы
 

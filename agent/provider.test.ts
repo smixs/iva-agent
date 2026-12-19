@@ -2074,7 +2074,9 @@ void test("повтор после отказа схемы тоже уходит
   }
 });
 
-void test("makeTextModel stops repeated failed calls before any provider request", async (t) => {
+// ADR-0040: сторож повторов не отвечает владельцу вместо модели — запрос к провайдеру уходит,
+// а в его конце модель видит системную пометку о серии сбоев.
+void test("makeTextModel hands repeated failed calls to the model as a note, never answers for it", async (t) => {
   const traceDir = mkdtempSync(join(tmpdir(), "iva-provider-repeat-"));
   const previousDataDir = process.env.ASSISTANT_DATA_DIR;
   process.env.ASSISTANT_DATA_DIR = traceDir;
@@ -2084,7 +2086,10 @@ void test("makeTextModel stops repeated failed calls before any provider request
     rmSync(traceDir, { recursive: true, force: true });
   });
   const go = await loadOpencodeProvider();
-  const bodies = captureRequests(t, [() => sse([OK_CHUNK])]);
+  const bodies = captureRequests(t, [
+    () => sse([OK_CHUNK]),
+    () => sse([OK_CHUNK]),
+  ]);
   const model = go.makeTextModel({ chatModelSeesImages: blindToImages });
   const failure = (id: string): LanguageModelV4Prompt => [
     {
@@ -2116,24 +2121,23 @@ void test("makeTextModel stops repeated failed calls before any provider request
   const stopped = await model.doStream({
     prompt: [...user, ...failure("a"), ...failure("b"), ...failure("c")],
   });
-  const parts: LanguageModelV4StreamPart[] = [];
-  for await (const part of stopped.stream) parts.push(part);
-  assert.equal(bodies.length, 0);
-  assert.equal(
-    parts.find((part) => part.type === "finish")?.finishReason.unified,
-    "stop",
-  );
-  assert.ok(
-    parts.some(
-      (part) => part.type === "text-delta" && part.delta.includes("read_file"),
-    ),
+  await stopped.stream.pipeTo(new WritableStream());
+  assert.equal(bodies.length, 1, "the provider is asked, the guard does not answer itself");
+  assert.match(JSON.stringify(bodies[0]), /read_file/u);
+  assert.match(
+    JSON.stringify(bodies[0]),
+    /not from the owner|не от владельца/u,
   );
 
   const passed = await model.doStream({
     prompt: [...user, ...failure("a"), ...failure("b")],
   });
   await passed.stream.pipeTo(new WritableStream());
-  assert.equal(bodies.length, 1);
+  assert.equal(bodies.length, 2);
+  assert.doesNotMatch(
+    JSON.stringify(bodies[1]),
+    /not from the owner|не от владельца/u,
+  );
 });
 
 // --- Соседние user-сообщения уходят одним ------------------------------------------------------

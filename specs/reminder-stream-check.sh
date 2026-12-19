@@ -20,4 +20,5 @@ check ReminderStream none \
   && check ReminderStream-mut-no-busy-notice TurnVisibleOrEnded \
   && check ReminderStream-mut-cut-live LiveWorkNotCut \
   && check ReminderStream-mut-dup-turn NoDuplicateTurn \
-  && check ReminderStream-mut-dup-notice OneNoticePerTick
+  && check ReminderStream-mut-dup-notice OneNoticePerTick \
+  && check ReminderStream-mut-break-cuts TransportBreakKeepsLiveTurn
