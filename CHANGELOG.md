@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Очередь сообщений сохраняет порядок при кратком сбое записи**. Ива ещё раз сохраняет начало хода до обработки следующего сообщения. The session queue makes one more attempt to save the start of a turn before moving to the next message.
+
 ## [0.5.24] - 2026-12-19
 
 - 🧯 **Сбои разбирает только сама Ива: ни ответ в чате, ни обзор, ни присмотр, ни Insight их больше не видят, и Ива не просыпается по одному сбою дважды**. Список незакрытых сбоев Ива видит только в своём ходе разбора ошибки, а не в каждом ответе вам, поэтому обычный ответ в чате, обзор, присмотр, Insight и напоминание не могут случайно назвать поломку. Если Ива уже получила сбой, когда он случился, утренний обзор не будит её по нему второй раз; если сбой не починен, она вернётся к нему не раньше чем через сутки. Проверки разработчика (`npm test`) больше не оставляют служебных строк в папке Ивы. **Only Iva herself deals with failures: chat answers, the Brief, Watch and Insight no longer see them, and one failure no longer wakes Iva twice**. Iva sees the list of open failures only in her own turn for sorting out an error, not in every answer to you, so an ordinary chat answer, the Brief, Watch, Insight or a reminder cannot name a breakage by accident. If Iva already got a failure when it happened, the morning Brief does not wake her for it again; an unfixed failure comes back to her no sooner than a day later. Developer checks (`npm test`) no longer leave service rows in the Iva folder.

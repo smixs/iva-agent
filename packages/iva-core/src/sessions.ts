@@ -259,7 +259,23 @@ export class SessionManager {
     rec.status = "running";
     this.activeTurns.set(sessionId, { turnId, abortController, revokeBrokerToken });
     try {
-      this.save(rec);
+      try {
+        this.save(rec);
+      } catch (error) {
+        // The queued request is already durable. Give an interrupted start write one
+        // more attempt before rolling back, without allocating a new turn ID.
+        if (
+          !(error instanceof Error) ||
+          !("code" in error) ||
+          (error.code !== "EIO" &&
+            error.code !== "EINTR" &&
+            error.code !== "EAGAIN" &&
+            error.code !== "EBUSY")
+        ) {
+          throw error;
+        }
+        this.save(rec);
+      }
     } catch (error) {
       this.activeTurns.delete(sessionId);
       rec.turnSeq = prevTurnSeq;
