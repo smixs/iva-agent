@@ -1,4 +1,4 @@
-import { restartHanded } from "../systemd-control.ts";
+import { restartHanded } from "../restart-handed.ts";
 // Экран «Богатые ответы» (/menu → 💬): тумблеры TELEGRAM_RICH_REPLIES и TELEGRAM_WIDGETS
 // (виджеты Bot API 10.4 в пузыре, agent/lib/telegram-widget.ts).
 // auto (дефолт) шлёт ответ с таблицей, чек-листом, свёрткой или формулой богатым сообщением

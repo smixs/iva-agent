@@ -381,13 +381,18 @@ export default {
   async render(st: MenuState, ctx: MenuContext) {
     const excerpt = await coreExcerpt();
     const T = ctx.tr;
-    // Хранилище не читается: причина — агенту, экран без текста сбоя (ADR-0040, W1900).
+    // Хранилище настроено неверно: причина — агенту, экран без текста сбоя (ADR-0040, W1900).
     if (excerpt.error)
       wakeOnScreenFailure("menu: memory core", excerpt.error, {
         step: "reading vault/CORE.md for the screen",
       });
+    // Неверный ASSISTANT_VAULT_DIR — шаг владельца, а не сбой: экран просит поправить
+    // настройку, причина уходит агенту.
     const body = excerpt.error
-      ? screenHandedText(T)
+      ? T(
+          "To open the memory core, fix ASSISTANT_VAULT_DIR in Iva's settings or remove that line — the vault folder is then used.",
+          "Чтобы открыть ядро памяти, поправь ASSISTANT_VAULT_DIR в настройках Ивы или убери эту строку — тогда хранилищем станет каталог vault.",
+        )
       : excerpt.text
         ? `${T("Current core:", "Текущее ядро:")}\n\n${escapeRichText(excerpt.text)}`
         : T("The memory core is empty.", "Ядро памяти пусто.");

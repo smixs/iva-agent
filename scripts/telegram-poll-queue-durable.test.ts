@@ -592,7 +592,7 @@ test("a direct acceptance 503 resets immediately, notifies once, then retries", 
   assert.deepEqual(result.deletedMessages, []);
   assert.deepEqual(
     result.failureNotices.map(({ chat_id, text }) => [chat_id, text]),
-    [["1", "Couldn't process the message - repeat it or use /new"]],
+    [["1", "Please send this message again."]],
   );
   assert.deepEqual(result.offset, { offset: 102 });
   assert.deepEqual(result.inbox, { version: 1, queues: {} });
@@ -613,7 +613,7 @@ test("a reply to a closed session is delivered once, then leaves the durable inb
   assert.equal(result.finalStatus.status, "idle");
   assert.deepEqual(
     result.failureNotices.map(({ chat_id, text }) => [chat_id, text]),
-    [["1", "Couldn't process the message - repeat it or use /new"]],
+    [["1", "Please send this message again."]],
   );
   assert.deepEqual(result.offset, { offset: 102 });
   assert.deepEqual(
@@ -637,7 +637,7 @@ test("a direct acceptance timeout rejects once and returns to Telegram polling",
   assert.deepEqual(result.deletedMessages, []);
   assert.deepEqual(
     result.failureNotices.map(({ chat_id, text }) => [chat_id, text]),
-    [["1", "Couldn't process the message - repeat it or use /new"]],
+    [["1", "Please send this message again."]],
   );
   assert.equal(result.finalStatus.status, "idle");
   assert.equal(result.finalStatus.ingressId, undefined);
@@ -676,7 +676,7 @@ test("a retained acceptance failure stays owned and alerts once", (t: TestContex
   assert.deepEqual(result.deliveryRoutes, ["/eve/v1/telegram/accepted"]);
   assert.deepEqual(
     result.failureNotices.map(({ chat_id, text }) => [chat_id, text]),
-    [["1", "Couldn't process the message - repeat it or use /new"]],
+    [["1", "Please send this message again."]],
     "the first failure must alert once even when persisted alert state is corrupt",
   );
   assert.deepEqual(ownedUpdates(result), [
@@ -1035,12 +1035,21 @@ test("SIGKILL after first core synthetic EIO reconstructs distillation from the 
   const restarted = runHarness("core-distill-eio-restart", dataDir);
   assert.deepEqual(restarted.requestedOffsets, [100, 102]);
   assert.deepEqual(restarted.offset, { offset: 102 });
-  assert.equal(restarted.deliveries.length, 1);
-  assert.equal(restarted.deliveries[0]?.callback_query, undefined);
-  assert.match(restarted.deliveries[0]?.message?.text ?? "", /Sergey/u);
-  assert.match(
-    restarted.deliveries[0]?.message?.text ?? "",
-    /Core memory setup/u,
+  // Не принятая вовремя доставка будит агента (ADR-0040, W1900); успел ли упавший мост
+  // записать строку пробуждения до SIGKILL — дело гонки, поэтому она считается отдельно.
+  const isWake = (text: string) => text.startsWith("[System event:");
+  const wakes = restarted.deliveries.filter((d) =>
+    isWake(d.message?.text ?? ""),
   );
+  const owner = restarted.deliveries.filter(
+    (d) => !isWake(d.message?.text ?? ""),
+  );
+  assert.ok(wakes.length <= 1);
+  for (const wake of wakes)
+    assert.match(wake.message?.text ?? "", /Telegram Bridge/u);
+  assert.equal(owner.length, 1);
+  assert.equal(owner[0]?.callback_query, undefined);
+  assert.match(owner[0]?.message?.text ?? "", /Sergey/u);
+  assert.match(owner[0]?.message?.text ?? "", /Core memory setup/u);
   assert.deepEqual(ownedUpdates(restarted), []);
 });

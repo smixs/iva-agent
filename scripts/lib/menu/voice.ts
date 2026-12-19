@@ -1,4 +1,4 @@
-import { restartHanded } from "../systemd-control.ts";
+import { restartHanded } from "../restart-handed.ts";
 // Экран «Голос» (/menu → 🎤): ключ Deepgram, язык распознавания голосовых и имена с терминами,
 // которые Deepgram должен писать одинаково (DEEPGRAM_KEYTERMS).
 //

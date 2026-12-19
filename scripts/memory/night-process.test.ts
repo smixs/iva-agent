@@ -4002,7 +4002,7 @@ void test("self-heal: 800 KB Russian day resumes after ceiling with raises disab
   );
 });
 
-void test("self-heal: 800 KB Russian day finishes in one night and reports a persisted raise", async (t) => {
+void test("self-heal: 800 KB Russian day finishes in one night and hands the persisted raise to the agent", async (t) => {
   const fx = await fixture(t);
   reportsOn(fx, "ru");
   const { raw, answers } = russianLongDay();
@@ -4019,8 +4019,11 @@ void test("self-heal: 800 KB Russian day finishes in one night and reports a per
   assert.equal(settings.night.inputTokens, 600_000);
   assert.equal(settings.language, "ru");
   assert.equal(settings.memoryReports.enabled, true);
-  assert.match(reportOf(result.stderr) ?? "", /подняла до 600000/u);
-  assert.match(reportOf(result.stderr) ?? "", /свёрнуто дней 1, в очереди 0/u);
+  // Поднятый предел — служебная заметка агенту, Report говорит только итог (ADR-0040, W1900).
+  assert.doesNotMatch(reportOf(result.stderr) ?? "", /подняла до|предел/u);
+  const woken = wakeTexts(fx.data).join("\n");
+  assert.match(woken, /raised it to 600000/u);
+  assert.match(woken, /1 day\(s\) folded, 0 queued/u);
   for (let i = 0; i < answers.length; i++)
     assert.ok(read(summary(fx)).includes(`итог-${i + 1}`));
 });

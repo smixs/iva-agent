@@ -1,4 +1,4 @@
-import { restartHanded } from "../systemd-control.ts";
+import { restartHanded } from "../restart-handed.ts";
 // Экран «Поиск» меню (/menu → 🔍). Выбор веб-провайдера + приём/смена API-ключа.
 //
 // Инварианты ключей (как у /model-визарда poller/wizards.ts): значение ключа

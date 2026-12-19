@@ -416,7 +416,7 @@ test("a direct acceptance timeout is rejected after one cleanup and notification
   );
   assert.deepEqual(
     calls.filter(([kind]) => kind === "send"),
-    [["send", "1:", "Не получилось обработать сообщение - повтори или /new"]],
+    [["send", "1:", "Пришли, пожалуйста, это сообщение ещё раз."]],
   );
 });
 
@@ -496,7 +496,7 @@ test("direct acceptance failures clear each matching ingress and notify the chat
   );
   assert.deepEqual(
     calls.filter(([kind]) => kind === "send"),
-    [["send", "1:", "Не получилось обработать сообщение - повтори или /new"]],
+    [["send", "1:", "Пришли, пожалуйста, это сообщение ещё раз."]],
   );
 });
 

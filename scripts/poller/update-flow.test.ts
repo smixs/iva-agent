@@ -318,15 +318,16 @@ test("the /update button leaves the lock to the update it launches", async (t) =
   assert.equal(existsSync(lock), false);
   assert.equal(readdirSync(jobs).length, 2);
 
-  // A launcher that fails takes the job file back down with it, and names the reason.
+  // A launcher that fails takes the job file back down with it; the reason goes to the
+  // agent, the owner gets the step (ADR-0040, W1900).
   writeFileSync(
     join(bin, "systemd-run"),
     `#!/bin/sh\necho 'Failed to connect to bus: No such file or directory' >&2\nexit 1\n`,
     { mode: 0o755 },
   );
   const failed = (await press(bin)).at(-1) ?? "";
-  assert.match(failed, /Couldn't start the update/u);
-  assert.match(failed, /Failed to connect to bus/u);
+  assert.match(failed, /To update, run on the server: iva update/u);
+  assert.doesNotMatch(failed, /Failed to connect to bus|Couldn't/u);
   assert.equal(readdirSync(jobs).length, 2);
 
   // And an update that is really running is answered before anything is launched.
@@ -546,7 +547,7 @@ test("/update reports the version that runs, not the mirror's moving HEAD", asyn
   assert.match(texts[1] ?? "", /Iva v0\.3\.15/u);
 });
 
-test("/update fails loudly rather than answering about the repository above the install", async (t) => {
+test("/update hands the check to the agent rather than answering about the repository above the install", async (t) => {
   const install = converted(t, { mirror: false });
   // A box whose $HOME is a git repository of its own - versioned dotfiles - is
   // where git's climb to a parent turns a missing mirror into a wrong answer.
@@ -561,5 +562,6 @@ test("/update fails loudly rather than answering about the repository above the 
 
   const texts = await check(install.root);
 
-  assert.match(texts[1] ?? "", /Couldn't check for updates/u);
+  assert.match(texts[1] ?? "", /I'm on it — I'll answer in the chat/u);
+  assert.doesNotMatch(texts[1] ?? "", /Couldn't|Iva updated|up to date/u);
 });

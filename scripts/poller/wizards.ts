@@ -1,4 +1,4 @@
-import { restartHanded } from "../lib/systemd-control.ts";
+import { restartHanded } from "../lib/restart-handed.ts";
 import { resolveOpenCodeProtocol } from "@iva/opencode-protocol";
 import {
   CATALOG,

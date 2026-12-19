@@ -162,7 +162,11 @@ test("formatCompactReply: одна строка без служебного ст
     "ru",
   );
   assert.equal(ruFailed.includes("\n"), false);
-  assert.match(ruFailed, /Не получилось/iu);
+  assert.equal(
+    ruFailed,
+    "Оставила разговор как есть. Занялась этим — отвечу в чате.",
+  );
+  assert.doesNotMatch(ruFailed, /boom|Не получилось/iu);
   assert.doesNotMatch(ruFailed, SYSTEM_STATUS_RE);
 
   const enCompacted = formatCompactReply(
@@ -235,13 +239,14 @@ test("/compact когда сессия уже исчезла в ядре: чес
   assert.doesNotMatch(body.text, SYSTEM_STATUS_RE);
 });
 
-test("/compact при сбое сжатия (failed / 4xx / 5xx): честная одна строка без системного статуса", async () => {
+test("/compact при сбое сжатия (failed / 4xx / 5xx): одна строка-обещание без текста сбоя и статуса", async () => {
   for (const status of ["failed", "refused", "broken"] as const) {
     compactStatus = status;
     const response = await compactRequest({ chatKey: "977:", target });
     const body = (await response.json()) as { text: string };
     assert.equal(body.text.includes("\n"), false, status);
-    assert.match(body.text, /couldn't compress/i, status);
+    assert.match(body.text, /I'm on it — I'll answer in the chat/u, status);
+    assert.doesNotMatch(body.text, /couldn't/iu, status);
     assert.doesNotMatch(body.text, SYSTEM_STATUS_RE, status);
   }
 });
