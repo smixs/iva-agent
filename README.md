@@ -198,9 +198,13 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.21 · 19.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.22 · 19.12.2026 — expand the latest releases</b></summary>
 
 ### 19.12.2026
+
+#### v0.5.22
+
+- 🧯 **The Brief and Watch no longer show failures or ask «Fix?» — Iva fixes them herself**. The morning and afternoon Brief, Watch over chats and mail, and the daily Insight no longer tell you about failed reminders, jobs or timers and no longer show a «Починить» (Fix) button. Iva gets the failure: she retries the reminder, reruns or fixes the job herself, and sends you only the useful result — for example the poster itself after the retry. If she cannot do without you (a login, a payment, a decision), she asks for exactly that step.
 
 #### v0.5.21
 
