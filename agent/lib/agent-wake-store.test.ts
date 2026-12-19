@@ -24,7 +24,7 @@ const SHAPED_KEY = `api_key=${"z".repeat(24)}`;
 const env = {
   OPENROUTER_API_KEY: KEY_VALUE,
   TELEGRAM_BOT_TOKEN: BOT_TOKEN,
-  HOME: "/home/someone",
+  HOME: "/home/user",
 };
 
 function only(dir: string): AgentWakeRow {
@@ -40,7 +40,7 @@ test("the store alone cuts installation key values and bot tokens, keeps the res
       key: "bridge:test",
       source: "bridge",
       where: "Bridge, getUpdates",
-      reason: `provider said ${KEY_VALUE}; bot ${BOT_TOKEN} refused; see /home/someone/iva/logs`,
+      reason: `provider said ${KEY_VALUE}; bot ${BOT_TOKEN} refused; see /home/user/iva/logs`,
     },
     { dir, env, now: 1_000 },
   );
@@ -50,7 +50,7 @@ test("the store alone cuts installation key values and bot tokens, keeps the res
   assert.equal(row.reason.includes(BOT_TOKEN), false);
   assert.match(row.reason, /\[REDACTED\]/u);
   // Путь агенту нужен для разбора — его не режут.
-  assert.match(row.reason, /\/home\/someone\/iva\/logs/u);
+  assert.match(row.reason, /\/home\/user\/iva\/logs/u);
   assert.equal(
     redactInstallationSecrets(`x ${KEY_VALUE} y`, env),
     "x [REDACTED] y",
