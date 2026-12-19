@@ -6,7 +6,11 @@
 //   - установка из Marketplace прямым тапом владельца через транзиентный юнит Bridge
 //     (`iva plugin install-menu <name>`), без хода модели.
 import { existsSync } from "node:fs";
-import { screenHandedText, wakeOnScreenFailure } from "#lib/agent-wake-store.ts";
+import {
+  handScreenFailure,
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
 import {
   readPluginConfigState,
   readPluginEnv,
@@ -360,13 +364,16 @@ async function renderPluginCard(
       options?.forceRefresh,
     );
     if (status?.state === "error") {
-      // Сбой плагина — агенту, экран без текста сбоя (ADR-0040, W1897).
-      wakeOnScreenFailure(
-        `menu: plugin ${name} status`,
-        [status.summary, status.detail, status.hint].filter(Boolean).join("\n"),
-        { step: "reading the plugin status for its card", dir: ctx.deps.dataDir },
+      // Сбой плагина — агенту, экран без текста сбоя (ADR-0040, W1897). Карточку открывают
+      // часто: одна строка пробуждения на ключ, пока агент её не получил, и не сверх бюджета.
+      lines.push(
+        handScreenFailure(
+          `menu: plugin ${name} status`,
+          [status.summary, status.detail, status.hint].filter(Boolean).join("\n"),
+          T,
+          { step: "reading the plugin status for its card", dir: ctx.deps.dataDir },
+        ),
       );
-      lines.push(screenHandedText(T));
     } else if (status) {
       const icon =
         status.state === "ok"
@@ -515,7 +522,7 @@ async function renderMarketplaceItem(
     return {
       text: [
         `# ${T("➕ Marketplace", "➕ Список плагинов")}`,
-        T("Entry not found — list refreshed.", "Запись не найдена."),
+        T("This list has changed — open it again.", "Список обновился — открой его заново."),
         button(T("‹ Back", "‹ Назад"), `iva_menu:${SID}:m:0`),
       ].join("\n\n"),
     };

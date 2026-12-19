@@ -220,20 +220,63 @@ export function wakeOnScreenFailure(
       : typeof error === "string"
         ? error
         : (JSON.stringify(error) ?? "unknown");
+  const dir = options.dir ?? dataDir();
+  const now = options.now ?? Date.now();
+  const key = screenWakeKey(screen);
+  // Экран рисуется часто (карточка плагина в статусе error — на каждое открытие): пока
+  // прошлая строка того же экрана ждёт агента, новая не пишется, а после бюджета ключа —
+  // только след в Trace. Иначе каждая отрисовка была бы ещё одним ходом агента.
+  let pending: AgentWakeRow | undefined;
+  let spent = false;
+  try {
+    pending = listAgentWakes(dir).find((row) => row.key === key);
+    spent = pending === undefined && screenWakeSpent(screen, { dir, now });
+  } catch (error) {
+    console.error("[agent-wake] screen wake check failed, writing the row:", error);
+  }
+  if (pending !== undefined) return pending.id;
+  if (spent) {
+    appendTrace(
+      {
+        kind: "agent",
+        name: "wake_suppressed",
+        source: "screen",
+        data: {
+          key,
+          source: "screen",
+          where: `Screen «${cap(screen, 200)}» the owner pressed in Telegram`,
+          reason: cap(reason, 500),
+          wakes: MAX_WAKES_PER_KEY,
+        },
+      },
+      { dir },
+    );
+    return null;
+  }
   return wakeAgent(
     {
-      key: `screen:${screen}`,
+      key,
       source: "screen",
       where: `Screen «${screen}» the owner pressed in Telegram`,
       reason: reason === "" ? "the screen action failed" : reason,
       step: options.step ?? null,
       done: "The screen showed the owner no error, only «I'm on it — I'll answer in the chat». Answer with the result, or ask for exactly the one step the owner must take.",
     },
-    {
-      ...(options.dir === undefined ? {} : { dir: options.dir }),
-      ...(options.now === undefined ? {} : { now: options.now }),
-    },
+    { dir, now },
   );
+}
+
+function screenWakeKey(screen: string): string {
+  return cap(`screen:${screen}`, 200);
+}
+
+/** Бюджет пробуждений этого экрана за окно уже потрачен: агент по нему больше не проснётся. */
+export function screenWakeSpent(
+  screen: string,
+  { dir = dataDir(), now = Date.now() }: { dir?: string; now?: number } = {},
+): boolean {
+  const history = readBudget(agentWakeDir(dir), now)[screenWakeKey(screen)];
+  return (history?.length ?? 0) >= MAX_WAKES_PER_KEY;
 }
 
 /** Что экран говорит владельцу, когда его сбой ушёл агенту (W1900: без текста ошибки). */
@@ -242,6 +285,23 @@ export function screenHandedText(tr: Translate): string {
     "I'm on it — I'll answer in the chat.",
     "Занялась этим — отвечу в чате.",
   );
+}
+
+/**
+ * Сбой экрана — агенту, а владельцу — что сказать. Пока агент может проснуться, экран обещает
+ * ответ в чате. Бюджет ключа потрачен — агент уже получил этот сбой и больше не проснётся,
+ * поэтому экран не обещает нового ответа.
+ */
+export function handScreenFailure(
+  screen: string,
+  error: unknown,
+  tr: Translate,
+  options: { step?: string; dir?: string; now?: number } = {},
+): string {
+  const id = wakeOnScreenFailure(screen, error, options);
+  return id === null && screenWakeSpent(screen, options)
+    ? tr("I'm already on it.", "Уже занимаюсь этим.")
+    : screenHandedText(tr);
 }
 
 function isRow(value: unknown): value is AgentWakeRow {

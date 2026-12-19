@@ -109,28 +109,44 @@ export function modelAuthFailure(
   return auth || forbiddenKey || statuses.includes(401) ? resolved : null;
 }
 
-function authRepair(provider: string): string | null {
-  if (provider === "claude") return "claude auth login";
-  if (provider === "antigravity") return "agy acp --login";
-  return provider === "codex" ? "iva login" : null;
+/**
+ * Где владелец входит сам: путь кнопками в Telegram, без команд терминала (W1900, решение pi
+ * 19.12.2026). Claude входит только на машине установки — тогда остаётся просьба словами.
+ */
+function signInPath(provider: string, lang: AuthLanguage): string | null {
+  if (provider === "antigravity")
+    return lang === "ru"
+      ? "откройте /menu → Модель, выберите Antigravity и нажмите «Войти в Google»"
+      : "open /menu → Model, choose Antigravity and tap «Sign in to Google»";
+  if (provider === "codex")
+    return lang === "ru"
+      ? "откройте /menu → Модель и выберите OpenAI (подписка) — я пришлю ссылку для входа"
+      : "open /menu → Model and choose OpenAI (subscription) — I'll send a sign-in link";
+  return null;
 }
 
-// Ива сама не может работать: владельцу — только просьба о действии, без текста ошибки
-// (W1900, 19.12.2026: «нужно снова войти в Claude»; ADR-0040).
+const SIGNS_IN = new Set(["claude", "antigravity", "codex"]);
+
+// Ива сама не может работать: владельцу — только просьба о действии, без текста ошибки и без
+// команд терминала (W1900, 19.12.2026: «нужно снова войти в Claude»; ADR-0040).
 export function modelAuthText(provider: string, lang: AuthLanguage): string {
   if (provider === "claude" && readClaudeAuthSnapshot().source === "external")
     return lang === "ru"
       ? "Нужно обновить внешний пропуск Claude: проверьте службу синхронизации пропуска на машине, где стоит Ива, затем напишите мне любое сообщение."
       : "The external Claude pass needs renewing: check the pass synchronization service on the machine running Iva, then send me any message.";
   const name = Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider] : "API";
-  const repair = authRepair(provider);
-  if (repair === null)
+  if (!SIGNS_IN.has(provider))
     return lang === "ru"
       ? "Нужен новый ключ API: замените его в /menu → Модель, затем напишите мне любое сообщение."
       : "I need a new API key: replace it in /menu → Model, then send me any message.";
+  const path = signInPath(provider, lang);
+  if (path === null)
+    return lang === "ru"
+      ? `Нужно снова войти в ${name} на машине, где стоит Ива, затем напишите мне любое сообщение.`
+      : `I need you to sign in to ${name} again on the machine running Iva, then send me any message.`;
   return lang === "ru"
-    ? `Нужно снова войти в ${name}: на машине, где стоит Ива, выполните \`${repair}\`, затем напишите мне любое сообщение.`
-    : `I need you to sign in to ${name} again: on the machine running Iva, run \`${repair}\`, then send me any message.`;
+    ? `Нужно снова войти в ${name}: ${path}, затем напишите мне любое сообщение.`
+    : `I need you to sign in to ${name} again: ${path}, then send me any message.`;
 }
 
 /** Вход вернулся: короткое «снова на связи»; задания, упавшие без входа, разбирает агент. */

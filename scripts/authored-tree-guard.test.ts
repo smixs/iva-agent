@@ -188,6 +188,7 @@ test("the authored tree has only its explicit shared-package edges", () => {
       "agent/lib/telegram-acceptance.ts -> ../../packages/guards/index.ts",
       "agent/lib/telegram-acceptance.ts -> ../../packages/telegram-bots/index.ts",
       "agent/lib/telegram-bot-context.ts -> ../../packages/telegram-bots/index.ts",
+      "agent/lib/telegram-failure-notice.ts -> ../../packages/alert-state/index.ts",
       "agent/lib/telegram-failure-notice.ts -> ../../packages/notification-chat/index.ts",
       "agent/lib/telegram-inbound.ts -> ../../packages/telegram-bots/index.ts",
       "agent/lib/telegram-media-cache.ts -> @iva/vault-dir",

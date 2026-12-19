@@ -494,8 +494,8 @@ async function noAccessNote(
   const userId = message.from?.id;
   const note = allowlistEmpty
     ? tr(
-        "The bot isn't configured yet: the owner needs to add a Telegram ID to TELEGRAM_ALLOWED_USER_IDS.",
-        "Бот ещё не настроен: владельцу нужно добавить Telegram ID в TELEGRAM_ALLOWED_USER_IDS.",
+        "The bot isn't set up yet: the owner needs to add the Telegram ID to the allowed list in Iva's settings.",
+        "Бот ещё не настроен: владельцу нужно добавить Telegram ID в список разрешённых в настройках Ивы.",
       )
     : tr(
         `No access. Your Telegram ID: ${userId ?? "unknown"} — pass it to the owner so they can add you.`,

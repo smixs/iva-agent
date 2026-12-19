@@ -27,6 +27,13 @@ import {
 import { tr } from "./i18n.ts";
 import type { NoticeSend } from "./outbox.ts";
 import { wakeAgent, type AgentWakeInput } from "./agent-wake.ts";
+import { dataDir } from "./data-dir.ts";
+import {
+  alertResolved,
+  readAlertState,
+  recordAlert,
+  updateAlertState,
+} from "../../packages/alert-state/index.ts";
 
 export type TelegramFailureData = {
   message: string;
@@ -131,8 +138,10 @@ export function turnFailureWake(
 
 // Лимит модели: Ива сама не ответит до сброса. Владельцу — короткое обещание без текста ошибки
 // (W1900, 19.12.2026: «вернусь, когда восстановится лимит»), одно на чат до сброса; сам ответ
-// придёт ходом пробуждения после сброса (turnFailureWake, notBefore).
-const limitPromisedUntil = new Map<string, number>();
+// придёт ходом пробуждения после сброса (turnFailureWake, notBefore). Срок обещания лежит в
+// `data/alert-state.json` (ключ `limit-promise:<чат>`, суть — время сброса), поэтому рестарт
+// службы до сброса не даёт второго обещания.
+const LIMIT_PROMISE = "limit-promise:";
 
 export function modelLimitText(): string {
   return tr(
@@ -142,22 +151,42 @@ export function modelLimitText(): string {
 }
 
 /** Только для тестов: забыть обещания о лимите. */
-export function resetLimitPromises(): void {
-  limitPromisedUntil.clear();
+export function resetLimitPromises(dir: string = dataDir()): void {
+  updateAlertState(dir, (state) => {
+    let changed = false;
+    for (const key of Object.keys(state))
+      if (key.startsWith(LIMIT_PROMISE)) {
+        delete state[key];
+        changed = true;
+      }
+    return changed;
+  });
+}
+
+/** Обещание до сброса уже дано: запись есть, сброс ещё впереди и часы не ушли назад. */
+function limitPromised(dir: string, chat: string, now: number): boolean {
+  const record = readAlertState(dir)[`${LIMIT_PROMISE}${chat}`];
+  if (record === undefined) return false;
+  const until = Number(record.essence);
+  return Number.isFinite(until) && until > now && record.lastSentAt <= now;
 }
 
 function promiseAfterLimit(
   data: TelegramFailureData,
   send: NoticeSend,
   now: number,
+  dir: string,
 ): void {
   const wait = modelLimitWaitMs(data);
   const chat = String(data.chatId ?? "");
   if (wait === null || chat === "") return;
-  if ((limitPromisedUntil.get(chat) ?? 0) > now) return;
-  limitPromisedUntil.set(chat, now + wait);
+  if (limitPromised(dir, chat, now)) return;
+  const key = `${LIMIT_PROMISE}${chat}`;
+  // Запись — до отправки: второй сбой того же лимита не шлёт второе обещание, пока первое в пути.
+  // Не записалось — обещание всё равно уходит: лишнее обещание дешевле молчания.
+  recordAlert(dir, key, String(now + wait), now);
   send(modelLimitText()).catch((error: unknown) => {
-    limitPromisedUntil.delete(chat);
+    alertResolved(dir, key);
     console.error(`[telegram] обещание о лимите не ушло: ${String(error)}`);
   });
 }
@@ -174,8 +203,10 @@ export function notifyTelegramFailure(
     now = Date.now(),
     authDispatch = dispatchModelAuth,
     wake = wakeAgent,
+    dir = dataDir(),
   }: {
     now?: number;
+    dir?: string;
     authDispatch?: (observation: AuthObservation) => Promise<void>;
     wake?: (input: AgentWakeInput) => string | null;
   } = {},
@@ -219,7 +250,7 @@ export function notifyTelegramFailure(
   try {
     if (wake(turnFailureWake(sessionId, turnId, data, now)) === null)
       throw new Error("wake row not written");
-    promiseAfterLimit(data, send, now);
+    promiseAfterLimit(data, send, now, dir);
   } catch (error) {
     releaseFailureNotification(sessionId, claim);
     console.error(

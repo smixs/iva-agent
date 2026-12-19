@@ -285,7 +285,7 @@ export default {
           st,
           ctx.tr(
             "Send the key exactly as the service gave it, without #, quotes or spaces. The prompt is cleared, I deleted the message just in case.",
-            "Такой ключ не приму: либо это не ключ, либо в нём символ, которого .env не сохранит (#, кавычка, пробел). Ожидание снято, сообщение удалил на всякий случай.",
+            "Пришли ключ ровно так, как его выдал сервис, без #, кавычек и пробелов. Ожидание снято, сообщение удалила на всякий случай.",
           ),
         );
       }

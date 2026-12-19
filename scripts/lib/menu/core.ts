@@ -386,12 +386,12 @@ export default {
       wakeOnScreenFailure("menu: memory core", excerpt.error, {
         step: "reading vault/CORE.md for the screen",
       });
-    // Неверный ASSISTANT_VAULT_DIR — шаг владельца, а не сбой: экран просит поправить
-    // настройку, причина уходит агенту.
+    // Неверная папка хранилища — шаг владельца, а не сбой: экран просит его словами, без
+    // имени переменной (W1900); причина и имя переменной уходят агенту.
     const body = excerpt.error
       ? T(
-          "To open the memory core, fix ASSISTANT_VAULT_DIR in Iva's settings or remove that line — the vault folder is then used.",
-          "Чтобы открыть ядро памяти, поправь ASSISTANT_VAULT_DIR в настройках Ивы или убери эту строку — тогда хранилищем станет каталог vault.",
+          "To open the memory core, set the right memory folder in Iva's settings or remove that setting — the vault folder is then used.",
+          "Чтобы открыть ядро памяти, укажи в настройках Ивы верную папку хранилища памяти или убери эту настройку — тогда хранилищем станет папка vault.",
         )
       : excerpt.text
         ? `${T("Current core:", "Текущее ядро:")}\n\n${escapeRichText(excerpt.text)}`

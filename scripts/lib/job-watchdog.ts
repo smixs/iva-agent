@@ -90,8 +90,8 @@ export function agentTurnSeen(
  */
 export function watchdogMessage(tr: Translate): string {
   return tr(
-    "I need your help: run iva doctor on the server, then send me «check the schedules».",
-    "Нужна твоя помощь: выполни на сервере iva doctor и напиши мне «проверь расписания».",
+    "I need your help: open /menu → System → Maintenance → Doctor, then send me «check the schedules».",
+    "Нужна твоя помощь: открой /menu → Система → Обслуживание → Доктор и напиши мне «проверь расписания».",
   );
 }
 
@@ -123,8 +123,8 @@ export function watchdogFailureReport(
  */
 export function watchdogUnreadableMessage(tr: Translate): string {
   return tr(
-    "I need your help: run iva doctor on the server, then send me «check the schedule history».",
-    "Нужна твоя помощь: выполни на сервере iva doctor и напиши мне «проверь историю расписаний».",
+    "I need your help: open /menu → System → Maintenance → Doctor, then send me «check the schedule history».",
+    "Нужна твоя помощь: открой /menu → Система → Обслуживание → Доктор и напиши мне «проверь историю расписаний».",
   );
 }
 
@@ -233,7 +233,7 @@ export async function runJobWatchdog(
         ),
         facts,
       ),
-      done: "The owner was asked only to run iva doctor and to send «check the schedules».",
+      done: "The owner was asked only to run the Doctor from /menu → System → Maintenance and to send «check the schedules».",
     });
   const sent = await deps.send(message);
   if (!sent) {

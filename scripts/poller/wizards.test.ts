@@ -18,6 +18,7 @@ import fc from "fast-check";
 import { CATALOG } from "../lib/model-catalog.ts";
 import { isWizardStep, WIZARD_STEPS, type WizardStep } from "../lib/tg-flow.ts";
 import { DATA_DIR_ABS } from "./config.ts";
+import { listAgentWakes } from "#lib/agent-wake-store.ts";
 import {
   currentConfig,
   flows,
@@ -566,9 +567,18 @@ test("the provider screen offers claude, and /model walks it to the CLI commands
 
   await wizardPickProvider(st as never, "claude");
   const screen = sent.map((call) => call.text).join("\n");
-  // CLI стоит, входа нет: команда входа, без команды установки, и кнопка перечитать статус.
-  assert.doesNotMatch(screen, /npm install/u);
-  assert.match(screen, /claude auth login/u);
+  // CLI стоит, входа нет: просьба войти словами (W1900), без команд терминала, и кнопка
+  // перечитать статус. Это шаг владельца, а не сбой: агента экран не будит.
+  assert.doesNotMatch(screen, /npm install|claude auth|PATH|not signed in/u);
+  assert.match(
+    screen,
+    /Войди в Claude на машине, где стоит Ива|Sign in to Claude on the machine running Iva/u,
+  );
+  assert.equal(
+    listAgentWakes().filter((row) => row.key.startsWith("screen:/model"))
+      .length,
+    0,
+  );
   // Кнопка «Проверить снова» живёт ровно на этом шаге: иначе тап по ней молча ничего
   // не сделал бы (wizardActionAllowed).
   assert.match(screen, /Проверить снова|Check again/u);
@@ -600,6 +610,43 @@ test("the provider screen offers claude, and /model walks it to the CLI commands
   assert.match(after, /План: max|Plan: max/u, "план подписки не назван");
   assert.match(after, /Выбери модель:|Choose a model:/u);
   assert.doesNotMatch(after, /живого каталога|Choose a live model/u);
+});
+
+// ACCEPT-0523: экран показывал сырой status.hint — PATH, команду установки, «not found».
+test("the CLI status screen shows the outcome and a button; the raw check reason goes to the agent", async (t) => {
+  const sent = telegramSpy(t);
+  const previous = process.env.CLAUDE_COMMAND;
+  const missing = join(mkdtempSync(join(tmpdir(), "iva-no-claude-")), "claude");
+  process.env.CLAUDE_COMMAND = missing;
+  t.after(() => {
+    process.env.CLAUDE_COMMAND = previous;
+  });
+  const st = flows.start(4102051, "9104221", "model") as unknown as {
+    step: string;
+  };
+  st.step = "provider";
+
+  await wizardPickProvider(st as never, "claude");
+  const screen = sent.map((call) => call.text).join("\n");
+  assert.equal(st.step, "cli_status");
+  assert.doesNotMatch(
+    screen,
+    /not found|PATH|npm install|CLAUDE_COMMAND|не готов/u,
+  );
+  assert.match(
+    screen,
+    /CLI claude на этом сервере ещё не настроен|The claude CLI on this server is not set up yet/u,
+  );
+  assert.match(
+    screen,
+    /Занялась этим — отвечу в чате|I'm on it — I'll answer in the chat/u,
+  );
+  assert.match(screen, /Проверить снова|Check again/u);
+  const [row] = listAgentWakes().filter(
+    (wake) => wake.key === "screen:/model: claude CLI",
+  );
+  assert.match(row?.reason ?? "", /not found/u);
+  assert.match(row?.step ?? "", /not installed or not found/u);
 });
 
 // Живой список моделей — пикер самого CLI, а не вшитый список каталога: у подписки

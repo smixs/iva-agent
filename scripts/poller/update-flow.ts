@@ -367,7 +367,7 @@ async function startSelfUpdate(
     await rm(join(jobsDir(), `${jobId}.json`), { force: true });
     // systemd-run's own words go to the journal and to the agent (ADR-0040): without them
     // «couldn't start» is undebuggable (13.09.2026, three users at once). The chat gets
-    // only the owner's step (W1900), not the error.
+    // only a promise (W1900): no error and no terminal command.
     log("self-update launch failed:", r.msg || "(no output)");
     wakeOnScreenFailure("/update", r.msg || "systemd-run gave no output", {
       step: "launching the self-update job (systemd-run)",
@@ -376,8 +376,8 @@ async function startSelfUpdate(
       chatId,
       messageId,
       tr(
-        "To update, run on the server: iva update. I'm on it too — I'll answer in the chat.",
-        "Чтобы обновиться, выполни на сервере: iva update. Я тоже занялась этим — отвечу в чате.",
+        "I'll finish the update myself and answer in the chat.",
+        "Обновление доведу сама — отвечу в чате.",
       ),
     );
     return messageEditSucceeded(failureNotice);
