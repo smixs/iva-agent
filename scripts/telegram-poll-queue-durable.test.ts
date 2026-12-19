@@ -120,9 +120,9 @@ function runHarness(
   ) as HarnessResult;
 }
 
-// Сбой доставки будит агента (ADR-0040, W1900): мост кладёт строку пробуждения в inbox
-// системным сообщением владельцу, update_id — диапазон agentWakeUpdateId. Это работа агента,
-// а не апдейт Telegram, и успеет ли мост её забрать до конца сценария — дело гонки.
+// Отказ eve в доставке будит агента (deliver.ts, ADR-0040, W1900): мост кладёт строку
+// пробуждения в inbox системным сообщением, update_id — диапазон agentWakeUpdateId. Это работа
+// агента, а не апдейт Telegram, и успеет ли мост её забрать до конца сценария — дело гонки.
 const WAKE_UPDATE_IDS = 2 ** 52 + 2 ** 33;
 const isAgentWake = (updateId: number) =>
   updateId >= WAKE_UPDATE_IDS && updateId < WAKE_UPDATE_IDS + 2 ** 32;
@@ -1045,21 +1045,12 @@ test("SIGKILL after first core synthetic EIO reconstructs distillation from the 
   const restarted = runHarness("core-distill-eio-restart", dataDir);
   assert.deepEqual(restarted.requestedOffsets, [100, 102]);
   assert.deepEqual(restarted.offset, { offset: 102 });
-  // Не принятая вовремя доставка будит агента (ADR-0040, W1900); успел ли упавший мост
-  // записать строку пробуждения до SIGKILL — дело гонки, поэтому она считается отдельно.
-  const isWake = (text: string) => text.startsWith("[System event:");
-  const wakes = restarted.deliveries.filter((d) =>
-    isWake(d.message?.text ?? ""),
+  assert.equal(restarted.deliveries.length, 1);
+  assert.equal(restarted.deliveries[0]?.callback_query, undefined);
+  assert.match(restarted.deliveries[0]?.message?.text ?? "", /Sergey/u);
+  assert.match(
+    restarted.deliveries[0]?.message?.text ?? "",
+    /Core memory setup/u,
   );
-  const owner = restarted.deliveries.filter(
-    (d) => !isWake(d.message?.text ?? ""),
-  );
-  assert.ok(wakes.length <= 1);
-  for (const wake of wakes)
-    assert.match(wake.message?.text ?? "", /Telegram Bridge/u);
-  assert.equal(owner.length, 1);
-  assert.equal(owner[0]?.callback_query, undefined);
-  assert.match(owner[0]?.message?.text ?? "", /Sergey/u);
-  assert.match(owner[0]?.message?.text ?? "", /Core memory setup/u);
   assert.deepEqual(ownedUpdates(restarted), []);
 });

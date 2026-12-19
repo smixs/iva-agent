@@ -37,7 +37,6 @@ import {
   resolveTelegramBot,
 } from "../../packages/telegram-bots/index.ts";
 import { tr } from "#lib/i18n.ts";
-import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake-store.ts";
 import { traceBridgeQueued } from "#lib/trace.ts";
 import {
   TELEGRAM_CLOSED_SESSION_KIND,
@@ -140,8 +139,15 @@ type DirectDeliveryOptions = {
   now?: () => number;
   trImpl?: (en: string, ru: string) => string;
   logImpl?: (...parts: unknown[]) => void;
-  wakeImpl?: (input: AgentWakeInput) => unknown;
 };
+
+// Сообщения, которые собрал сам мост, а не написал владелец: системные (исходы помощников,
+// отложенные команды, пробуждения агента — update_id от 2^52: helper-outcomes.ts, main.ts,
+// agent-wake-store.ts) и выжимка интервью ядра (отрицательный update_id: menu/core.ts).
+// Просить владельца прислать их ещё раз нельзя — их повторяет durable inbox.
+const SYSTEM_UPDATE_IDS = 2 ** 52;
+const builtByBridge = (updateId: number) =>
+  updateId < 0 || updateId >= SYSTEM_UPDATE_IDS;
 
 async function deliverDirectUpdate(
   update: TelegramQueueUpdate,
@@ -157,7 +163,6 @@ async function deliverDirectUpdate(
     now = Date.now,
     trImpl = tr,
     logImpl = log,
-    wakeImpl = (input) => wakeAgent(input, { dir: alertDataDir }),
   }: DirectDeliveryOptions = {},
 ) {
   // The acceptance wrapper does not cover callback_query dispatch. Keeping this
@@ -197,14 +202,14 @@ async function deliverDirectUpdate(
 
     if (failureNotified) return;
     failureNotified = true;
-    // eve не приняла сообщение: причину — агенту (ADR-0040), владельцу — только шаг (W1900).
-    wakeImpl({
-      key: `telegram-acceptance:${key}`,
-      source: "bridge",
-      where: `Telegram Bridge: eve did not accept a message of chat ${key}`,
-      reason:
-        "the direct delivery to eve was not accepted in time; the owner was asked to send the message again",
-    });
+    if (builtByBridge(update.update_id)) {
+      logImpl(
+        `direct delivery of bridge-built message ${update.update_id} for ${key} was not accepted; the durable inbox retries it`,
+      );
+      return;
+    }
+    // eve не приняла сообщение владельца: только шаг, без текста сбоя (ADR-0040, W1900).
+    // Агента не будим: его пробуждение идёт тем же путём и при той же беде повторило бы сбой.
     try {
       await alertImpl(
         alertDataDir,
