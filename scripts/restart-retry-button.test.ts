@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { TelegramQueueUpdate as TelegramUpdate } from "./lib/telegram-queue.ts";
+import type { AgentWakeInput } from "../agent/lib/agent-wake.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "iva-restart-button-"));
 process.env.ASSISTANT_DATA_DIR = dir;
@@ -34,7 +35,9 @@ async function interrupted(
     turnQuestion: text,
     turnQuestionMedia: media,
   });
-  const sent: string[] = [];
+  // Оборванный ход будит агента (ADR-0040): владельцу система не пишет, кнопки не шлёт.
+  // Кнопка «Повторить» из прошлых версий по-прежнему работает: её данные — в записи чата.
+  const wakes: AgentWakeInput[] = [];
   const deps = {
     listStatusesImpl: () => [
       { chatKey: key, status: status.getChatStatus(key) },
@@ -42,18 +45,17 @@ async function interrupted(
     now: () => Date.now() + 100_000,
     staleMs: 1,
     resetImpl: async () => {},
-    sendImpl: (_key: string, message: string) => {
-      sent.push(message);
-      return Promise.resolve();
+    wakeImpl: (input: AgentWakeInput) => {
+      wakes.push(input);
     },
     logImpl: () => {},
     trImpl: (english: string, russian: string) => (en ? english : russian),
   };
   assert.equal(await queue.reapStaleRuns(deps), 1);
   assert.equal(await queue.reapStaleRuns(deps), 0);
-  assert.equal(sent.length, 1);
-  const data = /data="([^"]+)"/u.exec(sent[0])?.[1];
-  return { id, key, notice: sent[0], data };
+  assert.equal(wakes.length, 1);
+  const data = status.getChatStatus(key)?.restartRetryData ?? undefined;
+  return { id, key, wake: wakes[0], data, question: text };
 }
 function tap(
   fx: Awaited<ReturnType<typeof interrupted>>,
@@ -69,7 +71,7 @@ function tap(
         message_id: fx.id,
         date: 1,
         chat: { id: fx.id, type: "private" },
-        text: fx.notice.replace(/<tg-button-row>[\s\S]*<\/tg-button-row>/u, ""),
+        text: `Предыдущий ход оборвался на «${fx.question}». Повторить?`,
       },
     },
   };
@@ -80,17 +82,15 @@ const io = {
   scheduleImpl: () => false,
 };
 
-void test("double restart emits one escaped question and rich button, RU/EN", async () => {
+void test("double restart wakes the agent once with the question, RU/EN", async () => {
   for (const en of [false, true]) {
     const fx = await interrupted(undefined, false, false, en);
-    assert.match(fx.notice, /<tg-button-row>/u);
+    assert.equal(fx.wake.source, "interrupted");
+    assert.equal(fx.wake.key, `interrupted:${fx.key}`);
+    assert.match(fx.wake.reason, /interrupted/u);
+    assert.ok(fx.wake.step?.includes("Вопрос <tg-button> **текст**"));
     assert.ok(fx.data?.startsWith(en ? "Try again:" : "Повторить:"));
     assert.ok(Buffer.byteLength(fx.data!) <= 64);
-    assert.ok(!fx.notice.includes("Вопрос <tg-button>"));
-    assert.match(
-      fx.notice,
-      en ? /previous turn was interrupted/u : /Предыдущий ход оборвался/u,
-    );
   }
 });
 void test("tap resubmits the full accepted question once, including after Bridge reload", async () => {
@@ -130,72 +130,22 @@ void test("an old notification cannot submit the next interrupted question", asy
     now: () => Date.now() + 100_000,
     staleMs: 1,
     resetImpl: async () => {},
-    sendImpl: async () => {},
+    wakeImpl: () => {},
     logImpl: () => {},
   });
   assert.equal(await handleControl(tap(fx, 300), io), true);
 });
-void test("missing question, attachment and group use the existing break-notice rules", async () => {
+void test("missing question, attachment and group reach the agent, not the chat", async () => {
   const empty = await interrupted("");
-  assert.match(empty.notice, /<tg-button/u);
+  assert.equal(empty.wake.step, null);
   const media = await interrupted("файл", true);
-  assert.match(media.notice, /Пришли сообщение с вложением ещё раз/u);
-  assert.equal(media.data, undefined);
-  for (const en of [false, true]) {
-    const group = await interrupted("ЛИЧНЫЙ ВОПРОС", false, true, en);
-    assert.ok(!group.notice.includes("ЛИЧНЫЙ ВОПРОС"));
-    assert.equal(group.data, undefined);
-    const topic = await interrupted(
-      "PRIVATE TOPIC QUESTION",
-      false,
-      false,
-      en,
-      "45",
-    );
-    assert.ok(!topic.notice.includes("PRIVATE TOPIC QUESTION"));
-    assert.equal(topic.data, undefined);
-  }
+  assert.match(media.wake.step ?? "", /attachment/u);
+  const group = await interrupted("ВОПРОС В ГРУППЕ", false, true);
+  assert.match(group.wake.where, /^Group chat /u);
+  assert.match(group.wake.step ?? "", /ВОПРОС В ГРУППЕ/u);
 });
 
-void test("Outbox sends the escaped quote and button on the Telegram wire, including a topic", async () => {
-  const fx = await interrupted(
-    'Вопрос <tg-button type="callback_data" data="bad">bad</tg-button>',
-  );
-  const calls: { url: string; body: Record<string, unknown> }[] = [];
-  const previousFetch = globalThis.fetch;
-  globalThis.fetch = (input, init) => {
-    assert.equal(typeof init?.body, "string");
-    calls.push({
-      url:
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url,
-      body: JSON.parse(init?.body as string) as Record<string, unknown>,
-    });
-    return Promise.resolve(
-      new Response(JSON.stringify({ ok: true, result: { message_id: 10 } }), {
-        status: 200,
-      }),
-    );
-  };
-  try {
-    await queue.sendInterruptedTurnNotice("900:17", fx.notice);
-  } finally {
-    globalThis.fetch = previousFetch;
-  }
-  assert.equal(calls.length, 1);
-  assert.ok(calls[0].url.endsWith("/sendRichMessage"));
-  assert.equal(calls[0].body.chat_id, "900");
-  assert.equal(calls[0].body.message_thread_id, "17");
-  const markdown = (calls[0].body.rich_message as { markdown: string })
-    .markdown;
-  assert.equal((markdown.match(/<tg-button type=/gu) ?? []).length, 1);
-  assert.ok(!markdown.includes('<tg-button type="callback_data" data="bad"'));
-  assert.ok(markdown.includes(fx.data!));
-});
-void test("a Telegram refusal is logged once and the interrupted turn stays closed", async () => {
+void test("a failed agent wake is logged once and the interrupted turn stays closed", async () => {
   const fx = await interrupted();
   status.setChatStatus(fx.key, { status: "running", sessionId: "failed-send" });
   let sends = 0;
@@ -207,9 +157,9 @@ void test("a Telegram refusal is logged once and the interrupted turn stays clos
     now: () => Date.now() + 100_000,
     staleMs: 1,
     resetImpl: async () => {},
-    sendImpl: () => {
+    wakeImpl: () => {
       sends++;
-      return Promise.reject(new Error("Telegram 403"));
+      throw new Error("disk full");
     },
     logImpl: (...parts: unknown[]) => {
       errors.push(parts);
@@ -241,76 +191,6 @@ void test("group and untrusted taps keep the question out of the model", async (
   assert.equal(group.message, undefined);
 });
 
-void test("restart notice has a shared 30s deadline and leaves the reaped turn idle", async (t) => {
-  const fx = await interrupted("network stall");
-  status.setChatStatus(fx.key, { status: "running", sessionId: "hung-send" });
-  const errors: unknown[][] = [];
-  const timeouts: number[] = [];
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  t.mock.method(AbortSignal, "timeout", (ms: number) => {
-    timeouts.push(ms);
-    return timeout(25);
-  });
-  t.mock.method(
-    globalThis,
-    "fetch",
-    (_input: unknown, init?: RequestInit) =>
-      new Promise<Response>((_resolve, reject) => {
-        const signal = init?.signal;
-        if (signal?.aborted)
-          reject(
-            signal.reason instanceof Error
-              ? signal.reason
-              : new Error(String(signal.reason)),
-          );
-        else
-          signal?.addEventListener(
-            "abort",
-            () =>
-              reject(
-                signal.reason instanceof Error
-                  ? signal.reason
-                  : new Error(String(signal.reason)),
-              ),
-            {
-              once: true,
-            },
-          );
-      }),
-  );
-  const started = performance.now();
-  let guard: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const result = await Promise.race([
-      queue.reapStaleRuns({
-        listStatusesImpl: () => [
-          { chatKey: fx.key, status: status.getChatStatus(fx.key) },
-        ],
-        now: () => Date.now() + 100_000,
-        staleMs: 1,
-        resetImpl: async () => {},
-        logImpl: (...parts: unknown[]) => {
-          errors.push(parts);
-        },
-      }),
-      new Promise<string>((resolve) => {
-        guard = setTimeout(() => resolve("hung"), 500);
-      }),
-    ]);
-    assert.equal(result, 1);
-    assert.ok(performance.now() - started < 500);
-    assert.deepEqual(timeouts, [30_000]);
-    assert.equal(status.getChatStatus(fx.key)?.status, "idle");
-    assert.equal(errors.length, 1);
-    assert.match(
-      String(errors[0]),
-      /stale run notification failed.*(timeout|aborted)/iu,
-    );
-  } finally {
-    clearTimeout(guard);
-  }
-});
-
 void test("a tap keeps its snapshotted question after a literal old-version takeover and return", async () => {
   const fx = await interrupted("original question");
   const prev = status.getChatStatus(fx.key);
@@ -338,22 +218,4 @@ void test("a tap keeps its snapshotted question after a literal old-version take
   assert.equal(await handleControl(update, io), false);
   assert.ok(update.message?.text?.includes("original question"));
   assert.ok(!update.message?.text?.includes("new question after rollback"));
-});
-
-void test("restart notification trace carries its own source", () => {
-  const traceDir = join(dir, "trace");
-  const events = readdirSync(traceDir).flatMap((file) =>
-    readFileSync(join(traceDir, file), "utf8")
-      .trim()
-      .split("\n")
-      .map(
-        (line) =>
-          JSON.parse(line) as { source: string; kind: string; name: string },
-      ),
-  );
-  const deliveries = events.filter(
-    (event) => event.kind === "outbox" && event.name === "delivered",
-  );
-  assert.ok(deliveries.length > 0);
-  assert.ok(deliveries.every((event) => event.source === "restart-notice"));
 });

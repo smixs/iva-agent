@@ -43,7 +43,7 @@ const at = (hh: number, mm = 0, days = 0) =>
 const DAY = "2026-10-05";
 
 for (const english of [false, true])
-  test(`empty-response turn.failed gives a readable Insight failure, English=${english}`, async () => {
+  test(`empty-response turn.failed hands a readable Insight failure to the agent, English=${english}`, async () => {
     const { reminderFromEvents } =
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness();
@@ -60,12 +60,13 @@ for (const english of [false, true])
       { type: "session.waiting" },
     ]);
     assert.equal(await runProactiveTick(at(11, 30), h.deps), 0);
-    assert.deepEqual(h.sent, [
+    assert.deepEqual(h.sent, []);
+    assert.deepEqual(h.wakes, [
       {
-        source: "insight",
-        part: english
-          ? "The review was not prepared — outcome not received: the turn failed: localized upstream failure."
-          : "Обзор не собран — итог не получен: ход упал: localized upstream failure.",
+        key: "proactive:insight",
+        reason: english
+          ? "the turn failed: localized upstream failure"
+          : "ход упал: localized upstream failure",
       },
     ]);
     assert.equal(readState(h).insight?.draft, "");
@@ -88,6 +89,8 @@ type Harness = {
   readonly prompts: string[];
   readonly sent: { part: string; source: string }[];
   readonly logs: string[];
+  /** Пробуждения агента (ADR-0040): несобранный обзор идёт сюда, а не в `sent`. */
+  readonly wakes: Array<{ key: string; reason: string }>;
   readonly installed: Set<string>;
   reply: ReminderTurn | Error;
   sendResult: { ok: boolean; error: string } | Error;
@@ -120,6 +123,7 @@ function harness(): Harness {
     prompts: [],
     sent: [],
     logs: [],
+    wakes: [],
     installed: new Set(),
     reply: turn(found("count-receipts")),
     sendResult: { ok: true, error: "" },
@@ -171,6 +175,10 @@ function harness(): Harness {
         : writeProactiveState(path, state);
     },
     log: (line) => h.logs.push(line),
+    wake: (input) => {
+      h.wakes.push({ key: input.key, reason: input.reason });
+      return "wake-id";
+    },
   };
   return h;
 }
@@ -278,16 +286,10 @@ test("6. the claim not written: no turn, exit 1; a failed turn exits 0, logs and
     assert.equal(insights(f).length, 1);
     const failed = reply instanceof Error || (typeof reply === "object" && "status" in reply && reply.status === "failed");
     const cause = reply instanceof Error ? "502" : "x";
+    assert.deepEqual(f.sent, []);
     assert.deepEqual(
-      f.sent,
-      failed
-        ? [
-            {
-              part: `Обзор не собран — итог не получен: ход упал: ${cause}.`,
-              source: "insight",
-            },
-          ]
-        : [],
+      f.wakes.map((w) => w.reason),
+      failed ? [`ход упал: ${cause}`] : [],
     );
   }
 });
@@ -853,7 +855,7 @@ test(`(10) any button data: every delivered Insight gets a non-empty draft, a na
 });
 
 for (const english of [false, true])
-  test(`r339 insight failure cause reaches the owner, English=${english}`, async () => {
+  test(`r339 insight failure cause reaches the agent, English=${english}`, async () => {
     const { failedModelEvents, reminderFromEvents } =
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness();
@@ -861,12 +863,9 @@ for (const english of [false, true])
     await seed(h);
     h.reply = await reminderFromEvents(failedModelEvents());
     assert.equal(await runProactiveTick(at(11, 30), h.deps), 0);
+    assert.deepEqual(h.sent, []);
     assert.deepEqual(
-      h.sent.map((s) => s.part),
-      [
-        english
-          ? "The review was not prepared — outcome not received: the turn failed: upstream failure."
-          : "Обзор не собран — итог не получен: ход упал: upstream failure.",
-      ],
+      h.wakes.map((w) => w.reason),
+      [english ? "the turn failed: upstream failure" : "ход упал: upstream failure"],
     );
   });

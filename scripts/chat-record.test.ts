@@ -59,7 +59,7 @@ const reap = (chatKey: string, at: number) =>
     listStatusesImpl: () => [{ chatKey, status: getChatStatus(chatKey) }],
     now: () => at,
     resetImpl: () => Promise.resolve(),
-    sendImpl: () => Promise.resolve(),
+    wakeImpl: () => undefined,
     inFlight: new Map(),
     logImpl: () => {},
   });

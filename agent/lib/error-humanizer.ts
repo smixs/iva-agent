@@ -305,24 +305,6 @@ function midAnswerText(situation: Situation): ProviderErrorText {
   };
 }
 
-/** Перезапуск: тот же вопрос, кнопка и просьба о вложении, что при обрыве связи. */
-export function interruptedTurnText(input: {
-  question?: string;
-  media: boolean;
-  group: boolean;
-  data: string;
-}): ProviderErrorText {
-  const situation = { ...input, question: input.question ?? "" };
-  const to = answerTarget(situation);
-  const ask = input.group
-    ? { en: " Send it again.", ru: " Пришли его ещё раз." }
-    : midAnswerAsk(situation, input.data);
-  return {
-    en: `The previous turn was interrupted${to.en}.${ask.en}`,
-    ru: `Предыдущий ход оборвался${to.ru}.${ask.ru}`,
-  };
-}
-
 // Молчание, которое повторяется из хода в ход одного разговора, лечит только /new (#284:
 // OpenCode Go в длинной сессии). Счётчика нет: владелец сам помнит, было ли так уже.
 function silentText({ name, details }: Situation): ProviderErrorText {

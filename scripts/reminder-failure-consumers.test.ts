@@ -88,7 +88,7 @@ void test("recoverable turn failure returns its reason instead of intermediate t
 });
 
 for (const id of ["r-failure", "signal-failure"]) {
-  void test(`${id} sends the reminder fallback and records the turn failure`, async () => {
+  void test(`${id} wakes the agent instead of a fallback and records the turn failure`, async () => {
     const text = "Ожидаемое напоминание";
     await add({
       id,
@@ -98,6 +98,7 @@ for (const id of ["r-failure", "signal-failure"]) {
     });
     await fireDue(now, 10);
     const sent: string[] = [];
+    const wakes: Array<{ key: string; reason: string }> = [];
     const exit = await runReminderFire(id, {
       env: {
         TELEGRAM_BOT_TOKEN: "fixture",
@@ -111,16 +112,22 @@ for (const id of ["r-failure", "signal-failure"]) {
       },
       translator: async () => tr,
       log: () => {},
+      wake: (input) => {
+        wakes.push({ key: input.key, reason: input.reason });
+        return "wake-id";
+      },
     });
     assert.equal(exit, 0);
-    // Reminder отдаёт прямую строку «итог не получен», Signal сохраняет текст данных плагина.
-    assert.deepEqual(sent, [
-      id.startsWith("signal-")
-        ? `${text}\n\nНе выполнено: ход упал: ${failure}.`
-        : `Напоминание ${id}: итог не получен — ход упал: ${failure}.`,
+    // ADR-0040: ни строки «итог не получен», ни промежуточного ответа — причину получает агент.
+    assert.deepEqual(sent, []);
+    assert.deepEqual(wakes, [
+      {
+        key: `${id.startsWith("signal-") ? "signal" : "reminder"}:${id}`,
+        reason: `ход упал: ${failure}`,
+      },
     ]);
     const row = (await list()).find((row) => row.id === id);
-    assert.equal(row?.delivered, true); // The fallback itself was delivered.
+    assert.equal(row?.delivered, false);
     assert.equal(row?.error, `agent turn failed: ${failure}`);
   });
 }
@@ -163,7 +170,7 @@ void test("Alert records a failed wake and sends no intermediate answer", async 
 });
 
 for (const kind of ["watch", "brief", "insight"] as const) {
-  void test(`${kind} reports failure with its cause and sends no intermediate answer`, async () => {
+  void test(`${kind} hands the failure cause to the agent and sends no intermediate answer`, async () => {
     const dir = join(root, kind);
     mkdirSync(dir);
     const statePath = join(dir, "proactive.json");
@@ -171,6 +178,7 @@ for (const kind of ["watch", "brief", "insight"] as const) {
     const sent: string[] = [];
     const turns: string[] = [];
     const logs: string[] = [];
+    const wakes: string[] = [];
     const code = await runProactiveTick(now, {
       config: () => ({
         ...PROACTIVE_DEFAULTS,
@@ -210,11 +218,14 @@ for (const kind of ["watch", "brief", "insight"] as const) {
       log: (line) => {
         logs.push(line);
       },
+      wake: (input) => {
+        wakes.push(input.reason);
+        return "wake-id";
+      },
     });
     assert.deepEqual(turns, [kind]);
-    assert.deepEqual(sent, [
-      `Обзор не собран — итог не получен: ход упал: ${failure}.`,
-    ]);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(wakes, [`ход упал: ${failure}`]);
     assert.equal(code, kind === "insight" ? 0 : 1);
     assert.ok(logs.some((line) => line.includes(failure)));
   });

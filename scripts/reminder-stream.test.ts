@@ -2,7 +2,7 @@
 // Обратные тесты REMINDER-STREAM (T2489, R292, D4849, W1078):
 // P1: ход напоминания с открытым потоком /eve/v1/session/:id/stream без событий turn.*/session.*:
 //     когда сервер по запросу состояния говорит, что ход не идёт или сессии нет, бегун закрывает
-//     поток и ход кончается отказом «итог не получен — <причина словами>».
+//     поток и ход кончается отказом с причиной словами; её получает агент (ADR-0040), не владелец.
 // P2: прежний ход того же напоминания ещё жив (сервер говорит running): на следующем тике этого
 //     напоминания владелец получает ровно одну строку «прошлый ход идёт N минут, /stop снимет»,
 //     ход не обрывается и не дублируется.
@@ -241,7 +241,7 @@ export default eveChannel({
 
 // ─── P1b: залипший открытый поток + сервер говорит idle -> бегун закрывает поток ─
 
-void test("P1b: открытый поток без событий + сервер говорит idle -> поток закрыт, «итог не получен»", async () => {
+void test("P1b: открытый поток без событий + сервер говорит idle -> поток закрыт, причина у агента", async () => {
   const mock = await startMockEveServer({
     sessionId: "sess-p1-idle",
     snapshotStatus: () => ({
@@ -259,6 +259,7 @@ void test("P1b: открытый поток без событий + сервер
     await fireDue(NOW, 10);
 
     const sent: string[] = [];
+    const wakes: string[] = [];
     const firePromise = runReminderFire("r-p1-idle", {
       env: {
         TELEGRAM_BOT_TOKEN: "bot-token",
@@ -272,6 +273,10 @@ void test("P1b: открытый поток без событий + сервер
       send: async (_bot, _chat, text) => {
         sent.push(String(text));
         return { ok: true, fellBack: false, error: "" };
+      },
+      wake: (input) => {
+        wakes.push(input.reason);
+        return "wake-id";
       },
     });
 
@@ -288,11 +293,11 @@ void test("P1b: открытый поток без событий + сервер
     await withTimeout(mock.streamClosed, 1_000, "HTTP stream to be closed");
     assert.equal(mock.isStreamClosed(), true, "бегун обязан закрыть поток");
     assert.ok(mock.snapshotHits() >= 1, "должен спросить состояние у сервера");
-    assert.equal(sent.length, 1);
-    assert.match(sent[0] ?? "", /^Напоминание r-p1-idle: итог не получен — /u);
-    assert.match(sent[0] ?? "", /ход на сервере уже не идёт/iu);
+    assert.deepEqual(sent, []);
+    assert.equal(wakes.length, 1);
+    assert.match(wakes[0] ?? "", /ход на сервере уже не идёт/iu);
     const [row] = await list();
-    assert.equal(row?.delivered, true);
+    assert.equal(row?.delivered, false);
     assert.match(String(row?.error), /turn is not running on the server/u);
   } finally {
     await mock.close();
@@ -301,7 +306,7 @@ void test("P1b: открытый поток без событий + сервер
 
 // ─── P1c: залипший открытый поток + сервер говорит 404 (сессии нет) ──────────
 
-void test("P1c: открытый поток без событий + сервер говорит 404 -> поток закрыт, «итог не получен»", async () => {
+void test("P1c: открытый поток без событий + сервер говорит 404 -> поток закрыт, причина у агента", async () => {
   const mock = await startMockEveServer({
     sessionId: "sess-p1-404",
     snapshotStatus: () => ({ http: 404, body: "not found" }),
@@ -316,6 +321,7 @@ void test("P1c: открытый поток без событий + сервер
     await fireDue(NOW, 10);
 
     const sent: string[] = [];
+    const wakes: string[] = [];
     const listeners = new Set<() => void>();
     const firePromise = runReminderFire("r-p1-404", {
       env: {
@@ -339,6 +345,10 @@ void test("P1c: открытый поток без событий + сервер
         sent.push(String(text));
         return { ok: true, fellBack: false, error: "" };
       },
+      wake: (input) => {
+        wakes.push(input.reason);
+        return "wake-id";
+      },
     });
 
     await withTimeout(mock.streamOpened, 2_000, "stream to open");
@@ -352,11 +362,11 @@ void test("P1c: открытый поток без событий + сервер
     assert.equal(code, 0);
     await withTimeout(mock.streamClosed, 1_000, "HTTP stream to be closed");
     assert.equal(mock.isStreamClosed(), true);
-    assert.equal(sent.length, 1);
-    assert.match(sent[0] ?? "", /^Напоминание r-p1-404: итог не получен — /u);
-    assert.match(sent[0] ?? "", /сессии больше нет на сервере/iu);
+    assert.deepEqual(sent, []);
+    assert.equal(wakes.length, 1);
+    assert.match(wakes[0] ?? "", /сессии больше нет на сервере/iu);
     const [row] = await list();
-    assert.equal(row?.delivered, true);
+    assert.equal(row?.delivered, false);
     assert.match(String(row?.error), /session not found on the server/u);
   } finally {
     await mock.close();

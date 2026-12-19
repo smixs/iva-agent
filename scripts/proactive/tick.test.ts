@@ -48,7 +48,7 @@ const DAY = "2026-10-05";
 const noBirthdays: NonNullable<TickDeps["birthdays"]> = () =>
   Promise.resolve({ status: "not-connected", items: [] });
 
-test("empty-response turn.failed tells the owner the Watch failure cause", async () => {
+test("empty-response turn.failed hands the Watch failure cause to the agent", async () => {
   const { reminderFromEvents } =
     await import("../fixtures/reminder-events.test-fixture.ts");
   const h = harness();
@@ -65,8 +65,13 @@ test("empty-response turn.failed tells the owner the Watch failure cause", async
     { type: "session.waiting" },
   ]);
   assert.equal(await runProactiveTick(NOON, h.deps), 1);
-  assert.deepEqual(h.sent, [
-    "Обзор не собран — итог не получен: ход упал: The model did not return a response.",
+  assert.deepEqual(h.sent, []);
+  assert.deepEqual(h.wakes, [
+    {
+      key: "proactive:watch",
+      source: "watch",
+      reason: "ход упал: The model did not return a response",
+    },
   ]);
   assert.ok(
     h.logs.includes(
@@ -81,6 +86,8 @@ type Harness = {
   readonly prompts: string[];
   readonly sent: string[];
   readonly logs: string[];
+  /** Пробуждения агента (ADR-0040): сбой хода идёт сюда, а не в `sent`. */
+  readonly wakes: Array<{ key: string; source: string; reason: string }>;
   tg: SourceResult;
   mail: SourceResult;
   reply: ReminderTurn | Error;
@@ -96,6 +103,7 @@ function harness(overrides: Partial<TickDeps> = {}): Harness {
     prompts: [],
     sent: [],
     logs: [],
+    wakes: [],
     tg: { items: [], error: null },
     mail: { items: [], error: null },
     reply: turn("Иван ждёт ответа."),
@@ -140,6 +148,10 @@ function harness(overrides: Partial<TickDeps> = {}): Harness {
     translate: () =>
       Promise.resolve((_english: string, russian: string) => russian),
     log: (line) => h.logs.push(line),
+    wake: (input) => {
+      h.wakes.push({ key: input.key, source: input.source, reason: input.reason });
+      return "wake-id";
+    },
     ...overrides,
   };
   return h;
@@ -265,7 +277,7 @@ test("Watch sends the part when the recheck returns an error or throws", async (
   }
 });
 
-test("Watch keeps unmarked, unknown and check parts, strips markers and still tells every failure", async () => {
+test("Watch keeps unmarked, unknown and check parts, strips markers and hands an unnamed failure to the agent", async () => {
   const h = harness();
   const failure: WatchItem = {
     key: "failure:backup.service",
@@ -306,8 +318,11 @@ test("Watch keeps unmarked, unknown and check parts, strips markers and still te
     "Без метки.",
     "Чужой ключ.",
     "Почта недоступна.",
-    "backup failed",
   ]);
+  assert.deepEqual(
+    h.wakes.map((w) => [w.source, w.reason]),
+    [["watch", "backup failed"]],
+  );
   assert.equal(
     h.checks,
     3,
@@ -667,17 +682,21 @@ for (const [name, reply] of [
   ["throws", new Error("no activity for 180000ms")],
   ["fails", turn("provider down", "failed")],
 ] as const)
-  test(`the model turn ${name}: the cause is sent, the run fails, the items stay reported`, async () => {
+  test(`the model turn ${name}: the cause goes to the agent, the run fails, the items stay reported`, async () => {
     const h = harness();
     writeState(h, staleSeen(chat(1, 1)));
     h.tg = { items: [chat(1, 1)], error: null };
     h.reply = reply;
     assert.equal(await runProactiveTick(NOON, h.deps), 1);
-    assert.deepEqual(h.sent, [
-      name === "throws"
-        ? "Обзор не собран — итог не получен: ход молчал слишком долго."
-        : "Обзор не собран — итог не получен: ход упал: provider down.",
-    ]);
+    assert.deepEqual(h.sent, []);
+    assert.deepEqual(
+      h.wakes.map((w) => w.reason),
+      [
+        name === "throws"
+          ? "ход молчал слишком долго"
+          : "ход упал: provider down",
+      ],
+    );
     assert.equal(readState(h).seen["tg:1"]?.reported, true);
     assert.ok(h.logs.some((l) => /watch turn failed/u.test(l)));
   });
@@ -967,8 +986,13 @@ test(
     assert.deepEqual(kinds, ["brief"], "Watch did not wake the model");
     assert.equal(h.checks, 0, "Watch did not even check its sources");
     assert.ok(h.logs.includes(`proactive: brief turn failed: ${DEADLINE}`));
-    assert.deepEqual(h.sent, [
-      "Обзор не собран — итог не получен: ход не уложился в срок.",
+    assert.deepEqual(h.sent, []);
+    assert.deepEqual(h.wakes, [
+      {
+        key: "proactive:brief",
+        source: "brief",
+        reason: "ход не уложился в срок",
+      },
     ]);
   },
 );
@@ -1384,7 +1408,7 @@ test(`spentToday equals a hand filter: today in the owner's zone and a kind of w
 });
 
 for (const english of [false, true])
-  test(`r339 watch failure cause reaches the owner, English=${english}`, async () => {
+  test(`r339 watch failure cause reaches the agent, English=${english}`, async () => {
     const { failedModelEvents, reminderFromEvents } =
       await import("../fixtures/reminder-events.test-fixture.ts");
     const h = harness({
@@ -1395,11 +1419,11 @@ for (const english of [false, true])
     h.tg = { items: [chat(1, 1)], error: null };
     h.reply = await reminderFromEvents(failedModelEvents());
     assert.equal(await runProactiveTick(NOON, h.deps), 1);
-    assert.deepEqual(h.sent, [
-      english
-        ? "The review was not prepared — outcome not received: the turn failed: upstream failure."
-        : "Обзор не собран — итог не получен: ход упал: upstream failure.",
-    ]);
+    assert.deepEqual(h.sent, []);
+    assert.deepEqual(
+      h.wakes.map((w) => w.reason),
+      [english ? "the turn failed: upstream failure" : "ход упал: upstream failure"],
+    );
   });
 
 test("Watch prompt carries the group message, topic and username from the source", async () => {

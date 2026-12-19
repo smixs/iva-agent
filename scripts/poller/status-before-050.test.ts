@@ -82,7 +82,7 @@ const reap = () =>
     now: () => 10_000_000,
     inFlight: new Map(),
     resetImpl: async () => {},
-    sendImpl: async () => {},
+    wakeImpl: () => {},
   });
 
 beforeEach(() => {

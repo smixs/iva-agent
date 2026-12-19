@@ -321,7 +321,7 @@ test("an Alert that throws does not fail the flip and the userbot stays off", as
       });
       assert.equal(
         reports.filter(
-          (line) => line === "could not tell you in Telegram about the userbot",
+          (line) => line === "could not hand Iva the problem with the userbot",
         ).length,
         1,
       );

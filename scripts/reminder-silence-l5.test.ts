@@ -4,8 +4,8 @@
 // P1: ход напоминания с ожиданием 240 с (и дольше) без событий в потоке не обрывается и доводит итог.
 // P2 (D4849): сторожа тишины нет; сбой или зависание видны по закрытию потока или ошибке agy — ход
 //     завершается с причиной (без угадывания по тишине).
-// P3: при обрыве или сбое без ответа fire.ts и proactive шлют владельцу прямую строку «итог не получен»
-//     с причиной словами, а не сырой текст напоминания.
+// P3: при обрыве или сбое без ответа fire.ts и proactive владельцу ничего не шлют (ADR-0040): агент
+//     получает строку пробуждения с причиной словами; сырой текст напоминания владельцу не идёт.
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
 import {
@@ -311,9 +311,9 @@ export default eveChannel({
   },
 );
 
-// ─── P3: Обрыв виден прямо — «итог не получен», не сырой текст напоминания ──
+// ─── P3: Обрыв виден агенту — причина словами; владельцу система не пишет ──
 
-void test("P3a: fire.ts при обрыве потока или сбое agy шлёт «итог не получен» с причиной словами, а не сырой текст", async () => {
+void test("P3a: fire.ts при обрыве потока или сбое agy будит агента с причиной словами, владельцу ничего", async () => {
   const caseDir = mkdtempSync(join(root, "p3-fire-"));
   process.env.ASSISTANT_DATA_DIR = caseDir;
   const rawPrompt =
@@ -327,6 +327,7 @@ void test("P3a: fire.ts при обрыве потока или сбое agy ш�
   await fireDue(NOW, 10);
 
   const sentRu: string[] = [];
+  const wakesRu: Array<{ where: string; reason: string }> = [];
   const codeRu = await runReminderFire("r-e53a1d", {
     env: {
       TELEGRAM_BOT_TOKEN: "bot-token",
@@ -349,19 +350,25 @@ void test("P3a: fire.ts при обрыве потока или сбое agy ш�
       sentRu.push(String(text));
       return { ok: true, fellBack: false, error: "" };
     },
+    wake: (input) => {
+      wakesRu.push({ where: input.where, reason: input.reason });
+      return "wake-id";
+    },
   });
   assert.equal(codeRu, 0);
-  assert.equal(sentRu.length, 1);
-  assert.match(sentRu[0] ?? "", /итог не получен/iu);
-  assert.match(sentRu[0] ?? "", /r-e53a1d/u);
-  assert.match(sentRu[0] ?? "", /поток событий кончился до конца хода/iu);
-  assert.doesNotMatch(
-    sentRu[0] ?? "",
-    /Собери утреннюю сводку по лидам/u,
-    "сырой текст задания напоминания не должен уходить владельцу под видом отчёта",
+  assert.deepEqual(
+    sentRu,
+    [],
+    "ни сырого текста задания, ни строки об ошибке владельцу",
+  );
+  assert.equal(wakesRu.length, 1);
+  assert.match(wakesRu[0]?.where ?? "", /r-e53a1d/u);
+  assert.match(
+    wakesRu[0]?.reason ?? "",
+    /поток событий кончился до конца хода/iu,
   );
   const [row] = await list();
-  assert.equal(row?.delivered, true);
+  assert.equal(row?.delivered, false);
   assert.match(String(row?.error), /stream ended without a session boundary/u);
 
   // То же на английском языке владельца при ошибке agy (исключение из runTurn)
@@ -373,6 +380,7 @@ void test("P3a: fire.ts при обрыве потока или сбое agy ш�
   });
   await fireDue(NOW, 10);
   const sentEn: string[] = [];
+  const wakesEn: string[] = [];
   const codeEn = await runReminderFire("r-e53a1d-en", {
     env: {
       TELEGRAM_BOT_TOKEN: "bot-token",
@@ -389,19 +397,23 @@ void test("P3a: fire.ts при обрыве потока или сбое agy ш�
       sentEn.push(String(text));
       return { ok: true, fellBack: false, error: "" };
     },
+    wake: (input) => {
+      wakesEn.push(input.reason);
+      return "wake-id";
+    },
   });
   assert.equal(codeEn, 0);
-  assert.equal(sentEn.length, 1);
-  assert.match(sentEn[0] ?? "", /outcome not received/iu);
-  assert.match(sentEn[0] ?? "", /Antigravity ACP exited with code 1/u);
-  assert.doesNotMatch(sentEn[0] ?? "", /Собери утреннюю сводку по лидам/u);
+  assert.deepEqual(sentEn, []);
+  assert.equal(wakesEn.length, 1);
+  assert.match(wakesEn[0] ?? "", /Antigravity ACP exited with code 1/u);
 });
 
-void test("P3b: proactive при обрыве потока шлёт владельцу прямую строку «итог не получен» с причиной словами", async () => {
+void test("P3b: proactive при обрыве потока будит агента с причиной словами, владельцу ничего", async () => {
   const dir = mkdtempSync(join(root, "p3-proactive-"));
   const statePath = join(dir, "proactive.json");
   writeFileSync(statePath, JSON.stringify(initialState(NOW - 3_600_000)));
   const sent: string[] = [];
+  const wakes: string[] = [];
   const code = await runProactiveTick(NOW, {
     config: () => ({
       ...PROACTIVE_DEFAULTS,
@@ -426,9 +438,13 @@ void test("P3b: proactive при обрыве потока шлёт владел
     },
     translate: async () => RU,
     log: () => {},
+    wake: (input) => {
+      wakes.push(input.reason);
+      return "wake-id";
+    },
   });
   assert.equal(code, 1);
-  assert.equal(sent.length, 1);
-  assert.match(sent[0] ?? "", /итог не получен/iu);
-  assert.match(sent[0] ?? "", /поток событий кончился до конца хода/iu);
+  assert.deepEqual(sent, []);
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0] ?? "", /поток событий кончился до конца хода/iu);
 });

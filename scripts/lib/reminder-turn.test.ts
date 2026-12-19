@@ -1103,3 +1103,88 @@ void test("reminder prompt separates Outbox auto-delivery from Owner action auth
     /Reading Telegram with the read-only tools of telegram-userbot/u,
   );
 });
+
+// r-19bedf (19.12.2026): скрипт афиши шёл дольше 300 с, поток событий молчал, fetch в Node
+// рвал его словом «terminated», и ход напоминания падал, хотя модель ещё работала. Обрыв
+// потока при живом ходе — не конец хода: исход берётся у сервера опросом состояния.
+type Snapshot = { status: string; events?: TurnStreamEvent[] } | null;
+function brokenStreamTurn(
+  statuses: Snapshot[],
+  fail?: () => Promise<Snapshot>,
+) {
+  const asked: number[] = [];
+  const resets: string[] = [];
+  const response = Object.assign(
+    (async function* (): AsyncGenerator<TurnStreamEvent> {
+      yield { type: "turn.started", data: { turnId: "turn-afisha" } };
+      await Promise.resolve();
+      throw new TypeError("terminated");
+    })(),
+    { cancel: () => Promise.resolve(), sessionId: "sess-afisha" },
+  );
+  const client: ReminderClient = {
+    sessions: {
+      create: () =>
+        Promise.resolve({
+          response,
+          session: {
+            send: () => Promise.resolve(),
+            cancel: () => Promise.resolve({ status: "no_active_turn" }),
+            reset: ({ reason }) => {
+              resets.push(reason);
+              return Promise.resolve();
+            },
+            status: () => {
+              asked.push(asked.length);
+              if (fail) return fail();
+              const next = statuses[Math.min(asked.length - 1, statuses.length - 1)];
+              return Promise.resolve(next ?? null);
+            },
+          },
+        }),
+    },
+  };
+  return { createClient: () => Promise.resolve(client), asked, resets };
+}
+
+void test("r-19bedf: a broken event stream does not end a live turn; its outcome comes from the server", async () => {
+  const answer = "Афиша Чайханы готова: 12 событий на выходные.";
+  const spy = brokenStreamTurn([
+    { status: "running" },
+    { status: "running" },
+    {
+      status: "idle",
+      events: [
+        { type: "message.completed", data: { message: answer } },
+        {
+          type: "turn.completed",
+          data: { outcome: outcomeFromFinalText(answer) },
+        },
+      ],
+    },
+  ]);
+  const { watch, calls } = watchSpy();
+  const turn = await runReminderTurn("afisha", OPTIONS, {
+    createClient: spy.createClient,
+    watch,
+    log: () => {},
+    lostPollMs: 5,
+  });
+  assert.notEqual(turn.status, "failed");
+  assert.equal(turn.message, answer);
+  assert.equal(spy.asked.length, 3, "the runner kept asking while the turn ran");
+  assert.ok(calls.pulsed.length >= 2, "the chat kept seeing the live turn");
+});
+
+void test("r-19bedf: a broken stream whose server stops answering still ends the turn with the stream error", async () => {
+  const spy = brokenStreamTurn([], () => Promise.reject(new Error("ECONNREFUSED")));
+  const error = await failureOf(
+    runReminderTurn("afisha", OPTIONS, {
+      createClient: spy.createClient,
+      log: () => {},
+      lostPollMs: 1,
+    }),
+  );
+  assert.match(String(error), /terminated/u);
+  assert.equal(spy.asked.length, 4, "four failed status checks end the wait");
+});

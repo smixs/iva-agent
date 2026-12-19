@@ -513,6 +513,8 @@ class World {
   readonly starting = new Set<string>();
   readonly wire: Wire[] = [];
   readonly sent: { tick: number; part: string }[] = [];
+  /** Пробуждения агента (ADR-0040): сбой, о котором модель не сказала, уходит сюда. */
+  readonly woken: { tick: number; reason: string }[] = [];
   readonly turns: {
     tick: number;
     prompt: string;
@@ -737,6 +739,10 @@ class World {
           : Promise.reject(new Error("ENOSPC: no space left on device"));
       },
       log: (line) => this.logs.push(line),
+      wake: (input) => {
+        this.woken.push({ tick: this.tick, reason: input.reason });
+        return "wake-id";
+      },
     };
   }
 
@@ -827,7 +833,10 @@ async function runSeries(s: Series, checks: Checks): Promise<void> {
   await checks.end?.(w);
 }
 
-/** (3) Запись дросселя и «сообщён» у сбоя — только после доставленной строки о нём в этом тике. */
+/**
+ * (3) Запись дросселя и «сообщён» у сбоя — только после доставленной строки о нём в этом тике
+ * или пробуждения агента, которое его называет (ADR-0040: системой владельцу сбой не идёт).
+ */
 function failureTold(
   w: World,
   {
@@ -835,9 +844,10 @@ function failureTold(
     after,
   }: { before: ProactiveState | null; after: ProactiveState | null },
 ) {
-  const delivered = w.wire
-    .filter((m) => m.tick === w.tick && m.accepted)
-    .map((m) => decoded(m.text));
+  const delivered = [
+    ...w.wire.filter((m) => m.tick === w.tick && m.accepted).map((m) => decoded(m.text)),
+    ...w.woken.filter((x) => x.tick === w.tick).map((x) => x.reason),
+  ];
   const told = (key: string) =>
     delivered.some((text) => text.includes(unitOf(key)));
   for (const { key } of w.recorded.filter((r) => r.tick === w.tick))
@@ -903,9 +913,10 @@ async function calmTick(w: World): Promise<void> {
     0,
     `(3) the calm tick failed: ${w.logs.slice(-3).join(" | ")}`,
   );
-  const delivered = w.wire
-    .filter((m) => m.tick === w.tick && m.accepted)
-    .map((m) => decoded(m.text));
+  const delivered = [
+    ...w.wire.filter((m) => m.tick === w.tick && m.accepted).map((m) => decoded(m.text)),
+    ...w.woken.filter((x) => x.tick === w.tick).map((x) => x.reason),
+  ];
   for (const key of pending)
     assert.ok(
       w.throttled(key) && delivered.some((text) => text.includes(unitOf(key))),

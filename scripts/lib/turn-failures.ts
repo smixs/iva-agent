@@ -129,6 +129,8 @@ function reasonText(kind: string, name: string, data: Line): string {
   if (kind === "reminder" && name === "preflight_failed")
     return text(data.reason) || text(data.error);
   if (kind === "inbound" && name === "media.failed") return text(data.reason);
+  // Ошибка, отданная агенту пробуждением (ADR-0040): причина — в `reason`.
+  if (kind === "agent") return text(data.reason) || text(data.error);
   // Текст ошибки — в журнале команды, он и есть причина для разбора.
   if (kind === "deferred" && name === "failed")
     return text(data.log) ? `log ${text(data.log)}` : "";
@@ -188,6 +190,24 @@ const CAUSES: Readonly<Record<string, (data: Line) => Cause | null>> = {
     kind: label(
       data.timedOut === true ? "timeout" : text(data.stage) || "failed",
     ),
+  }),
+  // Ошибка без живого хода, отданная агенту пробуждением (ADR-0040). Упавший ход чата уже
+  // посчитан своим `eve.turn.failed`, второй раз его не считаем.
+  "agent.error": (data) =>
+    text(data.source) === "turn"
+      ? null
+      : {
+          where: label(text(data.key) || "agent"),
+          kind: "error",
+        },
+  // Агента так и не разбудили: сутки повторов или лимит ключа. Это и есть сбой для разбора.
+  "agent.wake_exhausted": (data) => ({
+    where: label(text(data.key) || "agent"),
+    kind: "wake exhausted",
+  }),
+  "agent.wake_suppressed": (data) => ({
+    where: label(text(data.key) || "agent"),
+    kind: "wake suppressed",
   }),
   "deferred.failed": (data) => ({
     where: label(

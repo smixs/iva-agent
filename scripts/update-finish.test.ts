@@ -32,6 +32,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { noticeTranslator, userbotOffAlert } from "./lib/notice-policy.ts";
+import { listAgentWakes } from "#lib/agent-wake.ts";
 import fc from "fast-check";
 import { mcpProxyUnitBody, pluginServiceUnitBody } from "./lib/plugin-units.ts";
 import { layoutFor } from "./lib/version-store.ts";
@@ -723,9 +724,13 @@ test("one Alert names every plugin the build switched off", async (t) => {
   assert.match(sent[0], /other/u);
 });
 
-test("without a chat the reason stays in the update output and nothing is throttled", async (t) => {
+// ADR-0040: без шва отправки Alert уходит агенту этой установки строкой пробуждения, не в чат.
+test("without a seam the Alert becomes the agent's wake row and is throttled", async (t) => {
   const layout = installationWithChat(t, "AGENT_LANGUAGE=en\n");
   const said: string[] = [];
+  const fetched = t.mock.method(globalThis, "fetch", () =>
+    Promise.resolve(new Response("{}", { status: 200 })),
+  );
 
   await alertOwnerAboutPlugins(layout, [refused("aaa")], (message) =>
     said.push(message),
@@ -733,8 +738,12 @@ test("without a chat the reason stays in the update output and nothing is thrott
 
   assert.equal(said.length, 1);
   assert.match(said[0], /trace/u);
-  // Ничего не отправлено — и дроссель не отмечен: настроят чат, Alert придёт сразу.
-  assert.equal(existsSync(join(layout.data, "alert-state.json")), false);
+  assert.equal(fetched.mock.callCount(), 0, "nothing goes to Telegram");
+  const wakes = listAgentWakes(layout.data);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0]?.source, "update");
+  assert.match(wakes[0]?.reason ?? "", /trace/u);
+  assert.equal(existsSync(join(layout.data, "alert-state.json")), true);
 });
 
 test("an Alert that could not be sent says so and is not remembered", async (t) => {
@@ -748,7 +757,7 @@ test("an Alert that could not be sent says so and is not remembered", async (t) 
     () => Promise.resolve(false),
   );
 
-  assert.match(said.join("\n"), /could not tell you in Telegram about trace/u);
+  assert.match(said.join("\n"), /could not hand Iva the problem with trace/u);
   assert.equal(existsSync(join(layout.data, "alert-state.json")), false);
 });
 
@@ -816,14 +825,16 @@ test("the stock-build Alert passes the outbound Gate: a key in the error line is
   assert.match(sent[0], /\[REDACTED\]/u);
 });
 
-test("the stock-build Alert without a chat stays in the output and is not throttled", async (t) => {
+test("the stock-build Alert without a seam stays in the output and goes to the agent", async (t) => {
   const layout = installationWithChat(t, "AGENT_LANGUAGE=en\n");
   const said: string[] = [];
 
   await alertOwnerAboutCustom(layout, STOCK, (m) => said.push(m));
 
   assert.deepEqual(said, [STOCK]);
-  assert.equal(existsSync(join(layout.data, "alert-state.json")), false);
+  const wakes = listAgentWakes(layout.data);
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0]?.reason ?? "", /error TS1005/u);
 });
 
 test("a stock-build Alert that could not be sent says so and is not remembered", async (t) => {
@@ -839,7 +850,7 @@ test("a stock-build Alert that could not be sent says so and is not remembered",
 
   assert.match(
     said.join("\n"),
-    /could not tell you in Telegram about the stock build/u,
+    /could not hand Iva the problem with the stock build/u,
   );
   assert.equal(existsSync(join(layout.data, "alert-state.json")), false);
 });
@@ -909,7 +920,7 @@ test("a userbot Alert that could not be sent says so in the output and is not re
     () => Promise.resolve(false),
   );
 
-  assert.deepEqual(said, ["could not tell you in Telegram about the userbot"]);
+  assert.deepEqual(said, ["could not hand Iva the problem with the userbot"]);
   assert.equal(existsSync(join(layout.data, "alert-state.json")), false);
 });
 
@@ -989,60 +1000,29 @@ test("no reason the userbot went off reaches Telegram, whatever it carries (seed
   }
 });
 
-test("the userbot Alert reaches the Bot API as one plain sendMessage to the owner's chat", async (t) => {
+// ADR-0040: Alert о юзерботе — строка пробуждения агента; к Bot API система не ходит вовсе.
+test("the userbot Alert wakes the agent and never calls the Bot API", async (t) => {
   t.mock.method(console, "error", () => undefined);
   const layout = installationWithChat(
     t,
     "TELEGRAM_BOT_TOKEN=123:abc\nTELEGRAM_ALLOWED_USER_IDS=777, 888\nAGENT_LANGUAGE=en\n",
   );
-  const calls: Array<{ url: string; init: RequestInit }> = [];
-  let answer: () => Promise<Response> = () =>
-    Promise.resolve(new Response("{}", { status: 200 }));
-  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
-    calls.push({ url, init });
-    return answer();
-  });
+  const fetched = t.mock.method(globalThis, "fetch", () =>
+    Promise.resolve(new Response("{}", { status: 200 })),
+  );
   const said: string[] = [];
 
   await alertOwnerAboutUserbot(layout, IMPORT_FAILED, (m) => said.push(m));
 
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://api.telegram.org/bot123:abc/sendMessage");
-  assert.equal(calls[0].init.method, "POST");
-  assert.equal(typeof calls[0].init.body, "string");
-  const body = JSON.parse(calls[0].init.body as string) as Record<
-    string,
-    unknown
-  >;
-  // Без TELEGRAM_DIGEST_CHAT_ID — личный чат владельца, первый id Allowlist; без разметки.
-  assert.deepEqual(Object.keys(body).sort(), ["chat_id", "text"]);
-  assert.equal(body.chat_id, "777");
-  assert.match(String(body.text), /Userbot/u);
+  assert.equal(fetched.mock.callCount(), 0);
   assert.deepEqual(said, []);
-  // The update waits for its Alert: a Telegram that never answers must not hold the outcome
-  // for the five minutes of fetch's own default.
-  assert.ok(calls[0].init.signal instanceof AbortSignal);
-  assert.equal(calls[0].init.signal.aborted, false);
-
-  // Telegram отказал (4xx) или сети нет: одна строка в выводе, дроссель не отмечен.
-  for (const refuse of [
-    () => Promise.resolve(new Response("{}", { status: 400 })),
-    () => Promise.reject(new TypeError("fetch failed")),
-  ]) {
-    rmSync(join(layout.data, "alert-state.json"), { force: true });
-    answer = refuse;
-    const lines: string[] = [];
-    await alertOwnerAboutUserbot(layout, "userbot: other", (m) =>
-      lines.push(m),
-    );
-    assert.deepEqual(lines, [
-      "could not tell you in Telegram about the userbot",
-    ]);
-    assert.equal(existsSync(join(layout.data, "alert-state.json")), false);
-  }
+  const wakes = listAgentWakes(layout.data);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0]?.key, "update:userbot-off");
+  assert.match(wakes[0]?.reason ?? "", /Userbot/u);
 });
 
-test("without a token or a chat the userbot Alert is silent and nothing is throttled", async (t) => {
+test("without a token or a chat the userbot Alert still reaches the agent", async (t) => {
   const fetched = t.mock.method(globalThis, "fetch", () =>
     Promise.resolve(new Response("{}", { status: 200 })),
   );
@@ -1055,7 +1035,7 @@ test("without a token or a chat the userbot Alert is silent and nothing is throt
     const said: string[] = [];
     await alertOwnerAboutUserbot(layout, IMPORT_FAILED, (m) => said.push(m));
     assert.deepEqual(said, [], env);
-    assert.equal(existsSync(join(layout.data, "alert-state.json")), false);
+    assert.equal(listAgentWakes(layout.data).length, 1, env);
   }
   assert.equal(fetched.mock.callCount(), 0);
 });
@@ -1128,7 +1108,7 @@ test("a userbot Alert that throws is one output line and the update goes on", as
     (m) => said.push(m),
   );
 
-  assert.deepEqual(said, ["could not tell you in Telegram about the userbot"]);
+  assert.deepEqual(said, ["could not hand Iva the problem with the userbot"]);
 });
 
 test("PluginMode DisabledIsStopped, ProcessesNeedTrust: the flip restarts the units of the plugins that are on, and stops the units of the ones it switched off", async (t) => {

@@ -12,6 +12,7 @@
 // «нового нет»), 1 — ошибка (факт в jobs.json, агент видит открытый провал).
 import { join } from "node:path";
 import { dataDir } from "#lib/data-dir.ts";
+import { wakeAgent, type AgentWakeInput } from "#lib/agent-wake.ts";
 import { acquireFileLock, releaseFileLock } from "#lib/fs-atomic.ts";
 import { pluginTreeDigest } from "#lib/plugin-reader.ts";
 import { findPlugin, readPluginsStateSafe } from "#lib/plugin-store.ts";
@@ -150,6 +151,8 @@ export type TickDeps = {
   readonly spentToday?: () => Promise<number>;
   readonly writeState?: typeof writeProactiveState;
   readonly log?: (line: string) => void;
+  /** Упавший ход Watch/Brief/Insight будит агента (ADR-0040); владельцу система не пишет. */
+  readonly wake?: (input: AgentWakeInput) => unknown;
 };
 
 type Candidate = WatchItem & {
@@ -728,32 +731,56 @@ const names = (part: string, key: string) =>
   );
 
 /**
- * О сбое владелец узнаёт всегда. Модель промолчала (QUIET, пусто, одни разделители) — код шлёт
- * строки `note` сбоев одним сообщением, и сообщёнными считаются только они: иначе ход повторялся
- * бы каждый час и тратил `modelWakes`. Модель написала, но какой-то сбой не назвала (слабая
- * модель ответила про чаты) — его строка `note` идёт следом отдельным сообщением: для сбоя
- * дубль лучше молчания.
+ * Сбой не теряется, но и системной строкой владельцу не идёт (ADR-0040). Модель промолчала
+ * или не назвала какой-то сбой — его строка `note` уходит агенту пробуждением (`toAgent`):
+ * агент разбирает сбой и пишет владельцу сам. Сообщёнными сбоями считаются названные моделью
+ * в доставленном ответе и отданные агенту.
  */
-function toldParts(
+export function toldParts(
   parts: readonly DeliveryPart[],
   candidates: readonly Candidate[],
   log: (line: string) => void,
 ): {
   readonly parts: readonly DeliveryPart[];
   readonly told: readonly Candidate[];
+  readonly toAgent: readonly Candidate[];
 } {
   const failures = candidates.filter((c) => c.failure);
   const unnamed = failures.filter(
     (c) => !parts.some((part) => names(part.text, c.key)),
   );
-  if (unnamed.length === 0) return { parts, told: candidates };
-  const note = unnamed.map((c) => c.note ?? c.key).join("\n");
-  if (parts.length > 0) {
-    log("proactive: the model did not name a failure, its note is sent");
-    return { parts: [...parts, ...plainParts([note])], told: candidates };
+  if (unnamed.length === 0) return { parts, told: candidates, toAgent: [] };
+  log(
+    parts.length > 0
+      ? "proactive: the model did not name a failure, it goes to the agent"
+      : "proactive: the model kept quiet about a failure, it goes to the agent",
+  );
+  return {
+    parts,
+    told: candidates.filter((c) => !unnamed.includes(c)),
+    toAgent: unnamed,
+  };
+}
+
+/** Неназванные сбои Watch — одно пробуждение агента; true — строка записана. */
+function wakeForFailures(
+  deps: TickDeps,
+  failures: readonly Candidate[],
+  log: (line: string) => void,
+): boolean {
+  try {
+    const id = (deps.wake ?? wakeAgent)({
+      key: `watch-failures:${failures.map((c) => c.key).join(",")}`,
+      source: "watch",
+      where: "Watch: failed timers or plugin units the Watch turn did not report",
+      reason: failures.map((c) => c.note ?? c.key).join("\n"),
+      done: null,
+    });
+    return id !== null;
+  } catch (error) {
+    log(`proactive: watch failures agent wake failed: ${message(error)}`);
+    return false;
   }
-  log("proactive: the model kept quiet about a failure, its note is sent");
-  return { parts: plainParts([note]), told: failures };
 }
 
 const validMessageIds = (
@@ -842,7 +869,8 @@ async function wake(
     { candidates, now },
     log,
   );
-  const { parts, told } = toldParts(filtered, candidates, log);
+  const { parts, told, toAgent } = toldParts(filtered, candidates, log);
+  const woke = toAgent.length > 0 && wakeForFailures(deps, toAgent, log);
   const current = birthdayDelivery(deps, claimed, now, log);
   const delivered = await deliver(parts, send, log, {
     acknowledge: current.acknowledge,
@@ -863,6 +891,23 @@ async function wake(
       next.wakes === current.state.wakes ? "failures" : "wakes",
       log,
     );
+  if (woke) {
+    const base = next ?? current.state;
+    const settled = settleFailures(base, toAgent, deps.recordAlert, log);
+    // A failure the model named in a part that did not get through is still open: the watermark
+    // must not pass it, or it never counts as new again (chaos property 3).
+    const namedOpen =
+      !delivered.all &&
+      candidates.some((c) => c.failure && !toAgent.includes(c));
+    await save(
+      deps,
+      namedOpen
+        ? { ...settled, failuresSeenUpToMs: base.failuresSeenUpToMs }
+        : settled,
+      "failures",
+      log,
+    );
+  }
   // An unknown outcome is a failed run, as before, but it no longer holds back the other parts.
   return delivered.uncertain ? 1 : 0;
 }
@@ -922,18 +967,20 @@ async function turnText(
     }
     log(`proactive: ${what} turn failed: ${cause}`);
     if (!turn.cancelled) {
+      // Несобранный обзор — ошибка для агента, не для владельца (ADR-0040): агент получает
+      // причину новым ходом и сам решает, собрать ли обзор заново и что сказать.
       const tr = await deps.translate();
-      const reasonText = describeTurnFailure(cause, tr);
-      await deliver(
-        plainParts([
-          tr(
-            `The review was not prepared — outcome not received: ${reasonText}.`,
-            `Обзор не собран — итог не получен: ${reasonText}.`,
-          ),
-        ]),
-        (part) => deps.send(part, what, { trace: turn.trace }),
-        log,
-      );
+      try {
+        (deps.wake ?? wakeAgent)({
+          key: `proactive:${what}`,
+          source: what,
+          where: `${what === "brief" ? "Brief" : what === "insight" ? "Insight" : "Watch"} turn of the proactive run`,
+          reason: describeTurnFailure(cause, tr),
+          done: null,
+        });
+      } catch (error) {
+        log(`proactive: ${what} agent wake failed: ${message(error)}`);
+      }
     }
     return null;
   }

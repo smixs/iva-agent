@@ -64,12 +64,12 @@ async function ownerTurn(
 /** Перезапуск, как `iva update`: восстановление до старта, потом жнец Bridge при старте. */
 async function restart(): Promise<string[]> {
   rewriteRunStatusesForUpdate(dataDir);
+  // Оборванный ход будит агента (ADR-0040): «отправлено» — строки пробуждения, не чат.
   const sent: string[] = [];
   await reapStaleRuns({
     resetImpl: async () => {},
-    sendImpl: (_key: string, text: string) => {
-      sent.push(text);
-      return Promise.resolve();
+    wakeImpl: (input) => {
+      sent.push(`${input.key}\n${input.step ?? ""}`);
     },
     logImpl: () => {},
   });
@@ -204,12 +204,12 @@ void test("NoRetryOfClosedTurn: restart mid reminder turn after an answered owne
   assert.deepEqual(
     sent,
     [],
-    "перезапуск после отвеченного хода не предлагает «Повторить»",
+    "перезапуск после отвеченного хода не будит агента повтором",
   );
   assert.equal(status.getChatStatus(chatKey)?.status, "idle");
 });
 
-void test("RetryAfterRestart: restart in the middle of an owner turn still offers its question", async () => {
+void test("RetryAfterRestart: restart in the middle of an owner turn wakes the agent with its question", async () => {
   const chatKey = await ownerTurn(
     7002,
     "Составь письмо Руслану",
@@ -218,9 +218,6 @@ void test("RetryAfterRestart: restart in the middle of an owner turn still offer
   );
   const sent = await restart();
   assert.equal(sent.length, 1);
-  assert.match(
-    sent[0],
-    /^Предыдущий ход оборвался на «Составь письмо Руслану»\. Повторить\?/u,
-  );
+  assert.match(sent[0], /^interrupted:7002:\n.*«Составь письмо Руслану»/u);
   assert.equal(status.getChatStatus(chatKey)?.status, "idle");
 });

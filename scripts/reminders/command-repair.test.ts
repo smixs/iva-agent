@@ -27,6 +27,7 @@ import {
 } from "../../agent/lib/reminder-store.ts";
 import { runReminderTick } from "../../agent/lib/reminder-tick.ts";
 import { recordAlert } from "../lib/notice-policy.ts";
+import { listAgentWakes } from "../../agent/lib/agent-wake.ts";
 import schedule from "../../agent/tools/schedule.ts";
 import type { ToolContext } from "eve/tools";
 const dir = mkdtempSync(join(tmpdir(), "iva-r328-"));
@@ -54,9 +55,9 @@ test("R1 escaped descendant holding stdout cannot hold the timeout fact or Alert
   const work = runCommandFire("c-probe", {
     root: dir,
     timeoutMs: 500,
-    send: (_bot, _chat, text) => {
-      sent.push(String(text));
-      return Promise.resolve({ ok: true, fellBack: false, error: "" });
+    wake: (input) => {
+      sent.push(input.reason);
+      return "wake-id";
     },
   });
   const result = await Promise.race([work, delay(1500, "held")]);
@@ -142,25 +143,21 @@ test("R3 run_now/move and recurring ticks preserve the in-flight command fact", 
   assert.equal((await list(commandFile()))[0]?.delivered, true);
   assert.equal((await fireDue(now + 60000, 5, commandFile())).length, 1);
 });
-test("R5 failure uses the notice Gate and a human name and reason", async () => {
+test("R5 failure wakes the agent with the task, the reason and the journal, without secrets", async () => {
   const secret = "sk-ant-api03-r328-secret-for-outbound-gate"; // qg:allow Synthetic outbound Gate fixture, never a credential.
   process.env.ANTHROPIC_API_KEY = secret;
   try {
     await ready(`false # ${secret}`);
-    const sent: string[] = [];
-    await runCommandFire("c-probe", {
-      root: dir,
-      send: (_bot, _chat, text) => {
-        sent.push(String(text));
-        return Promise.resolve({ ok: true, fellBack: false, error: "" });
-      },
-    });
-    assert.equal(sent.length, 1);
-    assert.match(sent[0], /Задача «false/);
-    assert.match(sent[0], /завершилась с ошибкой/);
-    assert.match(sent[0], /Журнал: list/);
-    assert.ok(!sent[0].includes(secret));
-    assert.doesNotMatch(sent[0], /exit \d/);
+    await runCommandFire("c-probe", { root: dir });
+    const rows = listAgentWakes(dir);
+    assert.equal(rows.length, 1);
+    const [wake] = rows;
+    assert.equal(wake.source, "schedule");
+    assert.match(wake.where, /c-probe: false #/);
+    assert.match(wake.reason, /the command failed: exit 1/);
+    assert.match(wake.done ?? "", /log: /);
+    assert.ok(!JSON.stringify(wake).includes(secret));
+    for (const row of rows) rmSync(join(dir, "agent-wakes", `${row.id}.json`));
   } finally {
     delete process.env.ANTHROPIC_API_KEY;
   }
@@ -190,7 +187,7 @@ test("R6 deleting a running row prevents late journal and Alert state recreation
   const work = runCommandFire("c-probe", {
     root: dir,
     timeoutMs: 1000,
-    send: () => Promise.resolve({ ok: true, fellBack: false, error: "" }),
+    wake: () => "wake-id",
   });
   while (!existsSync(started)) await delay(5);
   await remove("c-probe", commandFile());
@@ -211,10 +208,10 @@ test("R6 an Alert finishing after remove cannot restore its key", async () => {
   });
   const work = runCommandFire("c-probe", {
     root: dir,
-    send: async () => {
+    wake: async () => {
       sending();
       await receipt;
-      return { ok: true, fellBack: false, error: "" };
+      return "wake-id";
     },
   });
   await entered;
@@ -279,9 +276,9 @@ test("R1 delayed child consumes the remaining claim deadline before starting a s
   await runCommandFire("c-probe", {
     root: dir,
     firedAt: now,
-    send: () => {
+    wake: () => {
       notices++;
-      return Promise.resolve({ ok: true, fellBack: false, error: "" });
+      return "wake-id";
     },
   });
   assert.equal(existsSync(join(dir, "too-late")), false);

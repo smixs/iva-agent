@@ -53,9 +53,28 @@ type Reporter = {
   dispose(): void;
 };
 
-// Сколько причины доезжает в чат. Хвост, а не голова: у сборки и у health-пробы
-// последние строки — это и есть отказ, а начало лога всегда одинаковое.
-const FAIL_DETAIL_CHARS = 400;
+// Сколько причины получает агент. Хвост, а не голова: у сборки и у health-пробы
+// последние строки — это и есть отказ, а начало лога всегда одинаковое. В чат причина не
+// идёт (ADR-0040, W1896/W1897): экран говорит исход, причину разбирает агент.
+const FAIL_DETAIL_CHARS = 1200;
+
+/** Причина сбоя обновления — строкой пробуждения агента; агентская половина грузится лениво. */
+async function wakeAboutUpdate(what: string, detail: string): Promise<boolean> {
+  try {
+    const { wakeAgent } = await import("#lib/agent-wake.ts");
+    return (
+      wakeAgent({
+        key: "update:screen",
+        source: "update",
+        where: `Update started from Telegram: ${what}`,
+        reason: detail,
+      }) !== null
+    );
+  } catch (error) {
+    console.error("update status: agent wake failed:", error);
+    return false;
+  }
+}
 
 // Animated triangle loader from https://t.me/addemoji/iconemoji1.
 // Bots whose owner doesn't have Telegram Premium transparently fall back to ◇.
@@ -77,6 +96,7 @@ const COPY = {
     devCheckout:
       "this is a development checkout (.iva-dev): update it with git, build it with `npm run build`",
     final: "✅ Iva updated",
+    agent: "Iva got the reason and will look into it.",
     unfinished: "⚠️ The update did not finish",
     failure: (version: string) =>
       `Iva is still running ${version}.\nYour settings, memory and skills are where they were.\nRetry: /update`,
@@ -96,6 +116,7 @@ const COPY = {
     devCheckout:
       "это чекаут разработчика (.iva-dev): обновляйся через git, собирай `npm run build`",
     final: "✅ Iva обновлена",
+    agent: "Причину получила Ива — разберётся и напишет.",
     unfinished: "⚠️ Обновление не завершилось",
     failure: (version: string) =>
       `Iva продолжает работать на ${version}.\nНастройки, память и ваши скиллы на месте.\nПовторить: /update`,
@@ -108,12 +129,15 @@ export function createTelegramUpdateReporter({
   env,
   fetchImpl = fetch,
   sleepImpl,
+  wake = wakeAboutUpdate,
 }: {
   token?: string;
   job?: TelegramJob;
   env?: Record<string, string | undefined>;
   fetchImpl?: TelegramFetch;
   sleepImpl?: (ms: number) => Promise<void>;
+  /** Причина сбоя — агенту (ADR-0040); шов для тестов. */
+  wake?: (what: string, detail: string) => Promise<boolean>;
 } = {}): Reporter | null {
   if (!token || !job?.chatId || !job?.messageId) return null;
   const lang = job.locale === "ru" ? "ru" : "en";
@@ -272,16 +296,18 @@ export function createTelegramUpdateReporter({
       currentPhase = null;
       return Promise.resolve();
     },
-    // `detail` — почему именно не вышло: сообщение ошибки или хвост health-лога. В терминале
-    // причина была всегда, а в чате оставалось голое «Не удалось собрать Iva» — и с ним
-    // пользователь мог только жать /update по кругу. Хвост обрезан, и он проходит тот же
-    // outbound-Gate, что и всё остальное (redactTelegramBody в call ниже).
+    // `detail` — почему именно не вышло: сообщение ошибки или хвост health-лога. Его получает
+    // агент строкой пробуждения (ADR-0040): он разбирается и пишет владельцу сам. Экран
+    // говорит только исход и что причина у Ивы — сырой текст ошибки в чат не идёт.
     async fail(phase: UpdatePhase, beforeVersion: string, detail?: string) {
       const reason = copy[phase][2];
       currentPhase = null;
       const tail = (detail ?? "").trim().slice(-FAIL_DETAIL_CHARS);
+      const woke =
+        tail !== "" &&
+        (await wake(`${COPY.en[phase][2]}; still on ${beforeVersion}`, tail));
       await finish(
-        `⚠️ ${reason}${tail ? `\n\n${tail}` : ""}\n\n${copy.failure(beforeVersion)}`,
+        `⚠️ ${reason}\n\n${copy.failure(beforeVersion)}${woke ? `\n\n${copy.agent}` : ""}`,
       );
     },
     // The tap that finds an update already running: the message it edited must
@@ -316,7 +342,8 @@ export function createTelegramUpdateReporter({
     },
     async postCommitFailure(message: string) {
       currentPhase = null;
-      await finish(`⚠️ ${copy.timerFailure}\n\n${message}`);
+      const woke = await wake(COPY.en.timerFailure, message);
+      await finish(`⚠️ ${copy.timerFailure}${woke ? `\n\n${copy.agent}` : ""}`);
     },
     // Задание обновления, у которого нет вердикта: обновлятор убит, повтор не прошёл, или
     // срок истёк. Крутилка в чате без этого остаётся навсегда, поэтому экран говорит, что
@@ -324,8 +351,14 @@ export function createTelegramUpdateReporter({
     async unfinished(beforeVersion: string, detail?: string) {
       currentPhase = null;
       const tail = (detail ?? "").trim().slice(-FAIL_DETAIL_CHARS);
+      const woke =
+        tail !== "" &&
+        (await wake(
+          `the update did not finish; still on ${beforeVersion}`,
+          tail,
+        ));
       return await finish(
-        `⚠️ ${copy.unfinished}${tail ? `\n\n${tail}` : ""}\n\n${copy.failure(beforeVersion)}`,
+        `⚠️ ${copy.unfinished}\n\n${copy.failure(beforeVersion)}${woke ? `\n\n${copy.agent}` : ""}`,
         { silent: true },
       );
     },

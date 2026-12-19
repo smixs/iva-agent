@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
-import {
-  humanizeProviderError,
-  interruptedTurnText,
-} from "../../agent/lib/error-humanizer.ts";
+import { humanizeProviderError } from "../../agent/lib/error-humanizer.ts";
 import {
   escHtml,
   htmlToPlain,
@@ -53,15 +50,6 @@ void test("rich 400 keeps the quoted question and button labels on the HTML wire
     [
       `> ${quote}\n\n<tg-button-row>${button}</tg-button-row>`,
       `<blockquote>${escHtml(question)}</blockquote>`,
-    ],
-    [
-      interruptedTurnText({
-        question,
-        media: false,
-        group: false,
-        data: "Повторить",
-      }).ru,
-      escHtml(`«${question}»`),
     ],
     [
       humanizeProviderError({

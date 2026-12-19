@@ -29,6 +29,7 @@ mkdirSync(process.env.ASSISTANT_DATA_DIR, { recursive: true });
 const { add, list } = await import("#lib/reminder-store.ts");
 const { runReminderTick } = await import("#lib/reminder-tick.ts");
 const { runScheduledJob } = await import("#lib/schedule-runner.ts");
+const { listAgentWakes } = await import("#lib/agent-wake.ts");
 
 beforeEach(() => {
   process.env.ASSISTANT_DATA_DIR = mkdtempSync(join(TEMP_ROOT, "case-"));
@@ -199,12 +200,18 @@ void test("the real fire child runs without .env and records a stubbed Telegram 
     logs.join("\n"),
   );
   const [row] = await list();
-  assert.equal(row?.delivered, true);
+  assert.equal(row?.delivered, false);
   assert.match(String(row?.error), /agent turn failed/u);
-  const calls = readFileSync(sendLog, "utf8").trim().split("\n");
-  assert.equal(calls.length, 1);
-  assert.match(calls[0], /итог не получен — ход упал/u);
-  assert.match(calls[0], /clean-child/u);
+  // ADR-0040: ход упал — владельцу система не пишет, агент получает строку пробуждения в том же
+  // каталоге данных, что и запись отправки у двойника Telegram.
+  const calls = existsSync(sendLog)
+    ? readFileSync(sendLog, "utf8").trim().split("\n").filter(Boolean)
+    : [];
+  assert.deepEqual(calls, []);
+  const wakes = listAgentWakes(process.env.ASSISTANT_DATA_DIR);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0]?.key, "reminder:clean-child");
+  assert.match(wakes[0]?.where ?? "", /clean-child/u);
   assert.equal(dirname(sendLog), process.env.ASSISTANT_DATA_DIR);
 });
 

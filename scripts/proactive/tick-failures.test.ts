@@ -39,6 +39,10 @@ type Harness = {
   readonly prompts: string[];
   readonly sent: string[];
   readonly logs: string[];
+  /** Пробуждения агента (ADR-0040): неназванный сбой и упавший ход идут сюда. */
+  readonly wakes: Array<{ key: string; source: string; reason: string }>;
+  /** Строка пробуждения не записалась (wakeAgent вернул null). */
+  wakeFails: boolean;
   /** Ответ systemctl: последний выход backup.service или код отказа. */
   unit: { status: string; exited: string } | { code: number };
   /** Упал ли ещё и сервис плагина iva-plugin-x.service (второй сбой). */
@@ -66,6 +70,8 @@ function harness(overrides: Partial<TickDeps> = {}): Harness {
     prompts: [],
     sent: [],
     logs: [],
+    wakes: [],
+    wakeFails: false,
     unit: { status: "1", exited: sec(NOON - 10 * MIN) },
     plugin: false,
     tg: { items: [], error: null },
@@ -130,6 +136,11 @@ function harness(overrides: Partial<TickDeps> = {}): Harness {
       Promise.resolve((_english: string, russian: string) => russian),
     recordAlert: (key, essence) => recordAlert(dir, key, essence, NOON),
     log: (line) => h.logs.push(line),
+    wake: (input) => {
+      if (h.wakeFails) return null;
+      h.wakes.push({ key: input.key, source: input.source, reason: input.reason });
+      return "wake-id";
+    },
     ...overrides,
   };
   return h;
@@ -240,10 +251,11 @@ test("two failures delivered, the throttle of the second is not recorded → onl
   h.plugin = true;
   writeState(h);
   assert.equal(await runProactiveTick(NOON, h.deps), 0);
-  // Модель назвала только backup: строка второго сбоя идёт следом от кода.
-  assert.equal(h.sent.length, 2);
+  // Модель назвала только backup: второй сбой уходит агенту пробуждением (ADR-0040).
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.wakes.length, 1);
   assert.match(
-    h.sent[1] ?? "",
+    h.wakes[0]?.reason ?? "",
     /^a regular job failed: iva-plugin-x\.service/u,
   );
   assert.ok(
@@ -261,16 +273,20 @@ test("the turn about a failure fails → no throttle; the next run tells it", as
   h.reply = new Error("provider down");
   assert.equal(await runProactiveTick(NOON, h.deps), 1);
   assert.equal(h.prompts.length, 1);
-  assert.deepEqual(h.sent, [
-    "Обзор не собран — итог не получен: ход упал: provider down.",
+  assert.deepEqual(h.sent, []);
+  assert.deepEqual(h.wakes, [
+    { key: "proactive:watch", source: "watch", reason: "ход упал: provider down" },
   ]);
   h.reply = turn("ещё раз");
   assert.equal(await runProactiveTick(NOON + HOUR, h.deps), 0);
   assert.equal(h.prompts.length, 2, "a failure: a double, not silence");
-  // «ещё раз» сбой не называет — его строка идёт следом от кода.
-  assert.equal(h.sent[1], "ещё раз");
-  assert.match(h.sent[2] ?? "", /^a regular job failed: backup\.service/u);
-  assert.equal(h.sent.length, 3);
+  // «ещё раз» сбой не называет — его строка уходит агенту (ADR-0040).
+  assert.deepEqual(h.sent, ["ещё раз"]);
+  assert.equal(h.wakes.length, 2);
+  assert.match(
+    h.wakes[1]?.reason ?? "",
+    /^a regular job failed: backup\.service/u,
+  );
 });
 
 test("a failure whose message was not delivered comes again on the next run", async () => {
@@ -428,9 +444,9 @@ test("a turn in two parts about a failure, one part not delivered → the failur
   assert.equal(readState(h).seen["failure:backup.service"]?.reported, true);
 });
 
-// Владелец узнаёт о сбое всегда: модель промолчала о нём (QUIET, пусто, одни разделители) — код
-// сам шлёт строки сбоев одним сообщением тем же путём, что части Watch, и пишет дроссель.
-test("the model keeps quiet about a failure → the code sends its note in one message, the failure is reported, the next run makes no turn", async () => {
+// Сбой не теряется: модель промолчала о нём (QUIET, пусто, одни разделители) — строки сбоев
+// одним пробуждением уходят агенту (ADR-0040), владельцу система не пишет; дроссель записан.
+test("the model keeps quiet about a failure → its notes go to the agent in one wake, the failure is reported, the next run makes no turn", async () => {
   for (const reply of ["QUIET", "", "  \n", "<!-- iva:next -->"]) {
     const h = harness();
     h.plugin = true;
@@ -438,9 +454,10 @@ test("the model keeps quiet about a failure → the code sends its note in one m
     writeState(h);
     assert.equal(await runProactiveTick(NOON, h.deps), 0);
     assert.equal(h.prompts.length, 1);
-    assert.equal(h.sent.length, 1, `one message for ${JSON.stringify(reply)}`);
+    assert.equal(h.sent.length, 0, `no system text for ${JSON.stringify(reply)}`);
+    assert.equal(h.wakes.length, 1, `one wake for ${JSON.stringify(reply)}`);
     assert.equal(
-      h.sent[0],
+      h.wakes[0]?.reason,
       [
         "a regular job failed: backup.service: exit status 1, result exit-code, exited 2026-10-05T11:50:00.000Z",
         "a regular job failed: iva-plugin-x.service: exit status 1, result exit-code",
@@ -455,30 +472,24 @@ test("the model keeps quiet about a failure → the code sends its note in one m
     assert.equal(state.wakes.count, 0, "a failure spends no cap");
     assert.equal(await runProactiveTick(NOON + HOUR, h.deps), 0);
     assert.equal(h.prompts.length, 1, "no turn on the next run");
-    assert.equal(h.sent.length, 1);
+    assert.equal(h.wakes.length, 1);
   }
 });
 
-test("the model keeps quiet about a failure and Telegram refuses the notes → the failure comes again on the next run", async () => {
-  let refuse = true;
-  const sent: string[] = [];
-  const h = harness({
-    send: (part) => {
-      if (refuse) return Promise.resolve({ ok: false, error: "Telegram 502" });
-      sent.push(part);
-      return Promise.resolve({ ok: true, error: "" });
-    },
-  });
+test("the model keeps quiet about a failure and the agent wake is not written → the failure comes again on the next run", async () => {
+  const h = harness();
+  h.wakeFails = true;
   h.reply = turn("QUIET");
   writeState(h);
   assert.equal(await runProactiveTick(NOON, h.deps), 0);
-  assert.throws(() => alertState(h), "no throttle without a delivery");
+  assert.throws(() => alertState(h), "no throttle without a wake");
   assert.equal(readState(h).seen["failure:backup.service"]?.reported, false);
-  refuse = false;
+  h.wakeFails = false;
   assert.equal(await runProactiveTick(NOON + HOUR, h.deps), 0);
   assert.equal(h.prompts.length, 2);
-  assert.equal(sent.length, 1);
-  assert.match(sent[0] ?? "", /^a regular job failed: backup\.service/u);
+  assert.deepEqual(h.sent, []);
+  assert.equal(h.wakes.length, 1);
+  assert.match(h.wakes[0]?.reason ?? "", /^a regular job failed: backup\.service/u);
   assert.equal(readState(h).seen["failure:backup.service"]?.reported, true);
 });
 
@@ -504,7 +515,7 @@ test("QUIET with no failure among the candidates → nothing is sent, as before"
   assert.equal(state.wakes.count, 0);
 });
 
-test("QUIET about a failure and an ordinary item together → only the failure notes go out; the ordinary item spends no Watch cap", async () => {
+test("QUIET about a failure and an ordinary item together → only the failure goes to the agent; the ordinary item spends no Watch cap", async () => {
   const h = harness();
   h.tg = {
     items: [{ key: "tg:42", unread: 2, from: { name: "Анна" } }],
@@ -517,9 +528,10 @@ test("QUIET about a failure and an ordinary item together → only the failure n
     },
   });
   assert.equal(await runProactiveTick(NOON, h.deps), 0);
-  assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0] ?? "", /^a regular job failed: backup\.service/u);
-  assert.doesNotMatch(h.sent[0] ?? "", /tg:42|Анна/u);
+  assert.deepEqual(h.sent, []);
+  assert.equal(h.wakes.length, 1);
+  assert.match(h.wakes[0]?.reason ?? "", /^a regular job failed: backup\.service/u);
+  assert.doesNotMatch(h.wakes[0]?.reason ?? "", /tg:42|Анна/u);
   const state = readState(h);
   assert.equal(state.seen["failure:backup.service"]?.reported, true);
   assert.equal(state.wakes.count, 0);
@@ -572,6 +584,7 @@ test("a weak model's QUIET in any case or wrapping, and a separator glued to the
   writeState(g);
   g.reply = turn("  QUIET  <!-- iva:next -->\n«QUIET»");
   assert.equal(await runProactiveTick(NOON, g.deps), 0);
-  assert.equal(g.sent.length, 1);
-  assert.match(g.sent[0] ?? "", /^a regular job failed: backup\.service/u);
+  assert.deepEqual(g.sent, []);
+  assert.equal(g.wakes.length, 1);
+  assert.match(g.wakes[0]?.reason ?? "", /^a regular job failed: backup\.service/u);
 });

@@ -9,7 +9,7 @@
  * lostText/misses are zero. /stop is ChildRefused; /new preserves the original text when it interrupts a task.
  */
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
@@ -49,16 +49,20 @@ const texts = (h: Harness, text: string) =>
   h.telegram.requests.filter(
     (r) => r.method === "sendMessage" && r.body.text === text,
   );
-// A failed task turn delivers the direct outcome-not-received line with cause (fire.ts).
-const failedTexts = (h: Harness) =>
-  h.telegram.requests.filter(
-    (r) =>
-      r.method === "sendMessage" &&
-      typeof r.body.text === "string" &&
-      /^(?:Reminder [^\s:]+: outcome not received|Напоминание [^\s:]+: итог не получен) — .+\.$/u.test(
-        r.body.text,
-      ),
+// ADR-0040: a failed task turn sends the owner nothing from the system; the agent gets a wake
+// row (data/agent-wakes) and Trace records `agent.error` with the reminder as its source.
+const agentErrors = async (h: Harness): Promise<string[]> => {
+  const dir = join(h.app, "data/trace");
+  const days = await readdir(dir).catch(() => [] as string[]);
+  const lines = await Promise.all(
+    days.map((day) => readFile(join(dir, day), "utf8").catch(() => "")),
   );
+  return lines
+    .flatMap((text) => text.split("\n"))
+    .filter(
+      (line) => /"kind":"agent"/u.test(line) && /"name":"error"/u.test(line),
+    );
+};
 const tick = (h: Harness, now: number, capture = false) => {
   // All newly spawned processes start at this logical instant. Advancing it on
   // each tick avoids rewinding the Alert throttle's clock between children.
@@ -203,7 +207,7 @@ void test(
 );
 
 void test(
-  "S-rem-ontime: failed reminder turn sends its text with the not-done line and records the reason",
+  "S-rem-ontime: failed reminder turn wakes the agent, sends no system text and records the reason",
   { timeout: 120_000 },
   async (t) => {
     const h = await createHarness(t);
@@ -211,20 +215,18 @@ void test(
     h.provider.enqueue({ kind: "overloaded", times: 3 });
     await tick(h, row.nextRunAtMs);
     const delivered = (await rows(h))[0];
-    t.diagnostic(JSON.stringify({ row: delivered, sends: failedTexts(h) }));
-    assert.equal(
-      h.provider.requests.length,
-      5,
+    t.diagnostic(JSON.stringify({ row: delivered }));
+    assert.ok(
+      h.provider.requests.length >= 5,
       "two setup requests and three refused attempts",
     );
     assert.equal(
-      failedTexts(h).length,
+      (await agentErrors(h)).length,
       1,
-      "a failed turn sends the reminder text with the not-done line",
+      "a failed turn wakes the agent once",
     );
-    assert.equal(String(failedTexts(h)[0].chat), String(OWNER));
-    assert.equal(String(failedTexts(h)[0].topic), String(TOPIC));
-    assert.equal(delivered.delivered, true);
+    assert.match((await agentErrors(h))[0] ?? "", /"source":"reminder"/u);
+    assert.equal(delivered.delivered, false);
     assert.match(delivered.error ?? "", /^agent turn failed: .+/u);
     assert.match(
       await readFile(join(h.root, "process.log"), "utf8"),
@@ -232,18 +234,17 @@ void test(
     );
     await tick(h, row.nextRunAtMs + 60_000);
     assert.equal(
-      failedTexts(h).length,
+      (await agentErrors(h)).length,
       1,
       "OneAttemptPerCapture after a failed turn",
     );
-    assert.equal(h.provider.requests.length, 5);
     await h.saveEvidence("reminder-failed");
     h.pass();
   },
 );
 
 void test(
-  "S-rem-reset: /new during a reminder turn delivers its text",
+  "S-rem-reset: /new during a reminder turn hands the task to the agent",
   { timeout: 90_000 },
   async (t) => {
     const h = await createHarness(t);
@@ -280,16 +281,16 @@ void test(
           .map((r) => r.body.text),
       }),
     );
-    const preserved = h.telegram.requests.filter(
+    // ADR-0040: the reset does not close the task like /stop — the agent gets it back as a
+    // wake row with the reason; the system itself writes nothing to the chat.
+    const systemTexts = h.telegram.requests.filter(
       (r) => r.method === "sendMessage" && String(r.body.text).startsWith(TEXT),
     );
-    assert.equal(
-      preserved.length,
-      1,
-      "F1: reset must preserve the reminder text",
-    );
-    assert.match(String(preserved[0].body.text), /conversation reset/u);
-    assert.equal((await rows(h))[0].delivered, true);
+    assert.equal(systemTexts.length, 0, "no system text about the reset");
+    const errors = await agentErrors(h);
+    assert.equal(errors.length, 1, "F1: reset hands the task to the agent");
+    assert.match(errors[0] ?? "", /conversation reset/u);
+    assert.equal((await rows(h))[0].delivered, false);
     await h.saveEvidence("reminder-reset");
     h.pass();
   },

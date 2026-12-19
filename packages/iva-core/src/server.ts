@@ -91,6 +91,16 @@ interface LoadedHook {
   readonly events: Readonly<Record<string, (event: unknown, ctx: HookContext) => void | Promise<void>>>;
 }
 
+/**
+ * Пульс потока событий хода. Меньше 300 с — порога, после которого fetch в Node (undici
+ * `bodyTimeout`) рвёт немой ответ; `IVA_STREAM_KEEPALIVE_MS` — шов теста.
+ */
+export const STREAM_KEEPALIVE_MS = 30_000;
+function streamKeepaliveMs(): number {
+  const raw = Number(process.env.IVA_STREAM_KEEPALIVE_MS);
+  return Number.isFinite(raw) && raw >= 10 ? raw : STREAM_KEEPALIVE_MS;
+}
+
 export interface LoadedAgentApp {
   readonly agentConfig: AgentConfig;
   readonly staticInstructions: string[];
@@ -2458,9 +2468,18 @@ export async function startIvaServer(options: StartServerOptions = {}) {
           res.flushHeaders();
           await new Promise<void>((resolveStream) => {
             let closed = false;
+            // Пульс потока: пустая строка раз в STREAM_KEEPALIVE_MS, читатель её пропускает.
+            // Без него долгий вызов инструмента (скрипт афиши 5+ минут) оставлял поток немым,
+            // и fetch в Node (undici bodyTimeout 300 с) рвал его словом «terminated»; ход
+            // напоминания падал, хотя модель ещё работала (r-19bedf, 19.12.2026).
+            const keepalive = setInterval(() => {
+              if (!closed && !res.writableEnded) res.write("\n");
+            }, streamKeepaliveMs());
+            keepalive.unref?.();
             const finish = () => {
               if (closed) return;
               closed = true;
+              clearInterval(keepalive);
               unsub();
               const closers = streamClosers.get(rec.id);
               closers?.delete(finish);

@@ -424,9 +424,69 @@ async function reconcileWithServer(
   };
 }
 
+/** Как часто спрашивать сервер о ходе, когда поток оборвался, а ход ещё идёт. */
+export const STREAM_LOST_POLL_MS = 15_000;
+/** Подряд неудачных запросов состояния, после которых обрыв потока — провал хода. */
+const STREAM_LOST_STATUS_FAILURES = 4;
+
+/**
+ * Поток оборвался (обрыв соединения, undici «terminated»), а ход на сервере жив: ход не
+ * гасится и не объявляется упавшим — читатель ждёт его исход опросом состояния и держит
+ * пульс чата (r-19bedf, 19.12.2026: обрыв потока на долгом скрипте сбрасывал живой ход).
+ * null — исход узнать нельзя (нет `status`, сервер не отвечает, чтение уже не нужно).
+ */
+async function awaitServerOutcome(
+  session: Session,
+  state: TurnState,
+  options: {
+    readonly onEvent?: () => void;
+    readonly log: (...args: unknown[]) => void;
+    readonly done: () => boolean;
+    readonly pollMs?: number;
+  },
+): Promise<TurnState | null> {
+  if (session.status === undefined) return null;
+  const pollMs = options.pollMs ?? STREAM_LOST_POLL_MS;
+  let failures = 0;
+  for (;;) {
+    if (options.done()) return null;
+    let snapshot: ReminderSessionStatus | null;
+    try {
+      snapshot = await session.status({
+        signal: AbortSignal.timeout(SERVER_STATUS_TIMEOUT_MS),
+      });
+      failures = 0;
+    } catch (error) {
+      failures += 1;
+      options.log("remind: server status check failed:", error);
+      if (failures >= STREAM_LOST_STATUS_FAILURES) return null;
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+      continue;
+    }
+    if (snapshot === null)
+      return {
+        ...state,
+        status: "failed",
+        outcome: failedTurnOutcome("session not found on the server"),
+      };
+    if (snapshot.status !== "running") {
+      const folded = (snapshot.events ?? []).reduce(applyTurnEvent, state);
+      if (folded.outcome !== undefined) return folded;
+      return {
+        ...state,
+        status: "failed",
+        outcome: failedTurnOutcome("turn is not running on the server"),
+      };
+    }
+    options.onEvent?.();
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
 /**
  * Чтение стрима хода: сторожа тишины нет (D4849, W1078) — ход кончается ответом, ошибкой,
  * закрытием потока, отменой снаружи или фактическим ответом сервера при событийной сверке.
+ * Обрыв потока при живом ходе — не конец хода: исход ждётся у сервера (awaitServerOutcome).
  */
 async function readTurnStream(
   response: TurnResponse,
@@ -435,6 +495,7 @@ async function readTurnStream(
     readonly onEvent?: () => void;
     readonly reconcile?: (check: () => void) => () => void;
     readonly log: (...args: unknown[]) => void;
+    readonly lostPollMs?: number;
   },
 ): Promise<TurnState> {
   let state = EMPTY_TURN;
@@ -475,14 +536,17 @@ async function readTurnStream(
     } catch (error) {
       if (state.outcome !== undefined) return state;
       if (serverVerdict !== undefined) return serverVerdict;
-      const recovered = await reconcileWithServer(session, state, options.log);
-      if (
-        recovered !== null &&
-        recovered.outcome !== undefined &&
-        recovered.outcome.kind !== "failed"
-      ) {
-        return recovered;
-      }
+      options.log(
+        "remind: the event stream broke, waiting for the turn on the server:",
+        error,
+      );
+      const recovered = await awaitServerOutcome(session, state, {
+        onEvent: options.onEvent,
+        log: options.log,
+        done: () => settled,
+        ...(options.lostPollMs === undefined ? {} : { pollMs: options.lostPollMs }),
+      });
+      if (recovered !== null && recovered.outcome !== undefined) return recovered;
       throw error;
     }
     if (state.outcome !== undefined) return state;
@@ -519,11 +583,12 @@ async function readWatchedTurn(
     readonly watch?: TurnWatch;
     readonly reconcile?: (check: () => void) => () => void;
     readonly log: (...args: unknown[]) => void;
+    readonly lostPollMs?: number;
   },
 ): Promise<TurnState> {
-  const { watch, reconcile, log } = options;
+  const { watch, reconcile, log, lostPollMs } = options;
   if (watch === undefined) {
-    return readTurnStream(response, session, { reconcile, log });
+    return readTurnStream(response, session, { reconcile, log, lostPollMs });
   }
   const sessionId = response.sessionId;
   const claimed = await watch.claim(sessionId);
@@ -532,6 +597,7 @@ async function readWatchedTurn(
       onEvent: claimed ? () => watch.pulse(sessionId) : undefined,
       reconcile,
       log,
+      lostPollMs,
     });
   } finally {
     if (claimed) watch.release(sessionId);
@@ -675,6 +741,7 @@ function readBefore(
     readonly watch?: TurnWatch;
     readonly reconcile?: (check: () => void) => () => void;
     readonly log: (...args: unknown[]) => void;
+    readonly lostPollMs?: number;
   },
 ): Promise<TurnState | typeof ABORTED> {
   if (isAborted(signal)) return Promise.resolve(ABORTED);
@@ -729,6 +796,8 @@ type TurnDeps = {
   readonly signal?: AbortSignal;
   /** Событийная подписка на сверку состояния у сервера (тик напоминания / SIGHUP). */
   readonly reconcile?: (check: () => void) => () => void;
+  /** Шаг опроса сервера после обрыва потока (STREAM_LOST_POLL_MS); шов теста. */
+  readonly lostPollMs?: number;
 };
 
 const withDefaults = (deps: TurnDeps) => ({
@@ -742,7 +811,7 @@ export async function runReminderTurn(
   deps: TurnDeps = {},
 ): Promise<ReminderTurn> {
   const { createClient, log } = withDefaults(deps);
-  const { signal, watch, reconcile } = deps;
+  const { signal, watch, reconcile, lostPollMs } = deps;
   if (isAborted(signal)) return deadlineTurn(noFeedback);
   const aborted = abortedBy(signal);
   const client = await createClient(options);
@@ -755,6 +824,7 @@ export async function runReminderTurn(
       watch,
       reconcile,
       log,
+      lostPollMs,
     });
     const result = await settleTurn(state, created.session, log);
     return state !== ABORTED && state.turnId

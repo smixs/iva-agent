@@ -521,12 +521,14 @@ void test("seed=76002: any history ending in at least three identical failures s
   );
 });
 
-void test("stream middleware skips model on stop and passes model stream through otherwise", async () => {
-  let called = 0;
+// ADR-0040: стоп не отвечает владельцу вместо модели. Ход идёт дальше, а модель
+// получает системную пометку о серии сбоев и сама решает, что сказать.
+void test("stream middleware hands the stop to the model and passes the stream through", async () => {
+  const prompts: LanguageModelV4Prompt[] = [];
   const model = wrapLanguageModel({
     model: new MockLanguageModelV4({
-      doStream: () => {
-        called++;
+      doStream: (options) => {
+        prompts.push(options.prompt);
         return Promise.resolve({
           stream: new ReadableStream<LanguageModelV4StreamPart>({
             start(c) {
@@ -547,37 +549,41 @@ void test("stream middleware skips model on stop and passes model stream through
       })
     ).stream,
   );
-  assert.equal(called, 0);
-  assert.equal(
-    stopped.some((part) => part.type === "tool-call"),
-    false,
-  );
-  assert.equal(
-    stopped.find((part) => part.type === "finish")?.finishReason.unified,
-    "stop",
-  );
-  assert.ok(
-    stopped.some(
-      (part) => part.type === "text-delta" && part.delta.includes("read_file"),
-    ),
-  );
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(stopped, [
+    { type: "text-start", id: "real" },
+    { type: "text-delta", id: "real", delta: "real" },
+  ]);
+  const hint = prompts[0].at(-1);
+  assert.equal(hint?.role, "user");
+  assert.match(JSON.stringify(hint), /read_file/u);
+  assert.match(JSON.stringify(hint), /not from the owner|не от владельца/u);
   const passed = await convertReadableStreamToArray(
     (await model.doStream({ prompt: [user, ...failed("a")] })).stream,
   );
-  assert.equal(called, 1);
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].at(-1)?.role, "tool");
   assert.deepEqual(passed, [
     { type: "text-start", id: "real" },
     { type: "text-delta", id: "real", delta: "real" },
   ]);
 });
 
-void test("generate middleware returns only text with zero usage and does not call model", async () => {
-  let called = 0;
+void test("generate middleware calls the model with the stop note instead of answering itself", async () => {
+  const prompts: LanguageModelV4Prompt[] = [];
   const model = wrapLanguageModel({
     model: new MockLanguageModelV4({
-      doGenerate: () => {
-        called++;
-        throw new Error("model should not run");
+      doGenerate: (options) => {
+        prompts.push(options.prompt);
+        return Promise.resolve({
+          content: [{ type: "text", text: "model answer" }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: {
+            inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 1, text: 1, reasoning: 0 },
+          },
+          warnings: [],
+        });
       },
     }),
     middleware: repeatGuardMiddleware,
@@ -585,14 +591,9 @@ void test("generate middleware returns only text with zero usage and does not ca
   const result = await model.doGenerate({
     prompt: [user, ...failed("gen-a"), ...failed("gen-b"), ...failed("gen-c")],
   });
-  assert.equal(called, 0);
-  assert.deepEqual(
-    result.content.map((part) => part.type),
-    ["text"],
-  );
-  assert.equal(result.finishReason.unified, "stop");
-  assert.equal(result.usage.inputTokens.total, 0);
-  assert.equal(result.usage.outputTokens.total, 0);
+  assert.equal(prompts.length, 1);
+  assert.match(JSON.stringify(prompts[0].at(-1)), /read_file/u);
+  assert.deepEqual(result.content, [{ type: "text", text: "model answer" }]);
 });
 
 void test("a rejected call is journaled even when no turn scope exists", () => {

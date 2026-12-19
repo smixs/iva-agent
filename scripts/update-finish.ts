@@ -12,7 +12,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { CATALOG, catalogProvider } from "./lib/model-catalog.ts";
-import { notificationChat } from "../packages/notification-chat/index.ts";
 import { redactNotice } from "./lib/notice.ts";
 import {
   alertOnce,
@@ -706,36 +705,33 @@ export function tombstoned(
     .sort();
 }
 
-/** How long an Alert may hold the update: as long as the bridge waits for a Bot API call. */
-const ALERT_SEND_TIMEOUT_MS = 30_000;
-
 /**
- * One plain message to the owner's chat. A direct Bot API call, like the update offer
- * this Alert stands beside (scripts/check-update.ts): the marked-up sender lives in the
- * authored tree, and this process runs in a version directory that may not have a
- * `node_modules` yet - a dependency reached on any path through it is a crash with no
- * update (scripts/lib/version-update.test.ts pins that). The text reaches it through the
- * outbound Gate (alertOwnerOnce): the stock-build Alert carries a line of build output.
+ * The Alert of an update goes to the agent, not to the owner (ADR-0040, W1896/W1897): a wake
+ * row with what broke and what to do; the agent tells the owner in its own words. The agent
+ * half is reached by a call inside try/catch, like the outbound Gate: this process runs in a
+ * version directory that may not have a `node_modules` yet, and the walk in
+ * scripts/lib/version-update.test.ts pins that the wake reaches no package.
  */
-function sendToChat(
-  token: string,
-  chat: string,
+function wakeOwnerAgent(
+  dataDir: string,
+  key: string,
 ): (text: string) => Promise<boolean> {
   return async (text) => {
     try {
-      const response = await fetch(
-        `https://api.telegram.org/bot${token}/sendMessage`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chat_id: chat, text }),
-          // The update waits for this; a Telegram that does not answer is a failed send.
-          signal: AbortSignal.timeout(ALERT_SEND_TIMEOUT_MS),
-        },
+      const { wakeAgent } = await import("#lib/agent-wake.ts");
+      return (
+        wakeAgent(
+          {
+            key: `update:${key}`,
+            source: "update",
+            where: "iva update (finishing the new version)",
+            reason: text,
+          },
+          { dir: dataDir },
+        ) !== null
       );
-      return response.ok;
     } catch (error) {
-      console.error("[alert] could not send the alert:", error);
+      console.error("[alert] could not wake the agent:", error);
       return false;
     }
   };
@@ -755,7 +751,7 @@ export async function alertOwnerAboutPlugins(
   layout: ReturnType<typeof layoutFor>,
   failures: readonly PluginFailure[],
   notify: Say,
-  /** The chat, or a stand-in for it in tests; absent means the installation's own. */
+  /** A stand-in for the agent wake in tests; absent means this installation's agent (ADR-0040). */
   send?: (text: string) => Promise<boolean>,
 ): Promise<void> {
   notify(pluginsOffNotice(failures));
@@ -803,12 +799,12 @@ export async function alertOwnerAboutCustom(
   );
 }
 
-/** What the update output names when an Alert about the userbot did not reach the chat. */
+/** What the update output names when an Alert about the userbot did not reach the agent. */
 const USERBOT = "the userbot";
 
-/** The one output line for an Alert the chat did not get. */
+/** The one output line for an Alert the agent did not get (ADR-0040: it goes to Iva, not the chat). */
 function untold(about: string): string {
-  return `could not tell you in Telegram about ${about}`;
+  return `could not hand Iva the problem with ${about}`;
 }
 
 /**
@@ -880,7 +876,7 @@ function customEssence(dataDir: string): string {
   }
 }
 
-/** One Alert through the installation's chat, throttled by its key and essence. */
+/** One Alert to the agent of the installation, throttled by its key and essence. */
 async function alertOwnerOnce(
   layout: ReturnType<typeof layoutFor>,
   alert: {
@@ -893,10 +889,7 @@ async function alertOwnerOnce(
   notify: Say,
   send?: (text: string) => Promise<boolean>,
 ): Promise<void> {
-  const token = String(layout.values.TELEGRAM_BOT_TOKEN ?? "").trim();
-  const chat = notificationChat(layout.values);
-  const deliver = send ?? (token && chat ? sendToChat(token, chat) : null);
-  if (!deliver) return; // Nowhere to say it; the output above is all there is.
+  const deliver = send ?? wakeOwnerAgent(layout.data, alert.key);
   // Через outbound-Gate: строка ошибки сборки — вывод файлов владельца, данные рантайма.
   const text = await redactNotice(
     alert.text(await noticeTranslator(layout.values)),

@@ -1,7 +1,12 @@
-// Сообщение о падении хода. У terminal-сбоя eve присылает и turn.failed, и
-// session.failed — оба несут одну и ту же беду, но пользователь должен увидеть её
-// один раз. Заявка на уведомление берётся по сессии и ходу и живёт TTL; не ушедшее
-// сообщение освобождает заявку, чтобы следующее событие всё-таки объяснило сбой.
+// Падение хода чата. У terminal-сбоя eve присылает и turn.failed, и session.failed —
+// оба несут одну и ту же беду, а разбирать её агент должен один раз. Заявка берётся по
+// сессии и ходу и живёт TTL; не записанная строка пробуждения освобождает заявку.
+//
+// Закон ADR-0040 (W1896/W1897): ошибку получает агент, а не пользователь. Упавший ход
+// будит агента новым ходом в чате владельца (agent/lib/agent-wake.ts) — причина, где,
+// вопрос владельца. Пользователь системного текста сбоя не получает. Исключение — протухший
+// вход в модель: это не ошибка для агента (он не проснётся), а просьба о действии владельцу —
+// Alert входа (ADR-0007, model-auth-alert.ts) идёт прежним путём.
 //
 // Это служебная реплика канала, а не текст модели, но не мимо гейта: срок сброса лимита и
 // путь до поля схемы взяты из ответа провайдера. Отправку модуль поэтому просит брендованную
@@ -16,6 +21,7 @@ import {
 } from "./model-auth-dispatch.ts";
 import { tr } from "./i18n.ts";
 import type { NoticeSend } from "./outbox.ts";
+import { wakeAgent, type AgentWakeInput } from "./agent-wake.ts";
 
 export type TelegramFailureData = {
   message: string;
@@ -83,11 +89,31 @@ export function telegramFailureMessage(
   return tr(text.en, text.ru);
 }
 
-// Отправляет объяснение сбоя ровно один раз на ход: turn.failed и следующий за ним
-// session.failed того же сбоя несут один ход (либо null), а второй упавший ход той же
-// сессии получает своё уведомление. Сбой самой отправки глотаем: сообщение об ошибке
-// не повод рушить обработчик события.
-export async function notifyTelegramFailure(
+/** Строка пробуждения по упавшему ходу: где, причина, вопрос владельца. */
+export function turnFailureWake(
+  sessionId: string,
+  turnId: string | null,
+  data: TelegramFailureData,
+): AgentWakeInput {
+  const chat = String(data.chatId ?? "unknown");
+  const question = (data.question ?? "").replace(/\s+/gu, " ").trim();
+  return {
+    key: `turn:${chat}`,
+    source: "turn",
+    where: `${data.group === true ? "Group chat" : "Chat"} ${chat}, session ${sessionId}${turnId ? `, turn ${turnId}` : ""}`,
+    reason: data.message || "the turn failed without a message",
+    step:
+      question === ""
+        ? null
+        : `answering the message: «${question.slice(0, 400)}»${data.media === true ? " (it had an attachment)" : ""}`,
+    done: null,
+  };
+}
+
+// Разбирает сбой ровно один раз на ход: turn.failed и следующий за ним session.failed того
+// же сбоя несут один ход (либо null), а второй упавший ход той же сессии будит агента снова.
+// Сбой пробуждения глотаем: он не повод рушить обработчик события.
+export function notifyTelegramFailure(
   sessionId: string,
   turnId: string | null,
   data: TelegramFailureData,
@@ -95,9 +121,11 @@ export async function notifyTelegramFailure(
   {
     now = Date.now(),
     authDispatch = dispatchModelAuth,
+    wake = wakeAgent,
   }: {
     now?: number;
     authDispatch?: (observation: AuthObservation) => Promise<void>;
+    wake?: (input: AgentWakeInput) => string | null;
   } = {},
 ): Promise<void> {
   const provider = modelAuthFailure(data);
@@ -111,7 +139,7 @@ export async function notifyTelegramFailure(
     turnId === "" ? null : turnId,
     now,
   );
-  if (claim === null) return;
+  if (claim === null) return Promise.resolve();
   const reply = async () => {
     try {
       await send(telegramFailureMessage(data));
@@ -134,14 +162,16 @@ export async function notifyTelegramFailure(
       ownerReply:
         !data.group && owner !== "" && String(data.chatId ?? "") === owner,
     });
-    return;
+    return Promise.resolve();
   }
   try {
-    await reply();
+    if (wake(turnFailureWake(sessionId, turnId, data)) === null)
+      throw new Error("wake row not written");
   } catch (error) {
     releaseFailureNotification(sessionId, claim);
     console.error(
-      `[telegram] не смог отправить уведомление о сбое хода: ${String(error)}`,
+      `[telegram] не смог разбудить агента по сбою хода: ${String(error)}`,
     );
   }
+  return Promise.resolve();
 }

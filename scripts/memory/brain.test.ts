@@ -10,18 +10,40 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import fc from "fast-check";
 import { isTransientPushError, PUSH_DELAYS_MS } from "./brain.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
+
+/**
+ * Что Brain отдал агенту (ADR-0040: сбой получает агент, а не владелец): причины строк
+ * пробуждения в data/agent-wakes/.
+ */
+function wakes(data: string): string[] {
+  const dir = join(data, "agent-wakes");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".json") && name !== ".budget.json")
+    .sort()
+    .map(
+      (name) =>
+        (
+          JSON.parse(readFileSync(join(dir, name), "utf8")) as {
+            reason: string;
+          }
+        ).reason,
+    );
+}
+
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
@@ -315,11 +337,9 @@ globalThis.fetch = async (_url, init) => {
       },
     );
   const alerts = () =>
-    existsSync(sent)
-      ? readFileSync(sent, "utf8")
-          .split("\n")
-          .filter((row) => /gh auth login/u.test(row))
-      : [];
+    wakes(join(dirname(sent), "data")).filter((row) =>
+      /gh auth login/u.test(row),
+    );
   writeFileSync(join(data, "settings.json"), '{"language":"ru"}\n');
   brain();
   assert.equal(alerts().length, 1, "первый Alert доставлен");
@@ -365,11 +385,9 @@ globalThis.fetch = async (_url, init) => {
     NODE_OPTIONS: `--import=${preload}`,
   };
   const alerts = () =>
-    existsSync(sent)
-      ? readFileSync(sent, "utf8")
-          .split("\n")
-          .filter((row) => row.includes("film.mp4"))
-      : [];
+    wakes(join(dirname(sent), "data")).filter((row) =>
+      row.includes("film.mp4"),
+    );
 
   const run = fx.brain(chat);
   assert.equal(run.status, 0, run.stderr);
@@ -522,10 +540,7 @@ globalThis.fetch = async (_url, init) => {
     existsSync(pushLog)
       ? readFileSync(pushLog, "utf8").trim().split("\n").filter(Boolean)
       : [];
-  const alerts = () =>
-    existsSync(sent)
-      ? readFileSync(sent, "utf8").trim().split("\n").filter(Boolean)
-      : [];
+  const alerts = () => wakes(join(dirname(sent), "data"));
   return { bare, vault: fx.vault, run, pushCalls, alerts };
 }
 
@@ -696,9 +711,7 @@ globalThis.fetch = async (_url, init) => {
     .trim()
     .split("\n")
     .filter(Boolean);
-  const alerts = existsSync(sent)
-    ? readFileSync(sent, "utf8").trim().split("\n").filter(Boolean)
-    : [];
+  const alerts = wakes(join(dirname(sent), "data"));
 
   assert.equal(run.status, 1, run.stderr);
   assert.equal(pushCalls.length, 1, run.stderr);
@@ -753,7 +766,7 @@ globalThis.fetch = async (_url, init) => {
     .trim()
     .split("\n")
     .filter(Boolean);
-  const alerts = readFileSync(sent, "utf8").trim().split("\n").filter(Boolean);
+  const alerts = wakes(join(dirname(sent), "data"));
 
   assert.equal(run.status, 1, run.stderr);
   assert.equal(pushCalls.length, 1, run.stderr);
@@ -808,9 +821,7 @@ globalThis.fetch = async (_url, init) => {
     .trim()
     .split("\n")
     .filter(Boolean);
-  const alerts = existsSync(sent)
-    ? readFileSync(sent, "utf8").trim().split("\n").filter(Boolean)
-    : [];
+  const alerts = wakes(join(dirname(sent), "data"));
 
   assert.equal(run.status, 1, run.stderr);
   assert.equal(pushCalls.length, 1, run.stderr);
@@ -897,9 +908,7 @@ globalThis.fetch = async (_url, init) => {
     .trim()
     .split("\n")
     .filter(Boolean);
-  const alerts = existsSync(sent)
-    ? readFileSync(sent, "utf8").trim().split("\n").filter(Boolean)
-    : [];
+  const alerts = wakes(join(dirname(sent), "data"));
 
   assert.equal(run.status, 0, run.stderr);
   assert.equal(pushCalls.length, 2, run.stderr);

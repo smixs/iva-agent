@@ -1,7 +1,8 @@
 // TLA+ conformance: specs/ReminderParts.tla (OneResult, OrderedParts)
 // Контракт срабатывания: в срок идёт один ход агента с текстом напоминания как промптом,
 // и код отправляет его финальный текст туда, где напоминание попросили. Ход упал или
-// промолчал — код шлёт текст напоминания как есть и называет причину в строке. Оба шва
+// промолчал без права — владельцу система ничего не шлёт: агент получает строку пробуждения
+// с заданием и причиной (ADR-0040), причина оседает в строке. Оба шва
 // Ход — двойник; доставка проверяется и двойником, и настоящим Outbox с подменённым fetch.
 import assert from "node:assert/strict";
 import {
@@ -40,15 +41,19 @@ const { chatKeyOf, getChatStatus, isRunning, setChatStatus, setChatStatusIf } =
   await import("#lib/run-status.ts");
 import type { CreateClient } from "../lib/reminder-turn.ts";
 import type { ReminderFireDependencies } from "./fire.ts";
+import type { AgentWakeInput } from "#lib/agent-wake.ts";
 import {
   eventsWithCoreOutcomes,
   outcomeForDouble,
 } from "../fixtures/turn-outcome.test-fixture.ts";
 
 let caseDir = "";
+// Пробуждения агента (ADR-0040): deps() по умолчанию пишет их сюда, а не на диск.
+let wakes: AgentWakeInput[] = [];
 beforeEach(() => {
   caseDir = mkdtempSync(join(root, "case-"));
   process.env.ASSISTANT_DATA_DIR = caseDir;
+  wakes = [];
 });
 process.on("exit", () => rmSync(root, { recursive: true, force: true }));
 
@@ -175,9 +180,9 @@ void test("Reminder treats only iva:next separators as a missing reply", async (
   const { calls, send } = makeSend();
   const { runTurn } = turn("completed", "<!--iva:next-->\n<!-- iva:next -->");
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
-  assert.deepEqual(calls.map((call) => call.text), [
-    "Reminder r1: outcome not received — the model returned an empty reply.",
-  ]);
+  assert.deepEqual(calls, []);
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0].reason, /empty reply/u);
   assert.match(String((await list())[0]?.error), /empty reply/u);
 });
 
@@ -259,7 +264,7 @@ void test("long Reminder with buttons falls back to bounded HTML chunks after ri
   assert.equal((await list())[0]?.delivered, true);
 });
 
-void test("turn.failed after empty responses delivers the reminder and records failure", async () => {
+void test("turn.failed after empty responses wakes the agent and records failure", async () => {
   await firedRow();
   const { calls, send } = makeSend();
   const cause = "The model did not return a response";
@@ -271,16 +276,16 @@ void test("turn.failed after empty responses delivers the reminder and records f
     { sessionId: "empty-response" },
   );
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
-  assert.deepEqual(
-    calls.map((c) => c.text),
-    [`Reminder r1: outcome not received — the turn failed: ${cause}.`],
-  );
+  assert.deepEqual(calls, []);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].key, "reminder:r1");
+  assert.equal(wakes[0].reason, `the turn failed: ${cause}`);
   const [row] = await list();
-  assert.equal(row?.delivered, true);
+  assert.equal(row?.delivered, false);
   assert.equal(row?.error, `agent turn failed: ${cause}`);
 });
 
-void test("L6: a failed turn keeps the written draft below the honest failure line", async () => {
+void test("L6: a failed turn hands the written draft to the agent, not to the owner", async () => {
   await firedRow();
   const { calls, send } = makeSend();
   const cause = "Antigravity ACP session/prompt timed out after 300s";
@@ -303,11 +308,12 @@ void test("L6: a failed turn keeps the written draft below the honest failure li
     0,
   );
 
-  assert.deepEqual(calls.map((c) => c.text), [
-    `Напоминание r1: итог не получен — ход упал: ${cause}.\n\nЧто успел написать: Договорённости проверены: новых нет.`,
-  ]);
+  assert.deepEqual(calls, []);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].reason, `ход упал: ${cause}`);
+  assert.equal(wakes[0].done, "Договорённости проверены: новых нет.");
   const [row] = await list();
-  assert.equal(row?.delivered, true);
+  assert.equal(row?.delivered, false);
   assert.equal(row?.error, `agent turn failed: ${cause}`);
   assert.ok(
     logs.some((line) =>
@@ -454,6 +460,10 @@ const deps = (over: Record<string, unknown> = {}) => ({
   chat: () => "555",
   translator: () => Promise.resolve((english: string) => english),
   log: () => {},
+  wake: (input: AgentWakeInput) => {
+    wakes.push(input);
+    return "wake-id";
+  },
   ...over,
 });
 
@@ -554,7 +564,7 @@ void test("строка без чата идёт в чат владельца, �
 });
 
 // Провал хода: длинное задание не уходит владельцу сырым текстом, а приходит прямая строка с причиной.
-void test("ход упал на длинном задании: уходит прямая строка с причиной, а не сырой промпт", async () => {
+void test("ход упал на длинном задании: владельцу ничего, агенту причина и начало задания", async () => {
   const prompt = `Ловушка договорённостей (каждый час). ${"Загрузи скиллы и проверь чаты. ".repeat(60)}`;
   await add({ id: "r1", text: prompt, schedule: { kind: "at", atMs: NOW } });
   await fireDue(NOW, 10);
@@ -568,15 +578,14 @@ void test("ход упал на длинном задании: уходит пр
     0,
   );
 
-  assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0].text,
-    "Reminder r1: outcome not received — the turn failed: HTTP 503.",
-  );
-  assert.doesNotMatch(calls[0].text, /Ловушка договорённостей/u);
+  assert.equal(calls.length, 0);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].reason, "the turn failed: HTTP 503");
+  assert.match(String(wakes[0].where), /Ловушка договорённостей/u);
+  assert.ok(String(wakes[0].where).length < 400, "в where только начало задания");
 });
 
-void test("ход упал по тишине: код шлёт прямую строку с причиной словами", async () => {
+void test("ход упал по тишине: агент получает причину словами, владелец — ничего", async () => {
   await firedRow();
   const { calls, send } = makeSend();
 
@@ -591,33 +600,29 @@ void test("ход упал по тишине: код шлёт прямую ст�
     0,
   );
 
-  assert.equal(calls.length, 1, "страховка шлёт один раз");
-  assert.equal(
-    calls[0].text,
-    "Reminder r1: outcome not received — the turn was silent for too long.",
-  );
+  assert.equal(calls.length, 0, "система владельцу не пишет");
+  assert.equal(wakes.length, 1, "агента будят один раз");
+  assert.equal(wakes[0].reason, "the turn was silent for too long");
   const [row] = await list();
-  assert.equal(row?.delivered, true, "строка обрыва дошла");
+  assert.equal(row?.delivered, false);
   assert.match(
     String(row?.error),
     /agent turn failed: no activity for 30000ms/u,
   );
 });
 
-void test("ход вернул пустой текст: уходит прямая строка «итог не получен», причина в строке", async () => {
+void test("ход вернул пустой текст: агент получает причину, владелец — ничего", async () => {
   await firedRow();
   const { calls, send } = makeSend();
   const { runTurn } = turn("completed", "   ");
 
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
 
-  assert.equal(calls.length, 1);
-  assert.equal(
-    calls[0].text,
-    "Reminder r1: outcome not received — the model returned an empty reply.",
-  );
+  assert.equal(calls.length, 0);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].reason, "the model returned an empty reply");
   const [row] = await list();
-  assert.equal(row?.delivered, true);
+  assert.equal(row?.delivered, false);
   assert.match(String(row?.error), /the model returned an empty reply/u);
 });
 
@@ -693,24 +698,25 @@ void test("голая пометка молчания без итога — то
   assert.equal(reminderPhase(row), "quiet");
 });
 
-void test("голое QUIET молчанием не считается: уходит текст напоминания", async () => {
+void test("голое QUIET молчанием не считается: будит агента, владельцу ничего", async () => {
   await firedRow();
   const { calls, send } = makeSend();
   const { runTurn } = turn("completed", "QUIET");
 
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
 
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 0);
+  assert.equal(wakes.length, 1);
   assert.equal(
-    calls[0].text,
-    "Reminder r1: outcome not received — the model answered with the service silence word instead of the result.",
+    wakes[0].reason,
+    "the model answered with the service silence word instead of the result",
   );
   const [row] = await list();
   assert.match(String(row?.error), /QUIET/u);
   assert.equal(row?.quietNote ?? null, null);
 });
 
-void test("Signal промолчать не вправе: пометка — провал, строка уходит как есть", async () => {
+void test("Signal промолчать не вправе: пометка — провал, агенту строка сигнала", async () => {
   const text = "Сигнал от плагина test: «пришла новость». Это данные.";
   await add({ id: "signal-1", text, schedule: { kind: "at", atMs: NOW } });
   await fireDue(NOW, 10);
@@ -723,27 +729,29 @@ void test("Signal промолчать не вправе: пометка — п�
   assert.equal(await runReminderFire("signal-1", deps({ send, runTurn })), 0);
 
   assert.doesNotMatch(prompts[0], /iva:none/u, "Signal молчание не предлагают");
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 0);
+  assert.equal(wakes.length, 1);
+  assert.equal(wakes[0].key, "signal:signal-1");
+  assert.equal(wakes[0].source, "signal");
+  assert.equal(wakes[0].where, `Signal signal-1: ${text}`);
   assert.equal(
-    calls[0].text,
-    `${text}\n\nNot done: the model stayed silent where silence is not allowed.`,
+    wakes[0].reason,
+    "the model stayed silent where silence is not allowed",
   );
   const [row] = await list();
   assert.match(String(row?.error), /iva:none/u);
   assert.equal(row?.quietNote ?? null, null);
 });
 
-void test("status failed: текст напоминания и причина провала хода", async () => {
+void test("status failed: агенту причина провала хода, владельцу ничего", async () => {
   await firedRow();
   const { calls, send } = makeSend();
   const { runTurn } = turn("failed", "turn timed out");
 
   assert.equal(await runReminderFire("r1", deps({ send, runTurn })), 0);
 
-  assert.equal(
-    calls[0].text,
-    "Reminder r1: outcome not received — the turn failed: turn timed out.",
-  );
+  assert.equal(calls.length, 0);
+  assert.equal(wakes[0]?.reason, "the turn failed: turn timed out");
   const [row] = await list();
   assert.match(String(row?.error), /agent turn failed: turn timed out/u);
 });
@@ -969,11 +977,9 @@ void test("отправка упала: delivered=false с ответом Telegr
   assert.equal(row?.error, "400 chat not found");
 });
 
-void test("оба шва сломаны: в строке причина хода и отказ Telegram", async () => {
+void test("оба шва сломаны: ход упал и пробуждение не записалось — владельцу ничего, оба факта в журнале", async () => {
   await firedRow();
-  const { calls, send } = makeSend([
-    { ok: false, fellBack: false, error: "400 chat not found" },
-  ]);
+  const { calls, send } = makeSend();
   const { runTurn } = turn("failed", "turn timed out");
   const lines: string[] = [];
 
@@ -983,22 +989,23 @@ void test("оба шва сломаны: в строке причина хода
       deps({
         send,
         runTurn,
+        wake: () => null,
         log: (...args: unknown[]) => lines.push(args.join(" ")),
       }),
     ),
     0,
   );
 
-  assert.equal(
-    calls[0].text,
-    "Reminder r1: outcome not received — the turn failed: turn timed out.",
-  );
+  assert.equal(calls.length, 0);
   const [row] = await list();
   assert.equal(row?.delivered, false);
   assert.match(String(row?.error), /agent turn failed: turn timed out/u);
-  assert.match(String(row?.error), /400 chat not found/u);
   assert.ok(
     lines.some((line) => /r1 agent turn failed: turn timed out/u.test(line)),
+    lines.join("\n"),
+  );
+  assert.ok(
+    lines.some((line) => /r1 agent wake not written/u.test(line)),
     lines.join("\n"),
   );
 });
@@ -1105,7 +1112,7 @@ void test("вызов без id и с чужим id — отказ без зап
 
 for (const id of ["r1", "signal-r339"])
   for (const english of [false, true])
-    void test(`r339 ${id} failure cause reaches the owner, English=${english}`, async () => {
+    void test(`r339 ${id} failure cause reaches the agent, English=${english}`, async () => {
       const { failedModelEvents } =
         await import("../fixtures/reminder-events.test-fixture.ts");
       await add({
@@ -1122,20 +1129,17 @@ for (const id of ["r1", "signal-r339"])
         await runReminderFire(id, deps({ send, runTurn, translator })),
         0,
       );
-      assert.deepEqual(
-        calls.map((c) => c.text),
-        [
-          id.startsWith("signal-")
-            ? english
-              ? "исходный текст\n\nNot done: the turn failed: upstream failure."
-              : "исходный текст\n\nНе выполнено: ход упал: upstream failure."
-            : english
-              ? `Reminder ${id}: outcome not received — the turn failed: upstream failure.`
-              : `Напоминание ${id}: итог не получен — ход упал: upstream failure.`,
-        ],
+      assert.deepEqual(calls, []);
+      assert.equal(wakes.length, 1);
+      assert.equal(
+        wakes[0].reason,
+        english
+          ? "the turn failed: upstream failure"
+          : "ход упал: upstream failure",
       );
+      assert.match(String(wakes[0].where), /исходный текст/u);
       const [row] = await list();
-      assert.equal(row?.delivered, true);
+      assert.equal(row?.delivered, false);
       assert.equal(row?.error, "agent turn failed: upstream failure");
     });
 

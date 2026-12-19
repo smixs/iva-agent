@@ -1,55 +1,97 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { noticeSender } from "./outbox.ts";
+import { wakeAgent, type AgentWakeInput } from "./agent-wake.ts";
 import {
   notifyTelegramFailure,
   telegramFailureMessage,
 } from "./telegram-failure-notice.ts";
 
-// Собираем ровно то, что увидел бы Bot API: отправку модуль принимает только
-// брендованную, поэтому коллектор оборачивается тем же швом, что и канал.
+// ADR-0040: упавший ход будит агента, в чат системой ничего не уходит. Коллектор
+// ловит и то, что увидел бы Bot API (должно остаться пустым), и строки пробуждения,
+// записанные настоящим wakeAgent во временный каталог — с его же вычисткой секретов.
 function collector() {
   const sent: string[] = [];
+  const wakes: AgentWakeInput[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "iva-failure-wake-"));
   return {
     sent,
+    wakes,
     send: noticeSender((text: string) => {
       sent.push(text);
       return Promise.resolve(null);
     }),
+    wake: (input: AgentWakeInput) => {
+      wakes.push(input);
+      return wakeAgent(input, { dir, now: 1_000 });
+    },
+    rows: () => {
+      const wakeDir = join(dir, "agent-wakes");
+      return readdirSync(wakeDir)
+        .filter((name) => name.endsWith(".json"))
+        .map((name) => readFileSync(join(wakeDir, name), "utf8"));
+    },
   };
 }
 
 await test("turn.failed и session.failed об одной сессии объясняют сбой один раз", async () => {
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes } = collector();
   const data = { message: "provider exploded" };
 
-  await notifyTelegramFailure("s-1", "turn_0", data, send, { now: 1_000 });
-  await notifyTelegramFailure("s-1", null, data, send, { now: 1_050 });
+  await notifyTelegramFailure("s-1", "turn_0", data, send, {
+    now: 1_000,
+    wake,
+  });
+  await notifyTelegramFailure("s-1", null, data, send, { now: 1_050, wake });
 
-  assert.equal(sent.length, 1);
+  assert.equal(wakes.length, 1);
+  assert.equal(sent.length, 0);
 });
 
 await test("два упавших хода одной сессии внутри минуты объясняются оба, один ход - один раз", async () => {
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes } = collector();
   const data = { message: "provider exploded" };
 
-  await notifyTelegramFailure("s-turns", "turn_0", data, send, { now: 1_000 });
-  await notifyTelegramFailure("s-turns", "turn_1", data, send, { now: 1_050 });
-  assert.equal(sent.length, 2);
+  await notifyTelegramFailure("s-turns", "turn_0", data, send, {
+    now: 1_000,
+    wake,
+  });
+  await notifyTelegramFailure("s-turns", "turn_1", data, send, {
+    now: 1_050,
+    wake,
+  });
+  assert.equal(wakes.length, 2);
+  assert.equal(sent.length, 0);
 
-  await notifyTelegramFailure("s-turns", "turn_1", data, send, { now: 1_100 });
-  assert.equal(sent.length, 2);
+  await notifyTelegramFailure("s-turns", "turn_1", data, send, {
+    now: 1_100,
+    wake,
+  });
+  assert.equal(wakes.length, 2);
+  assert.equal(sent.length, 0);
 
-  await notifyTelegramFailure("s-turns", null, data, send, { now: 1_150 });
-  assert.equal(sent.length, 2);
+  await notifyTelegramFailure("s-turns", null, data, send, {
+    now: 1_150,
+    wake,
+  });
+  assert.equal(wakes.length, 2);
+  assert.equal(sent.length, 0);
 
   // Обратный порядок того же сбоя: заявку первым взял session.failed (null),
   // поэтому названный ход в окне молчит, а не объясняет ту же беду второй раз.
-  await notifyTelegramFailure("s-null-first", null, data, send, { now: 2_000 });
+  await notifyTelegramFailure("s-null-first", null, data, send, {
+    now: 2_000,
+    wake,
+  });
   await notifyTelegramFailure("s-null-first", "turn_9", data, send, {
     now: 2_050,
+    wake,
   });
-  assert.equal(sent.length, 3);
+  assert.equal(wakes.length, 3);
+  assert.equal(sent.length, 0);
 });
 
 await test("ход без имени считается по сессии и говорит об этом в журнал", async (t) => {
@@ -61,13 +103,14 @@ await test("ход без имени считается по сессии и г�
   t.after(() => {
     console.error = original;
   });
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes } = collector();
   const data = { message: "provider exploded" };
 
-  await notifyTelegramFailure("s-noname", "", data, send, { now: 1_000 });
-  await notifyTelegramFailure("s-noname", "", data, send, { now: 1_050 });
+  await notifyTelegramFailure("s-noname", "", data, send, { now: 1_000, wake });
+  await notifyTelegramFailure("s-noname", "", data, send, { now: 1_050, wake });
 
-  assert.equal(sent.length, 1);
+  assert.equal(wakes.length, 1);
+  assert.equal(sent.length, 0);
   assert.ok(
     logged.some((line) => line.includes("turnId")),
     `ожидалась строка про turnId в журнале, получено: ${JSON.stringify(logged)}`,
@@ -75,30 +118,41 @@ await test("ход без имени считается по сессии и г�
 });
 
 await test("другая сессия и повтор после TTL получают своё объяснение", async () => {
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes } = collector();
   const data = { message: "provider exploded" };
 
-  await notifyTelegramFailure("s-2", "turn_0", data, send, { now: 1_000 });
-  await notifyTelegramFailure("s-3", "turn_0", data, send, { now: 1_000 });
-  await notifyTelegramFailure("s-2", "turn_0", data, send, { now: 61_001 });
+  await notifyTelegramFailure("s-2", "turn_0", data, send, {
+    now: 1_000,
+    wake,
+  });
+  await notifyTelegramFailure("s-3", "turn_0", data, send, {
+    now: 1_000,
+    wake,
+  });
+  await notifyTelegramFailure("s-2", "turn_0", data, send, {
+    now: 61_001,
+    wake,
+  });
 
-  assert.equal(sent.length, 3);
+  assert.equal(wakes.length, 3);
+  assert.equal(sent.length, 0);
 });
 
-await test("несостоявшаяся отправка возвращает заявку следующему событию", async () => {
-  const { sent, send } = collector();
+await test("незаписанное пробуждение возвращает заявку следующему событию", async () => {
+  const { sent, send, wake, wakes } = collector();
   const data = { message: "provider exploded" };
 
-  await notifyTelegramFailure(
-    "s-4",
-    "turn_0",
-    data,
-    noticeSender(() => Promise.reject(new Error("Telegram 502"))),
-    { now: 1_000 },
-  );
-  await notifyTelegramFailure("s-4", "turn_0", data, send, { now: 1_100 });
+  await notifyTelegramFailure("s-4", "turn_0", data, send, {
+    now: 1_000,
+    wake: () => null,
+  });
+  await notifyTelegramFailure("s-4", "turn_0", data, send, {
+    now: 1_100,
+    wake,
+  });
 
-  assert.equal(sent.length, 1);
+  assert.equal(wakes.length, 1);
+  assert.equal(sent.length, 0);
 });
 
 // Error id владельцу ничего не говорит: он остаётся в журнале и Trace, в чат не идёт.
@@ -134,10 +188,10 @@ await test("обрыв посреди ответа: в чат идёт вопр�
   assert.doesNotMatch(text, /err-78|Error id/u);
 });
 
-// #284: молчание модели повторяется в длинном разговоре — в чат доезжает подсказка про /new,
-// и Gate её не режет. Ошибка дословно из provider.ts.
-await test("молчание модели: в чат доезжает подсказка про /new без кнопки", async () => {
-  const { sent, send } = collector();
+// #284: молчание модели повторяется в длинном разговоре. По ADR-0040 сбой будит агента,
+// а подсказка про /new живёт в telegramFailureMessage (путь входа). Ошибка дословно из provider.ts.
+await test("молчание модели будит агента, а подсказка про /new остаётся без кнопки", async () => {
+  const { sent, send, wake, wakes } = collector();
 
   await notifyTelegramFailure(
     "s-silent",
@@ -147,19 +201,25 @@ await test("молчание модели: в чат доезжает подск
       details: { code: "MODEL_FIRST_CHUNK_TIMEOUT", attempts: 3 },
     },
     send,
-    { now: 1_000 },
+    { now: 1_000, wake },
   );
 
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 0);
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0].reason, /no output/u);
+  const hint = telegramFailureMessage({
+    message: "Model produced no output for 90s",
+    details: { code: "MODEL_FIRST_CHUNK_TIMEOUT", attempts: 3 },
+  });
   assert.match(
-    sent[0],
+    hint,
     /(Если в этом разговоре так уже было, \/new начнёт заново: длинный разговор мог стать модели не по силам\.|If this already happened in this conversation, \/new starts over: a long conversation may have become too much for the model\.)$/u,
   );
-  assert.doesNotMatch(sent[0], /tg-button/u);
+  assert.doesNotMatch(hint, /tg-button/u);
 });
 
-// Служебная реплика канала не идёт через Outbox, но текст провайдера в ней —
-// такой же runtime-контент: Gate обязан вычистить его до транспорта.
+// Текст провайдера в строке пробуждения — runtime-контент: wakeAgent вычищает
+// секреты до записи на диск, а в чат системой не уходит ничего (ADR-0040).
 function muteErrors(t: { after: (fn: () => void) => void }): void {
   const original = console.error;
   console.error = () => {};
@@ -171,20 +231,22 @@ function muteErrors(t: { after: (fn: () => void) => void }): void {
 const PLANTED_KEY = `api_key=${"z".repeat(24)}`;
 const PLANTED_BOT_TOKEN = `1234567890:${"A".repeat(35)}`;
 
-await test("ключ из ошибки провайдера доезжает до чата отредактированным", async (t) => {
+await test("ключ из ошибки провайдера не доезжает ни до чата, ни до строки пробуждения", async (t) => {
   muteErrors(t);
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes, rows } = collector();
 
   await notifyTelegramFailure(
     "s-key",
     "turn_0",
     { message: `Incorrect API key provided: ${PLANTED_KEY}` },
     send,
-    { now: 1_000 },
+    { now: 1_000, wake },
   );
 
-  assert.equal(sent.length, 1);
-  assert.doesNotMatch(sent[0], /zzzz/u);
+  assert.equal(sent.length, 0);
+  assert.equal(wakes.length, 1);
+  const row = rows().join("\n");
+  assert.doesNotMatch(row, /zzzz/u);
 });
 
 await test("пустая ошибка остаётся объяснимой, а не пустым сообщением", (t) => {
@@ -194,9 +256,9 @@ await test("пустая ошибка остаётся объяснимой, а 
 });
 
 // errorId приходит из eve нетронутым и в чат не идёт вовсе.
-await test("секрет в errorId не доезжает до чата", async (t) => {
+await test("секрет в errorId не доезжает ни до чата, ни до строки пробуждения", async (t) => {
   muteErrors(t);
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes, rows } = collector();
 
   await notifyTelegramFailure(
     "s-error-id",
@@ -206,16 +268,18 @@ await test("секрет в errorId не доезжает до чата", async 
       details: { errorId: PLANTED_KEY },
     },
     send,
-    { now: 1_000 },
+    { now: 1_000, wake },
   );
 
-  assert.equal(sent.length, 1);
-  assert.doesNotMatch(sent[0], /zzzz|Error id/u);
+  assert.equal(sent.length, 0);
+  assert.equal(wakes.length, 1);
+  const row = rows().join("\n");
+  assert.doesNotMatch(row, /zzzz/u);
 });
 
-await test("многострочная ошибка: в чат уходит первая строка, и та без секрета", async (t) => {
+await test("многострочная ошибка: в чат ничего, в строке пробуждения нет секрета", async (t) => {
   muteErrors(t);
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes, rows } = collector();
 
   await notifyTelegramFailure(
     "s-multiline",
@@ -225,29 +289,33 @@ await test("многострочная ошибка: в чат уходит пе
       details: { errorId: "err-9" },
     },
     send,
-    { now: 1_000 },
+    { now: 1_000, wake },
   );
 
-  assert.equal(sent.length, 1);
-  assert.doesNotMatch(sent[0], /zzzz/u);
-  assert.doesNotMatch(sent[0], /stack line|err-9/u);
+  assert.equal(sent.length, 0);
+  assert.equal(wakes.length, 1);
+  const row = rows().join("\n");
+  assert.doesNotMatch(row, /zzzz/u);
+  assert.doesNotMatch(row, /err-9/u);
 });
 
 await test("телеграм-токен и ключ в одной ошибке редактятся оба", async (t) => {
   muteErrors(t);
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes, rows } = collector();
 
   await notifyTelegramFailure(
     "s-both",
     "turn_0",
     { message: `bot ${PLANTED_BOT_TOKEN} rejected: ${PLANTED_KEY}` },
     send,
-    { now: 1_000 },
+    { now: 1_000, wake },
   );
 
-  assert.equal(sent.length, 1);
-  assert.doesNotMatch(sent[0], /zzzz/u);
-  assert.doesNotMatch(sent[0], /AAAA/u);
+  assert.equal(sent.length, 0);
+  assert.equal(wakes.length, 1);
+  const row = rows().join("\n");
+  assert.doesNotMatch(row, /zzzz/u);
+  assert.doesNotMatch(row, /AAAA/u);
 });
 
 // Живой формат ключа, а не удобный планту: ключ OpenRouter из .env этой инсталляции
@@ -256,18 +324,20 @@ const OPENROUTER_KEY = `sk-or-v1-${"4f9c1e77ab3d5602".repeat(4)}`;
 
 await test("ключ провайдера настоящего формата не переживает уведомление о сбое", async (t) => {
   muteErrors(t);
-  const { sent, send } = collector();
+  const { sent, send, wake, wakes, rows } = collector();
 
   await notifyTelegramFailure(
     "s-openrouter",
     "turn_0",
     { message: `Provider rejected the request for key ${OPENROUTER_KEY}` },
     send,
-    { now: 1_000 },
+    { now: 1_000, wake },
   );
 
-  assert.equal(sent.length, 1);
-  assert.doesNotMatch(sent[0], /sk-or-v1|4f9c1e77/u);
+  assert.equal(sent.length, 0);
+  assert.equal(wakes.length, 1);
+  const row = rows().join("\n");
+  assert.doesNotMatch(row, /sk-or-v1|4f9c1e77/u);
 });
 
 await test("expired login reply queues its originating-chat transport", async () => {

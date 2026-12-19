@@ -723,7 +723,7 @@ void test("ReminderLifecycle NoSystemAlert (D4491): расписание-ком�
   const [row] = await list(file);
   assert.deepEqual([row?.delivered, row?.error], [null, REMINDER_ABANDONED]);
 
-  const { texts, send } = chat();
+  const { texts } = chat();
   process.env.TELEGRAM_BOT_TOKEN = "bot-token";
   process.env.TELEGRAM_ALLOWED_USER_IDS = "555";
   try {
@@ -731,7 +731,10 @@ void test("ReminderLifecycle NoSystemAlert (D4491): расписание-ком�
       await runCommandFire("c-lost", {
         firedAt: now,
         abandoned: true,
-        send,
+        wake: (input) => {
+          texts.push(input.reason);
+          return "wake-id";
+        },
         log: quiet,
       }),
       0,
@@ -774,7 +777,7 @@ void test("ReminderLifecycle NoSystemAlert (D4491): брошенная кома�
   );
   await fireDue(start, 5, file);
   await closeAbandoned(start + 40 * MINUTE, file);
-  const { texts, send } = chat();
+  const { texts } = chat();
   process.env.TELEGRAM_BOT_TOKEN = "bot-token";
   process.env.TELEGRAM_ALLOWED_USER_IDS = "555";
   try {
@@ -782,7 +785,10 @@ void test("ReminderLifecycle NoSystemAlert (D4491): брошенная кома�
       await runCommandFire("c-hourly", {
         firedAt: start,
         abandoned: true,
-        send,
+        wake: (input) => {
+          texts.push(input.reason);
+          return "wake-id";
+        },
         now: () => start + 40 * MINUTE,
         log: quiet,
       }),
@@ -808,7 +814,10 @@ void test("ReminderLifecycle NoSystemAlert (D4491): брошенная кома�
         await runCommandFire("c-fail", {
           firedAt: start,
           abandoned: true,
-          send,
+          wake: (input) => {
+            texts.push(input.reason);
+            return "wake-id";
+          },
           now: () => start + (5 + attempt) * MINUTE,
           log: quiet,
         }),

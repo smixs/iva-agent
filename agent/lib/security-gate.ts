@@ -591,6 +591,34 @@ const INJECTION_ARTIFACTS: readonly Pattern[] = [
 
 const REDACTED = "[REDACTED]";
 
+/**
+ * Вычистка для строки пробуждения агента (agent-wake.ts): значения ключей установки из описи
+ * (как в scanOutbound) и формы ключей (API_KEY_PATTERNS). Пути и прочие находки Gate остаются:
+ * агенту они нужны для разбора, а ключ в контекст модели попасть не должен.
+ */
+export function redactForAgent(
+  input: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const liveEnv = liveTelegramEnv(env);
+  const values = [
+    ...secretEntriesFromEnv(liveEnv, secretKeyInventory).map(
+      ({ value }) => value,
+    ),
+    ...allTelegramBotTokens(liveEnv).filter(isSecretValue),
+  ];
+  let text = redactSecretValues(input, values).replaceAll(
+    "<redacted>",
+    REDACTED,
+  );
+  for (const [, re] of API_KEY_PATTERNS) {
+    const matches = text.match(re);
+    if (!matches) continue;
+    for (const match of matches) text = text.split(match).join(REDACTED);
+  }
+  return text;
+}
+
 export function scanOutbound(input: string, redact = true): OutboundResult {
   const findings: OutboundFinding[] = [];
   const liveEnv = liveTelegramEnv(process.env);
