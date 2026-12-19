@@ -23,6 +23,10 @@ import {
 } from "#lib/schedule-table.ts";
 import { REMINDER_TICK_STALE_MS, readTickPulse } from "#lib/reminder-tick.ts";
 import { list } from "#lib/reminder-store.ts";
+import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
 import { resolveTimeZone } from "../../../packages/timezone/index.ts";
 import { formatZoned } from "#lib/zoned-time.ts";
 import {
@@ -113,10 +117,10 @@ function shortText(text: string): string {
 }
 
 // Ближайшие напоминания и свежесть минутного тика (пульс — mtime data/reminders.tick).
-// Ошибки чтения не подменяются пустотой: экран говорит, что именно не читается, а причина
-// уезжает в журнал — runtime-текст ошибки в чат не несём, экраны идут мимо Outbox
-// (agent/lib/outbox.ts).
-async function remindersBlock(T: Translate): Promise<string> {
+// Ошибка чтения таблицы не подменяется пустотой: причина уходит в журнал и агенту
+// (wakeOnScreenFailure), владелец видит только «Занялась этим» (ADR-0040, W1900) —
+// экраны идут мимо Outbox (agent/lib/outbox.ts).
+async function remindersBlock(T: Translate, dataDir: string): Promise<string> {
   const head = `## ${T("⏰ Reminders", "⏰ Напоминания")}`;
   const tz = resolveTimeZone(process.env.ASSISTANT_TIMEZONE);
   const stamp = (at: number) => formatZoned(at, tz);
@@ -140,12 +144,11 @@ async function remindersBlock(T: Translate): Promise<string> {
     upcoming = await list();
   } catch (error) {
     console.error("menu: reminder table unreadable:", error);
-    parts.push(
-      `⚠️ ${T(
-        "reminder table unreadable, see the journal",
-        "таблица напоминаний не читается, см. журнал",
-      )}`,
-    );
+    wakeOnScreenFailure("menu: crons", error, {
+      step: "reading the reminder table (data/reminders)",
+      dir: dataDir,
+    });
+    parts.push(screenHandedText(T));
     return parts.join("\n\n");
   }
   if (upcoming.length === 0) {
@@ -291,7 +294,7 @@ export default {
       T,
       ctx.deps.envPath,
     );
-    const reminders = await remindersBlock(T);
+    const reminders = await remindersBlock(T, ctx.deps.dataDir);
     const timerBlock =
       timers.length === 0
         ? T("No Iva timers found.", "Таймеров Iva не найдено.")

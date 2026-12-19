@@ -590,13 +590,18 @@ async function handleThinkCmd(
   const options = await resolveThinkCatalogLoad(st, loaded);
   if (options === null) return loadingShown;
   const option = thinkOption(provider, options, model);
+  // Модели нет в живом списке — шаг владельца (выбрать другую), а не сбой (ADR-0040, W1900).
   if (!option)
-    return showModelValidationError(
+    return endWizard(
       st,
-      new ModelValidationError(
-        "model_unavailable",
-        `${model} is not in the live catalog`,
-      ),
+      [
+        `# ${tr("🤔 Thinking", "🤔 Размышления")}`,
+        tr(
+          `${escapeRichText(model)} is not in the provider's list now. Choose a model via /model.`,
+          `${escapeRichText(model)} сейчас нет в списке провайдера. Выбери модель через /model.`,
+        ),
+        menuLine(),
+      ].join("\n\n"),
     );
   st.modelOptions = [option];
   st.model = model;
@@ -885,8 +890,8 @@ async function onWizardLogin(st: WizardState): Promise<boolean> {
       st,
       [
         `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
-        `❌ ${escapeRichText(reason)}`,
-        button(tr("🔑 Try again", "🔑 Попробовать снова"), "iva_model:login"),
+        signInHanded(reason, "Google (agy acp --login), starting the sign-in"),
+        button(tr("🔑 Sign in", "🔑 Войти"), "iva_model:login"),
         button(tr("‹ Back", "‹ Назад"), "iva_model:back"),
         cancelLine(),
       ].join("\n\n"),
@@ -964,7 +969,7 @@ async function handleAntigravityAuthText(
       [
         `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
         signInHanded(detail, "Google (agy acp --login)"),
-        button(tr("🔑 Try again", "🔑 Попробовать снова"), "iva_model:login"),
+        button(tr("🔑 Sign in", "🔑 Войти"), "iva_model:login"),
         button(tr("‹ Back", "‹ Назад"), "iva_model:back"),
         cancelLine(),
       ].join("\n\n"),

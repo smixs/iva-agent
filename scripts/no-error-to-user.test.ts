@@ -168,7 +168,7 @@ void test("retired system error texts do not come back into the code", () => {
 // пользователя — строка на русском или аргумент перевода (tr, T, pick…); журнал, Error и
 // throw не в счёт. Ниже — файлы, чей текст читает не пользователь, а модель или терминал.
 const FAILURE_WORDS =
-  /не удал|не получил|не вышло|не всё получилось|ошибк|сбо[йея]|(?<![а-яё])упал|не смогл|не смог(?![а-яё])|поломк|почин|не могу(?![а-яё])|не может(?![а-яё])|не выполнен|не выполнил|не записал|не разобран|не завершил|завершилась с|заблокирован|истёк|не принимается|повторить|\bfailed\b|\bfailure\b|\berror\b|couldn['’]?t|could not|can['’]t\b|cannot|broke|crash|stack trace/iu;
+  /не удал|не получил|не вышло|не всё получилось|ошибк|сбо[йея]|(?<![а-яё])упал|не смогл|не смог(?![а-яё])|поломк|почин|не могу(?![а-яё])|не может(?![а-яё])|не выполнен|не выполнил|не записал|не разобран|не завершил|завершилась с|заблокирован|истёк|не принимается|не читается|не открывается|повторить|\bunreadable\b|\bfailed\b|\bfailure\b|\berror\b|couldn['’]?t|could not|can['’]t\b|cannot|broke|crash|stack trace/iu;
 const QUIET_CALL =
   /(?:^|\.)(?:log|logImpl|safeLog|warn|debug|error|info|trace)\??$|^console\.|Error$/u;
 const TRANSLATE_CALL = /(?:^|\.)(?:tr|T|trImpl|pick|translate)$/u;
