@@ -14,10 +14,8 @@ import {
   recordFact,
   type JobFact,
 } from "#lib/job-facts.ts";
-import fc from "fast-check";
 import { agentTurnSeen, watchdogDecision } from "./job-watchdog.ts";
 import {
-  fixButtonData,
   jobWakePrompt,
   runJobWake,
   type Translate,
@@ -48,24 +46,25 @@ function fact(overrides: Partial<JobFact> = {}): JobFact {
   };
 }
 
-test("текст хода: провал — причина владельцу и кнопка «Починить», без тапа не чинить; ok — молчать", () => {
+test("текст хода: провал — агент чинит сам и владельцу о сбое не пишет, без кнопки «Починить»; ok — молчать (ADR-0040, W1899)", () => {
   const failed = jobWakePrompt(fact(), tr);
   assert.match(failed, /memory-daily/u);
   assert.match(failed, /провал/u);
   assert.match(failed, /exited 1/u);
-  assert.match(failed, /Пока ничего не чини/u);
-  assert.match(failed, /Чини только после тапа владельца/u);
-  assert.match(
-    failed,
-    /<tg-button type="callback_data" data="Починить: memory-daily">Починить<\/tg-button>/u,
-  );
-  assert.doesNotMatch(failed, /починить сам/u);
+  assert.match(failed, /почини сама в пределах полномочий/u);
+  assert.match(failed, /iva jobs ack memory-daily/u);
+  assert.match(failed, /iva:none/u);
+  assert.match(failed, /ты о сбое не пишешь/u);
+  assert.doesNotMatch(failed, /tg-button/u);
+  assert.doesNotMatch(failed, /Чини только после тапа/u);
   assert.match(failed, /card broken/u);
+  const english = jobWakePrompt(fact(), (en) => en);
+  assert.match(english, /fix it yourself within your authority/u);
+  assert.doesNotMatch(english, /tg-button/u);
 
   const ok = jobWakePrompt(fact({ ok: true, error: null, exitCode: 0 }), tr);
   assert.match(ok, /ок/u);
   assert.match(ok, /iva:none/u);
-  assert.doesNotMatch(ok, /починить сам/u);
 });
 
 test("пустой ответ ничего не отправляет, факт говорит empty", async () => {
@@ -481,22 +480,4 @@ test("вне тихих часов провал будит ход, как ран
   assert.equal(status, "answered");
   assert.deepEqual(sent, ["сломалось"]);
   assert.deepEqual(asked, [NOW + 5]);
-});
-
-const SEED = Number(process.env.FC_SEED ?? Date.now() % 2 ** 31);
-
-test(`PBT: data кнопки «Починить» — префикс и имя, не длиннее 64 байт (seed ${SEED})`, () => {
-  fc.assert(
-    fc.property(fc.string({ unit: "grapheme", maxLength: 80 }), (name) => {
-      for (const t of [tr, ((en: string) => en) as Translate]) {
-        const full = t(`Fix: ${name}`, `Починить: ${name}`);
-        const data = fixButtonData(name, t);
-        assert.ok(Buffer.byteLength(data) <= 64, data);
-        assert.ok(data.startsWith(t("Fix: ", "Починить: ")), data);
-        assert.ok(full.startsWith(data), data);
-        if (Buffer.byteLength(full) <= 64) assert.equal(data, full);
-      }
-    }),
-    { seed: SEED },
-  );
 });

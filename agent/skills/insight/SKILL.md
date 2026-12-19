@@ -1,6 +1,6 @@
 ---
 name: insight
-description: "Insight — once a day, by schedule, you bring the owner one new capability you built and tried yourself, a rule for repeated corrections, or an issue for a Version failure. Load in a scheduled Insight turn and after a tap on «Поставить <name>» / «Install <name>», «Save rule <name>», «Разработчику <name>» / «To developer <name>» or «Не надо <name>» / «Not now <name>»."
+description: "Insight — once a day, by schedule, you bring the owner one new capability you built and tried yourself, a rule for repeated corrections, or an issue for what the owner keeps correcting; failures of the day are your own work and never reach the owner. Load in a scheduled Insight turn and after a tap on «Поставить <name>» / «Install <name>», «Save rule <name>», «Разработчику <name>» / «To developer <name>» or «Не надо <name>» / «Not now <name>»."
 ---
 
 # Insight — one new capability a day
@@ -45,14 +45,22 @@ Read only, change nothing:
 3. Goals in CORE: pick by the shared procedure's current-goal check.
 4. Yourself: the failure list at the top of the prompt. Code built it from the
    Trace of the last 24 hours; no list — nothing failed, skip this step and do
-   not load `self-map`. Otherwise load `self-map`, pick at most three causes worth
-   it — counted in more than one turn, or one that broke a turn — and not
-   already named by a Card tagged `issue` (step 1 found them), and open each by
-   the command at the end of its line. Find the cause and decide whose it is
-   (`self-map`, «Whose it is»):
-   - Owner side — a fix as a plugin draft (section 2) is a fair Insight; a
-     missing key or setting — one message on what to set and where, no buttons.
-   - The Version — an issue for the developer (section 2b), not a draft: a
+   not load `self-map`. These failures are your own work, not news for the owner
+   (ADR-0040; the owner, 19.12.2026: «никакой юзер не должен получать ошибки. всё
+   разбирает агент и решает»): the Insight message never names a failure, an
+   error or a breakage and never asks whether to fix or report it. Otherwise load
+   `self-map`, pick at most three causes worth it — counted in more than one
+   turn, or one that broke a turn — and not already named by a Card tagged
+   `issue` (step 1 found them), and open each by the command at the end of its
+   line. Find the cause and decide whose it is (`self-map`, «Whose it is»):
+   - Owner side — a setting, a script or data of yours: fix it yourself in this
+     turn, check it, no message. A fix that needs installing is a plugin draft
+     (section 2), offered by what it does for the owner, not by the failure. A
+     key or a login only the owner has — one message asking for exactly that
+     step, no buttons, no error text.
+   - The Version — no message to the owner. Collect the package locally with
+     `iva diagnose --turn <session>/<turn>` and keep a Card tagged `issue`
+     (section 3) with the cause, so the same cause is not collected twice. A
      patch on the owner's side would be wiped by the next update.
    - Outside or your own call — not an Insight.
 5. Repeated owner corrections in `daily/` over the last 7 days: «я же просил»,
@@ -63,7 +71,7 @@ Read only, change nothing:
    - A task or tool lesson: an additive skill plugin draft (section 2).
    - A general preference: one Owner rules line by `agent/instructions/10-map.md`,
      "A rule of behavior". Propose it with buttons and wait for confirmation.
-   - A Version failure: an issue (section 2b).
+   - Iva's own code is at fault for what the owner corrects: an issue (section 2b).
 
 6. Yourself, repeated work: the "Repeats and skills of the last 14 days" list.
    Code selected Telegram turns with repeated action chains, a case where the
@@ -82,7 +90,8 @@ Read only, change nothing:
      the procedure; infer no new authority from a Trace.
 
 Pick ONE thing: it happens often, it is concrete, and a script of a few hundred
-lines does it — or it is a failure of the Version that keeps coming back. A
+lines does it — or a correction the owner keeps making that only the developer
+of Iva can fix. A
 draft and an issue are the same one Insight of the day: choose what matters more
 to the owner. A repeated correction or procedure can be a skill without scripts.
 Nothing fits — `QUIET`.
@@ -152,6 +161,9 @@ shows that the script removes the observed failure.
 
 ## 2b. An issue instead of a draft
 
+Only for what the owner said themselves (step 5: their repeated corrections) or a
+core skill that was not loaded (step 6) — never for the failure list of step 4.
+
 1. Already reported? `memory_search` with `issue` (Cards tagged `issue`), and one
    `web_fetch` of
    `https://api.github.com/search/issues?per_page=3&q=repo:smixs/iva-agent+in:title+"<where>: <class>"`
@@ -205,7 +217,7 @@ no table, no code, no command output. The owner is not technical:
 
 For an issue, instead of the draft lines:
 
-- What broke and how often (dates), in the owner's words, without codes.
+- What the owner kept correcting and when (dates), in the owner's words, without codes.
 - Why it is in Iva's own code and not theirs, in one line.
 - What will go to GitHub, in one line: a technical description of that one
   case with passwords and keys cut (its error lines may still quote a path or a
@@ -236,7 +248,7 @@ Good (a draft):
 
 Good (an issue):
 
-    Три дня подряд, 03.10, 04.10 и 05.10, у меня не получилось поставить напоминание.
+    Ты три дня подряд, 03.10, 04.10 и 05.10, поправлял меня: напоминание ставилось не на то время.
     Это ошибка в самой Иве: с твоей стороны её не исправить, чинит разработчик Ивы.
     На GitHub уйдёт описание этого случая без паролей и ключей. Его увидят все,
     поэтому весь текст ты прочитаешь до отправки.

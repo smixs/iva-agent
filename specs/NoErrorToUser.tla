@@ -15,11 +15,20 @@
 \*   "fireFallback"   — scripts/reminders/fire.ts шлёт «Напоминание …: итог не получен»;
 \*   "turnFailedText" — канал шлёт объяснение turn.failed пользователю;
 \*   "noBudget"       — пробуждения без лимита на ключ (петля упавших ходов);
-\*   "dropOnDown"     — недоступный агент: строка пробуждения выброшена без Trace.
+\*   "dropOnDown"     — недоступный агент: строка пробуждения выброшена без Trace;
+\*   "briefFixButton" — Brief/Watch получают открытые сбои и пишут их пользователю с кнопкой
+\*                      «Починить» (0.5.21, бриф 19.12.2026 08:00, W1899).
+\*
+\* Дополнение W1899 (19.12.2026): сбой, оставшийся открытым (строка напоминания с ошибкой,
+\* провал расписания, упавший таймер), видят плановые ходы Brief и Watch. Их текст пишет модель,
+\* но сбой в нём — та же ошибка пользователю. После правки Brief и Watch отдают открытые сбои
+\* агенту пробуждением (handUnfixed / handToAgent в scripts/proactive/tick.ts) и доставляют
+\* пользователю только обзор без сбоев; агент чинит сбой своим ходом.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Mode, MaxErrors, Budget, MaxAttempts
-ASSUME Mode \in {"fixed", "fireFallback", "turnFailedText", "noBudget", "dropOnDown"}
+ASSUME Mode \in {"fixed", "fireFallback", "turnFailedText", "noBudget", "dropOnDown",
+                 "briefFixButton"}
 ASSUME MaxErrors \in Nat /\ Budget \in Nat /\ MaxAttempts \in Nat
 
 \* Ключи строк пробуждения: упавший ход в чате (в том числе ход пробуждения),
@@ -35,10 +44,14 @@ VARIABLES
   attempts,  \* неудачные попытки разбудить по головной строке ключа
   traced,    \* ошибки, оставшиеся только в Trace (исчерпан повтор или лимит)
   toUser,    \* ошибки, которые система сама написала пользователю (мутанты)
-  userGot,   \* происхождение того, что видел пользователь: "model" / "system"
-  agentUp    \* агент (eve и модель) принимает ход
+  userGot,   \* что видел пользователь: "model" (ответ модели), "system" (текст системы),
+             \* "failure" (ответ планового хода, который называет сбой и просит «Починить»)
+  agentUp,   \* агент (eve и модель) принимает ход
+  open,      \* открытые сбои, которые видят Brief и Watch (не починены)
+  handed     \* сколько раз Brief/Watch отдали открытые сбои агенту пробуждением
 
-vars == <<raised, live, toModel, rows, woken, attempts, traced, toUser, userGot, agentUp>>
+vars == <<raised, live, toModel, rows, woken, attempts, traced, toUser, userGot, agentUp,
+          open, handed>>
 
 SumOver(f) ==
   LET S[k \in SUBSET Keys] ==
@@ -50,13 +63,15 @@ TypeOK ==
   /\ raised \in 0..MaxErrors
   /\ live \in {"none", "chat", "wake"}
   /\ toModel \in 0..MaxErrors
-  /\ rows \in [Keys -> 0..MaxErrors]
+  /\ rows \in [Keys -> 0..(2 * MaxErrors)]
   /\ woken \in [Keys -> 0..MaxErrors]
   /\ attempts \in [Keys -> 0..MaxAttempts]
   /\ traced \in 0..MaxErrors
   /\ toUser \in 0..MaxErrors
-  /\ userGot \subseteq {"model", "system"}
+  /\ userGot \subseteq {"model", "system", "failure"}
   /\ agentUp \in BOOLEAN
+  /\ open \in 0..MaxErrors
+  /\ handed \in 0..MaxErrors
 
 Init ==
   /\ raised = 0
@@ -69,6 +84,8 @@ Init ==
   /\ toUser = 0
   /\ userGot = {}
   /\ agentUp = TRUE
+  /\ open = 0
+  /\ handed = 0
 
 CanRaise == raised < MaxErrors
 
@@ -80,7 +97,7 @@ StartChat ==
   /\ live = "none"
   /\ agentUp
   /\ live' = "chat"
-  /\ UNCHANGED <<raised, toModel, rows, woken, attempts, traced, toUser, userGot, agentUp>>
+  /\ UNCHANGED <<raised, toModel, rows, woken, attempts, traced, toUser, userGot, agentUp, open, handed>>
 
 \* Ошибка инструмента в живом ходе — результат вызова; ход не падает.
 ToolError ==
@@ -88,14 +105,14 @@ ToolError ==
   /\ CanRaise
   /\ raised' = raised + 1
   /\ toModel' = toModel + 1
-  /\ UNCHANGED <<live, rows, woken, attempts, traced, toUser, userGot, agentUp>>
+  /\ UNCHANGED <<live, rows, woken, attempts, traced, toUser, userGot, agentUp, open, handed>>
 
 \* Ход кончился ответом модели — единственное, что видит пользователь.
 Answer ==
   /\ live # "none"
   /\ live' = "none"
   /\ userGot' = userGot \cup {"model"}
-  /\ UNCHANGED <<raised, toModel, rows, woken, attempts, traced, toUser, agentUp>>
+  /\ UNCHANGED <<raised, toModel, rows, woken, attempts, traced, toUser, agentUp, open, handed>>
 
 \* Живой ход оборвался (turn.failed, обрыв, прерванный рестартом ход).
 TurnFails ==
@@ -109,7 +126,7 @@ TurnFails ==
             /\ UNCHANGED rows
        ELSE /\ Wake("turn")
             /\ UNCHANGED <<toUser, userGot>>
-  /\ UNCHANGED <<toModel, woken, attempts, traced, agentUp>>
+  /\ UNCHANGED <<toModel, woken, attempts, traced, agentUp, open, handed>>
 
 \* Фоновый ход напоминания (или Brief/Insight) упал; живого хода в чате нет.
 BackgroundFails ==
@@ -121,14 +138,18 @@ BackgroundFails ==
             /\ UNCHANGED rows
        ELSE /\ Wake("reminder")
             /\ UNCHANGED <<toUser, userGot>>
-  /\ UNCHANGED <<live, toModel, woken, attempts, traced, agentUp>>
+  \* Строка напоминания хранит ошибку: сбой открыт, его видит следующий Brief.
+  /\ open' = open + 1
+  /\ UNCHANGED <<live, toModel, woken, attempts, traced, agentUp, handed>>
 
 \* Ошибка системы: расписание, ночь, Brain, обновление, плагин.
 SystemError ==
   /\ CanRaise
   /\ raised' = raised + 1
   /\ Wake("system")
-  /\ UNCHANGED <<live, toModel, woken, attempts, traced, toUser, userGot, agentUp>>
+  \* Провал расписания или таймер с ненулевым выходом остаётся открытым до починки.
+  /\ open' = open + 1
+  /\ UNCHANGED <<live, toModel, woken, attempts, traced, toUser, userGot, agentUp, handed>>
 
 WithinBudget(k) == Mode = "noBudget" \/ woken[k] < Budget
 
@@ -143,7 +164,7 @@ AdmitWake(k) ==
   /\ woken' = [woken EXCEPT ![k] = @ + 1]
   /\ attempts' = [attempts EXCEPT ![k] = 0]
   /\ live' = "wake"
-  /\ UNCHANGED <<raised, toModel, traced, toUser, userGot, agentUp>>
+  /\ UNCHANGED <<raised, toModel, traced, toUser, userGot, agentUp, open, handed>>
 
 \* Агент недоступен: попытка не удалась, повтор с отступом, событие в Trace.
 AdmitFails(k) ==
@@ -151,7 +172,7 @@ AdmitFails(k) ==
   /\ ~agentUp
   /\ attempts[k] < MaxAttempts
   /\ attempts' = [attempts EXCEPT ![k] = @ + 1]
-  /\ UNCHANGED <<raised, live, toModel, rows, woken, traced, toUser, userGot, agentUp>>
+  /\ UNCHANGED <<raised, live, toModel, rows, woken, traced, toUser, userGot, agentUp, open, handed>>
 
 \* Повторы исчерпаны: строка уходит в Trace (Insight, сторож), пользователю — ничего.
 Exhaust(k) ==
@@ -160,7 +181,7 @@ Exhaust(k) ==
   /\ rows' = [rows EXCEPT ![k] = @ - 1]
   /\ attempts' = [attempts EXCEPT ![k] = 0]
   /\ traced' = IF Mode = "dropOnDown" THEN traced ELSE traced + 1
-  /\ UNCHANGED <<raised, live, toModel, woken, toUser, userGot, agentUp>>
+  /\ UNCHANGED <<raised, live, toModel, woken, toUser, userGot, agentUp, open, handed>>
 
 \* Ключ исчерпал лимит пробуждений: петля упавших ходов останавливается в Trace.
 Suppress(k) ==
@@ -168,25 +189,52 @@ Suppress(k) ==
   /\ ~WithinBudget(k)
   /\ rows' = [rows EXCEPT ![k] = @ - 1]
   /\ traced' = traced + 1
-  /\ UNCHANGED <<raised, live, toModel, woken, attempts, toUser, userGot, agentUp>>
+  /\ UNCHANGED <<raised, live, toModel, woken, attempts, toUser, userGot, agentUp, open, handed>>
 
 AgentFlip ==
   /\ agentUp' = ~agentUp
-  /\ UNCHANGED <<raised, live, toModel, rows, woken, attempts, traced, toUser, userGot>>
+  /\ UNCHANGED <<raised, live, toModel, rows, woken, attempts, traced, toUser, userGot, open, handed>>
+
+\* Плановый ход Brief или Watch (scripts/proactive/tick.ts). Открытые сбои после правки уходят
+\* агенту одной строкой пробуждения, а пользователю — обзор модели без сбоев. Мутант
+\* "briefFixButton" — 0.5.21: сбои стоят в промпте, модель пишет их пользователю с «Починить».
+ProactiveTurn ==
+  /\ agentUp
+  /\ handed < MaxErrors
+  /\ IF open > 0 /\ Mode = "briefFixButton"
+       THEN /\ userGot' = userGot \cup {"failure"}
+            /\ UNCHANGED <<rows, handed>>
+       ELSE /\ userGot' = userGot \cup {"model"}
+            /\ IF open > 0
+                 THEN /\ Wake("system")
+                      /\ handed' = handed + 1
+                 ELSE UNCHANGED <<rows, handed>>
+  /\ UNCHANGED <<raised, live, toModel, woken, attempts, traced, toUser, agentUp, open>>
+
+\* Агент своим ходом пробуждения чинит открытый сбой (повтор напоминания, перезапуск задания).
+Repair ==
+  /\ live = "wake"
+  /\ open > 0
+  /\ open' = open - 1
+  /\ UNCHANGED <<raised, live, toModel, rows, woken, attempts, traced, toUser, userGot, agentUp, handed>>
 
 Next ==
   \/ StartChat \/ ToolError \/ Answer \/ TurnFails \/ BackgroundFails \/ SystemError
   \/ \E k \in Keys : AdmitWake(k) \/ AdmitFails(k) \/ Exhaust(k) \/ Suppress(k)
+  \/ ProactiveTurn \/ Repair
   \/ AgentFlip
 
 Spec == Init /\ [][Next]_vars
 
-\* Главный инвариант: всё, что видит пользователь, написала модель.
+\* Главный инвариант: всё, что видит пользователь, написала модель, и ни один ответ планового
+\* хода не называет сбой и не просит «Починить» (W1897, W1899).
 NoErrorToUser == userGot \subseteq {"model"}
 
 \* Ни одна ошибка не теряется молча: она у модели, ждёт пробуждения, разбудила агента
-\* или лежит в Trace (а у мутантов — ушла пользователю).
-NoSilentLoss == raised = toModel + SumOver(rows) + SumOver(woken) + traced + toUser
+\* или лежит в Trace (а у мутантов — ушла пользователю). Передача открытого сбоя из
+\* Brief/Watch — ещё одна строка пробуждения той же ошибки (handed).
+NoSilentLoss ==
+  raised + handed = toModel + SumOver(rows) + SumOver(woken) + traced + toUser
 
 \* Петля «упал ход пробуждения — разбуди снова» ограничена лимитом на ключ.
 WakesBounded == \A k \in Keys : woken[k] <= Budget

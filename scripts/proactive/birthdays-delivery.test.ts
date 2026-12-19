@@ -581,7 +581,8 @@ for (const kind of ["brief", "watch"] as const)
         1,
       );
       assert.equal(sent.length, 1);
-      assert.equal(alerts, 0);
+      // Сбой Watch уходит агенту до хода (ADR-0040): его дроссель не ждёт доставки частей.
+      assert.equal(alerts, kind === "watch" ? 1 : 0);
       assert.deepEqual(
         prompts.map((p) => p.kind),
         [kind],
@@ -589,7 +590,8 @@ for (const kind of ["brief", "watch"] as const)
       assert.notEqual(stored(deps).seen[data().items[0].key]?.reported, true);
       const resumed = { ...failed, writeState: writeProactiveState };
       await runProactiveTick(NOW + 3_600_000, resumed);
-      assert.equal(alerts, 1);
+      // Поддельный источник без дросселя отдаёт сбой каждый прогон.
+      assert.equal(alerts, kind === "watch" ? 2 : 1);
       for (const item of data().items)
         assert.equal(stored(deps).seen[item.key]?.reported, true);
       assert.equal(stored(deps).seen[failure.key]?.reported, true);

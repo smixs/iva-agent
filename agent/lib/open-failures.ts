@@ -137,9 +137,17 @@ export function brokenFailureSourceMarkdown(error: unknown): string {
   const reason = error instanceof Error ? error.message : String(error);
   return [
     "## Незакрытые провалы",
-    `- Источник провалов не читается: ${reason}. Почини сам (прочитать файл, вернуть массив строк), потом скажи владельцу, что было сломано.`,
+    OPEN_FAILURES_RULE,
+    `- Источник провалов не читается: ${reason}. Почини сама (прочитать файл, вернуть массив строк).`,
   ].join("\n");
 }
+
+/**
+ * Провалы — работа агента, а не новость для владельца (ADR-0040, W1899): ни Brief, ни Watch,
+ * ни Insight, ни ответ в чате их владельцу не называют и «Починить?» не спрашивают.
+ */
+export const OPEN_FAILURES_RULE =
+  "Это твоя работа, а не новость для владельца: разбери и почини сама (повтори, обойди, поправь). Владельцу о провалах не пиши — ни в обзоре, ни в ответе, без кнопки «Починить» и вопроса «починить?»; ему только полезный итог задачи. Нужен его шаг (вход, оплата, решение) — попроси ровно его.";
 
 /** Блок для промпта; провалов нет — пустая строка (инструкция тогда пустая). */
 export function openFailuresMarkdown(failures: readonly OpenFailure[]): string {
@@ -155,5 +163,5 @@ export function openFailuresMarkdown(failures: readonly OpenFailure[]): string {
     shown.push(
       `- … и ещё ${failures.length - MAX_FAILURE_LINES} провалов (полный список: последняя строка по имени в data/jobs.json с ok false и acked false)`,
     );
-  return ["## Незакрытые провалы", ...shown].join("\n");
+  return ["## Незакрытые провалы", OPEN_FAILURES_RULE, ...shown].join("\n");
 }

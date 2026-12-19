@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -129,6 +130,11 @@ const RETIRED_ERROR_TEXTS = [
   "Выполнение прервал сброс разговора",
   "не выполнилась. Журнал",
   "Приём сообщений остановлен: другой инстанс",
+  // Brief, Watch и пробуждение расписания показывали сбой и спрашивали «Починить?» (W1899).
+  "Unfixed failures — put them first",
+  "Пока ты не нажмёшь «Починить»",
+  "Чини только после тапа владельца",
+  "Fix it only after the owner taps it",
 ];
 
 void test("retired system error texts do not come back into the code", () => {
@@ -397,18 +403,180 @@ void test("the repeat guard hands the model a hint and never writes its own answ
   assert.equal(params.prompt.length, prompt.length + 1);
 });
 
-const { toldParts } = await import("./proactive/tick.ts");
+// ── Brief, Watch, Insight и расписание: сбой не показывается, «Починить» не спрашивается ──────
+// Слова владельца 19.12.2026 (W1899) о брифе с поломками и кнопкой «Починить»: «все сломано».
 
-void test("a failed unit the Watch turn did not name goes to the agent, not as a raw note", () => {
-  const failure = {
-    key: "failure:iva-brain.service",
-    note: "iva-brain.service failed: exit 1",
-    failure: { essence: "exit 1", at: 1 },
-    urgent: true,
+const { runProactiveTick } = await import("./proactive/tick.ts");
+const { PROACTIVE_DEFAULTS } = await import("#lib/proactive-config.ts");
+const { initialState } = await import("./proactive/state.ts");
+const { unfixedFailures } = await import("./proactive/precheck.ts");
+const { jobWakePrompt } = await import("./lib/job-wake.ts");
+const { openFailuresMarkdown } = await import("#lib/open-failures.ts");
+type TickDeps = import("./proactive/tick.ts").TickDeps;
+
+/** Ход Watch/Brief на шве тика: что увидела модель, что ушло в Telegram, кого разбудили. */
+function proactive(
+  overrides: Partial<TickDeps>,
+  reply = "Доброе утро! Сегодня одно дело.",
+) {
+  const dir = mkdtempSync(join(root, "tick-"));
+  const seen = {
+    prompts: [] as string[],
+    sent: [] as string[],
+    wakes: [] as AgentWakeInput[],
   };
-  const result = toldParts([], [failure as never], () => {});
-  assert.deepEqual(result.parts, []);
-  assert.equal(result.toAgent.length, 1);
+  writeFileSync(
+    join(dir, "proactive.json"),
+    JSON.stringify(initialState(NOW - 2 * 60 * 60_000)),
+  );
+  const deps: TickDeps = {
+    config: () => ({ ...PROACTIVE_DEFAULTS, briefTimes: [] }),
+    timeZone: "UTC",
+    statePath: join(dir, "proactive.json"),
+    sources: [],
+    runTurn: (prompt) => {
+      seen.prompts.push(prompt);
+      return Promise.resolve({
+        status: "completed",
+        outcome: outcomeForDouble("completed", reply),
+        feedback: () => Promise.resolve(),
+      } as never);
+    },
+    send: (part) => {
+      seen.sent.push(part);
+      return Promise.resolve({ ok: true, error: "" });
+    },
+    translate: () =>
+      Promise.resolve((_english: string, russian: string) => russian),
+    log: () => {},
+    wake: (input) => {
+      seen.wakes.push(input);
+      return "wake-id";
+    },
+    ...overrides,
+  };
+  return { deps, seen };
+}
+
+const FIX = /Починить|«Fix»|data="Fix:/u;
+
+void test("Watch: a failed unit goes to the agent; no Watch turn, nothing to the user", async () => {
+  const { deps, seen } = proactive({
+    sources: [
+      {
+        name: "timers",
+        prefix: "failure:",
+        always: true,
+        check: () =>
+          Promise.resolve({
+            items: [
+              {
+                key: "failure:backup-work.service",
+                unread: 1,
+                from: {},
+                note: "a regular job failed: backup-work.service: exit status 1",
+                failure: { essence: "1", at: NOW - 60_000 },
+              },
+            ],
+            error: null,
+          }),
+      },
+    ],
+  });
+  assert.equal(await runProactiveTick(NOW, deps), 0);
+  assert.deepEqual(seen.prompts, [], "a failure is not a Watch turn");
+  assert.deepEqual(seen.sent, [], "the user gets nothing about a failure");
+  assert.equal(seen.wakes.length, 1);
+  assert.match(seen.wakes[0]?.reason ?? "", /backup-work\.service/u);
+});
+
+void test("Brief: the empty-reply signal of 18.12 («Дизраптим Пуха») is not in the Brief; the agent gets it, the Brief has no failure and no «Починить»", async () => {
+  await firedReminder("signal-4cec", "Разбор упоминания в «Дизраптим Пуха»");
+  const sentByFire: string[] = [];
+  const firedWakes: AgentWakeInput[] = [];
+  await runReminderFire(
+    "signal-4cec",
+    fireDeps(
+      () =>
+        Promise.resolve({
+          status: "completed",
+          outcome: outcomeForDouble("completed", ""),
+          feedback: () => Promise.resolve(),
+        }),
+      firedWakes,
+      sentByFire,
+    ),
+  );
+  assert.deepEqual(sentByFire, [], "the empty reply is not the user's news");
+  assert.equal(firedWakes[0]?.key, "signal:signal-4cec");
+  const data = process.env.ASSISTANT_DATA_DIR ?? "";
+  const morning = NOW + 60 * 60_000;
+  const brief = proactive(
+    {
+      config: () => {
+        const at = new Date(morning);
+        const hh = String(at.getUTCHours()).padStart(2, "0");
+        const mm = String(at.getUTCMinutes()).padStart(2, "0");
+        return { ...PROACTIVE_DEFAULTS, briefTimes: [`${hh}:${mm}`] };
+      },
+      unfixed: () =>
+        unfixedFailures(data, morning, () =>
+          Promise.resolve({ code: 0, stdout: "" }),
+        ),
+    },
+    "Доброе утро! Сегодня в 13:00 Dranik Fest.",
+  );
+  await runProactiveTick(morning, brief.deps);
+  const prompt = brief.seen.prompts.find((p) => p.startsWith("Brief:")) ?? "";
+  assert.ok(prompt.length > 0, "the Brief turn ran");
+  assert.doesNotMatch(prompt, /signal-4cec|empty reply|Unfixed failures/u);
+  assert.doesNotMatch(prompt, FIX);
+  assert.deepEqual(brief.seen.sent, [
+    "Доброе утро! Сегодня в 13:00 Dranik Fest.",
+  ]);
+  const handed = brief.seen.wakes.find((w) => w.source === "brief");
+  assert.ok(handed, "the open failure goes to the agent");
+  assert.match(handed.reason, /signal-4cec/u);
+  assert.match(handed.done ?? "", /iva:none/u);
+});
+
+void test("the skills of Brief, Watch and Insight never ask for a failure line or a «Починить» button", () => {
+  const skill = (name: string) =>
+    readFileSync(join(ROOT, "agent/skills", name, "SKILL.md"), "utf8");
+  for (const name of ["brief", "watch", "insight"])
+    assert.doesNotMatch(
+      skill(name),
+      /data="Починить:|«Починить» button \(see|one button «Починить»|Unfixed failures from the prompt open the overview|end the\s+Brief with one plain line naming the unread sources/u,
+      `${name}: a failure for the user`,
+    );
+  assert.match(skill("brief"), /Failures are not for the owner/u);
+  assert.match(skill("watch"), /Failures never come in a Watch turn/u);
+  assert.match(skill("insight"), /never names a failure/u);
+});
+
+void test("the job wake, the open failures block and the wake prompt tell the agent to fix it and keep the failure from the user", () => {
+  const ru = (_english: string, russian: string) => russian;
+  const fact: import("#lib/job-facts.ts").JobFact = {
+    name: "memory-night",
+    startedAt: 1,
+    finishedAt: 2,
+    ok: false,
+    exitCode: 1,
+    error: "exited 1",
+    tail: "",
+    acked: false,
+    wake: null,
+  };
+  const failed = jobWakePrompt(fact, ru);
+  assert.match(failed, /почини сама/u);
+  assert.match(failed, /iva:none/u);
+  assert.doesNotMatch(failed, /tg-button/u);
+  const block = openFailuresMarkdown([
+    { source: "reminder", name: "reminder-r-1", at: 0, reason: "x" },
+  ]);
+  assert.match(block, /Владельцу о провалах не пиши/u);
+  const insight = readFileSync(join(ROOT, "scripts/proactive/tick.ts"), "utf8");
+  assert.match(insight, /never tell the owner about a failure/u);
 });
 
 const { createTelegramUpdateReporter } =
@@ -515,7 +683,7 @@ void test("a wake that cannot be admitted waits and retries; a failing wake turn
   assert.equal(listAgentWakes(dir).length, 0);
 });
 
-void test("the wake prompt tells the agent to fix it and answer in plain words", () => {
+void test("the wake prompt tells the agent to fix it, give only the useful result and say nothing of the failure", () => {
   const text = agentWakePrompt(
     {
       id: "1",
@@ -533,4 +701,7 @@ void test("the wake prompt tells the agent to fix it and answer in plain words",
   );
   assert.match(text, /Разберись сама/u);
   assert.match(text, /без сырого текста ошибки/u);
+  assert.match(text, /ни слова об ошибке, поломке, починке или повторе/u);
+  assert.match(text, /без кнопки «Починить»/u);
+  assert.match(text, /ответь ровно <!-- iva:none -->/u);
 });

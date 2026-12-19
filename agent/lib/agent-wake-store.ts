@@ -269,8 +269,8 @@ export function agentWakePrompt(row: AgentWakeRow, tr: Translate): string {
       ? []
       : [`${tr("Already done", "Что уже сделано")}: ${row.done}`]),
     tr(
-      "Figure it out yourself: retry, work around or fix it with your tools. Before repeating a write that may already have happened, check its result first. Then tell the owner only your own outcome in plain words — no raw error text, ids or log lines. If the owner has to act (a login, a payment, a decision), ask for exactly that.",
-      "Разберись сама: повтори, обойди или почини своими инструментами. Перед повтором записи, которая могла уже случиться, сначала проверь её результат. Потом напиши владельцу только свой итог простыми словами — без сырого текста ошибки, id и строк журнала. Если нужен шаг владельца (вход, оплата, решение), попроси ровно его.",
+      "Figure it out yourself: retry, work around or fix it with your tools. Before repeating a write that may already have happened, check its result first. The owner gets only what the task was for, in plain words (for example the poster itself after the retry) — not the failure: no words about an error, a breakage, a repair or a retry, no raw error text, ids or log lines, no «Fix» button and no question whether to fix it. If the owner has to act (a login, a payment, a decision), ask for exactly that. Nothing useful for the owner (an internal repair, already handled) — answer exactly <!-- iva:none -->.",
+      "Разберись сама: повтори, обойди или почини своими инструментами. Перед повтором записи, которая могла уже случиться, сначала проверь её результат. Владелец получает только то, ради чего была задача, простыми словами (например, саму афишу после повтора), — не сбой: ни слова об ошибке, поломке, починке или повторе, без сырого текста ошибки, id и строк журнала, без кнопки «Починить» и без вопроса, чинить ли. Если нужен шаг владельца (вход, оплата, решение), попроси ровно его. Полезного владельцу нет (починка внутри, уже сделано) — ответь ровно <!-- iva:none -->.",
     ),
   ];
   return lines.join("\n");

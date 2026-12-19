@@ -2,8 +2,8 @@
 // выбрать один и тот же чат.
 // Адресаты сообщений Ивы без хода пользователя.
 //   notificationChat — Report и предложения обновлений: TELEGRAM_DIGEST_CHAT_ID, иначе владелец.
-//   ownerChat — личный чат владельца (первый id Allowlist): Watch, Brief, Signal, провал задания с кнопкой
-//   «Починить». Туда идёт почта и переписка, а тап кнопки принимается только в личном чате.
+//   ownerChat — личный чат владельца (первый id Allowlist): Watch, Brief, Signal, ответ агента после
+//   провала задания. Туда идёт почта и переписка, а тап кнопки принимается только в личном чате.
 export function notificationChat(
   env: Record<string, string | undefined> = process.env,
 ): string {

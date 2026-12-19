@@ -215,6 +215,8 @@ test("блок для промпта: пусто — пустая строка, 
     ),
   );
   assert.match(text, /^## Незакрытые провалы\n/u);
+  // ADR-0040, W1899: провалы — работа агента, владельцу о них не пишут.
+  assert.match(text, /Владельцу о провалах не пиши/u);
   assert.match(text, /memory-night/u);
   assert.match(text, /iva jobs ack memory-night/u);
   assert.match(text, /reminder-r1/u);

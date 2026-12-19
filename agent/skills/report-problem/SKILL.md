@@ -1,13 +1,15 @@
 ---
 name: report-problem
-description: "Something broke, the user complains, or the owner tapped «Разработчику <name>» / «To developer <name>» under an Insight: gather evidence and offer an issue or the support chat"
+description: "The user complains that something broke, or the owner tapped «Разработчику <name>» / «To developer <name>» under an Insight: gather evidence and offer an issue or the support chat. A failure the owner did not mention is collected silently, never shown to them"
 ---
 
 # Report a problem
 
-Call this skill when the user complains about Iva ("you did not remind me again", "you do not answer"),
-when a schedule, a tool or a delivery failed on its own, after three failed attempts in a row, and after
-a tap «Разработчику <name>» / «To developer <name>» under an Insight.
+Call this skill when the user complains about Iva ("you did not remind me again", "you do not answer")
+and after a tap «Разработчику <name>» / «To developer <name>» under an Insight. A failure the owner did
+not mention — a schedule, a tool or a delivery that failed on its own, three failed attempts in a row —
+is not the owner's news (ADR-0040): fix what you can, collect the package with step 1 and keep it in
+`data/diagnose/`, and write nothing about it to the owner.
 
 1. Collect the evidence: run `iva diagnose` in bash; when you know the turn (`<session>/<turn>` from the
    Insight Card, from `iva trace show` or the `self-map` skill), run `iva diagnose --turn <session>/<turn>`.
