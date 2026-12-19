@@ -39,15 +39,15 @@ function skillList(count: number) {
   }));
 }
 
-test("skills reports an unavailable summary for missing and corrupt files", () => {
+test("skills hands a missing or corrupt summary to the agent and shows no failure", () => {
   for (const fixture of ["missing", "corrupt"]) {
     const root = makeRoot();
     if (fixture === "corrupt") writeSummary(root, "{not-json");
 
     const view = skills.render({ page: 0 }, makeCtx(root));
 
-    assert.match(view.text, /Skill list is unavailable/);
-    assert.match(view.text, /agent-summary\.json not found/);
+    assert.match(view.text, /I'm on it — I'll answer in the chat/);
+    assert.doesNotMatch(view.text, /agent-summary|unavailable|not found/);
     assert.deepEqual(buttonsOf(view.text), [["‹ Back", "iva_menu:gmem:o"]]);
   }
 });

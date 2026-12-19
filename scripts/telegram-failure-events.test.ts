@@ -865,7 +865,10 @@ test("REPAIR1: real Telegram failure returns while its same-chat auth reply is i
     const replies = callsSince(before, "sendMessage");
     assert.equal(replies.length, 1);
     assert.equal(String(replies[0].body?.chat_id), chatId);
-    assert.match(String(replies[0].body?.text), /claude auth login/u);
+    assert.match(
+      String(replies[0].body?.text),
+      /sign in to Claude again|Нужно снова войти в Claude/u,
+    );
   } finally {
     hold.release();
     await turn;

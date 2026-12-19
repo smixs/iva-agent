@@ -26,6 +26,7 @@ import type {
   TelegramQueueUpdate,
 } from "../telegram-queue.ts";
 import { isPrivateTelegramChat } from "#lib/telegram-private-chat.ts";
+import { wakeOnScreenFailure } from "#lib/agent-wake-store.ts";
 
 import root from "./root.ts";
 import {
@@ -532,11 +533,20 @@ export function createMenu({
     }
     const handler = textHandlerAt(screenAt(st.screen), a.kind);
     if (handler === undefined) {
+      // Экран ждал ввод, которого больше не принимает: причина — агенту, владельцу — шаг (W1900).
+      wakeOnScreenFailure(
+        `menu: ${String(st.screen)} input`,
+        `no text handler for the awaited input «${String(a.kind)}» on the screen «${String(st.screen)}»`,
+        {
+          step: "taking the owner's text on a menu screen",
+          ...(typeof deps.dataDir === "string" ? { dir: deps.dataDir } : {}),
+        },
+      );
       await flows.end(
         st,
         ctx.tr(
-          "Input handler is unavailable — flow reset.",
-          "Обработчик ввода недоступен — флоу сброшен.",
+          "This screen no longer waits for text — open it again from /menu.",
+          "Этот экран больше не ждёт текста — открой его заново из /menu.",
         ),
       );
       return true;

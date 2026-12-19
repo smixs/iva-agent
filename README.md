@@ -198,9 +198,13 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.24 · 19.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.25 · 19.12.2026 — expand the latest releases</b></summary>
 
 ### 19.12.2026
+
+#### v0.5.25
+
+- 🧯 **Requests for action no longer carry terminal commands: only words and the path through menu buttons**. When the model sign-in has to be renewed, Iva says «I need you to sign in to Claude again on the machine running Iva…», and for Antigravity and OpenAI she names the buttons in /menu → Model. Instead of «run iva doctor» — «open /menu → System → Maintenance → Doctor». The /model screen no longer shows the raw check text (paths, install commands, «not found»): it tells the outcome with a «Check again» button, and Iva herself gets the cause. The «I'll be back when the model limit resets» promise is not repeated after Iva restarts, and a plugin card in error no longer wakes Iva every time it is opened.
 
 #### v0.5.24
 

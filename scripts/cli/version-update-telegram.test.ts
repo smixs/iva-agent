@@ -332,15 +332,13 @@ test("the managed update refuses an invalid MODEL_PROVIDER before it touches any
   await iva.run();
 
   const refusal = iva.finals().at(-1) ?? "";
-  assert.match(
-    refusal,
-    /First choose the model provider: run iva config on the server/u,
-  );
-  assert.match(refusal, /"ollmaa"/u);
-  // Список имён берётся у рантайма: вписанный сюда рукой устаревает на первом же вендоре.
+  assert.match(refusal, /First choose the model provider in \/menu → Model/u);
+  // Значение переменной видит терминал `iva update`, а не чат (W1900, 0.5.25).
+  assert.doesNotMatch(refusal, /ollmaa|MODEL_PROVIDER|iva config/u);
+  // Список имён рантайма видит терминал; чат ведёт к выбору кнопками /menu → Модель.
   assert.ok(
-    refusal.includes(MODEL_PROVIDER_NAMES.join(", ")),
-    `${refusal} перечисляет имена рантайма`,
+    !refusal.includes(MODEL_PROVIDER_NAMES.join(", ")),
+    `${refusal} не перечисляет имена рантайма`,
   );
   // Ни зеркала, ни хендоффа, ни версий: установка ровно та же, что была.
   assert.equal(
@@ -362,10 +360,7 @@ test("the managed refusal speaks the language of the chat that asked", async (t)
   await iva.run();
 
   const refusal = iva.finals().at(-1) ?? "";
-  assert.match(
-    refusal,
-    /Сначала выбери провайдера модели: выполни на сервере iva config/u,
-  );
+  assert.match(refusal, /Сначала выбери провайдера модели в \/menu → Модель/u);
   assert.doesNotMatch(refusal, /First choose/u);
 });
 

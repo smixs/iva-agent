@@ -261,8 +261,8 @@ async function notifyDeliverProblem(kind: string, status: unknown) {
   const text =
     kind === "config"
       ? tr(
-          "Your messages are saved and will wait for me. I need one step on the server: run iva doctor.",
-          "Сообщения сохранены и дождутся меня. Нужен один шаг на сервере: выполни iva doctor.",
+          "Your messages are saved and will wait for me. I need one step from you: open /menu → System → Maintenance → Doctor.",
+          "Сообщения сохранены и дождутся меня. Нужен один шаг: открой /menu → Система → Обслуживание → Доктор.",
         )
       : tr(
           "Your message is saved — I'll answer it as soon as I can.",

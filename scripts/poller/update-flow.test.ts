@@ -326,7 +326,8 @@ test("the /update button leaves the lock to the update it launches", async (t) =
     { mode: 0o755 },
   );
   const failed = (await press(bin)).at(-1) ?? "";
-  assert.match(failed, /To update, run on the server: iva update/u);
+  assert.match(failed, /I'll finish the update myself and answer in the chat/u);
+  assert.doesNotMatch(failed, /iva update/u);
   assert.doesNotMatch(failed, /Failed to connect to bus|Couldn't/u);
   assert.equal(readdirSync(jobs).length, 2);
 

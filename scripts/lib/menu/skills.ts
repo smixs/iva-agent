@@ -5,6 +5,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  screenHandedText,
+  wakeOnScreenFailure,
+} from "#lib/agent-wake-store.ts";
+import {
   button,
   buttonRow,
   escapeRichText,
@@ -68,10 +72,13 @@ export default {
       return {
         text: [
           `# ${T("🧩 Skills", "🧩 Скиллы")}`,
-          T(
-            "Skill list is unavailable — .eve/agent-summary.json not found (it appears after a build).",
-            "Список недоступен — .eve/agent-summary.json не найден (появляется после сборки).",
+          // Сводки сборки нет или она битая: причина — агенту, экран без текста сбоя (W1897).
+          (wakeOnScreenFailure(
+            "menu: skills",
+            ".eve/agent-summary.json is missing or unreadable (it appears after a build)",
+            { step: "reading the skill list for the screen" },
           ),
+          screenHandedText(T)),
           menuBackLine({ tr: T }, PARENT),
         ].join("\n\n"),
       };

@@ -57,8 +57,9 @@ the Brief) is written back into the same row.
 - `iva jobs ack <name>` closes an open failure you decided not to fix. A later
   successful run closes one by itself.
 - If the agent cannot wake at all (the turn fails every time), one message per day
-  reaches the owner: "scheduled jobs failed in the last 24h: N; the agent is not
-  responding; run: iva doctor". A table nobody can read is the same case and gets
+  reaches the owner with only the step: "I need your help: open /menu → System →
+  Maintenance → Doctor, then send me «check the schedules»" — what failed goes to
+  the agent as a wake row. A table nobody can read is the same case and gets
   its own reason, because the agent cannot wake with a fact it cannot read.
   `data/jobs-watchdog.json` remembers the last message.
 

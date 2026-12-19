@@ -837,8 +837,8 @@ test("a build failure carrying a real key shape stays out of the chat", async ()
 // язык из job.locale — языка того, кто нажал /update, — а не из AGENT_LANGUAGE процесса CLI.
 test("the update reporter refuses a bad provider in the language of the job", async () => {
   for (const [locale, expected] of [
-    ["ru", /Сначала выбери провайдера модели: выполни на сервере iva config/u],
-    ["en", /First choose the model provider: run iva config on the server/u],
+    ["ru", /Сначала выбери провайдера модели в \/menu → Модель/u],
+    ["en", /First choose the model provider in \/menu → Model/u],
   ] as const) {
     const calls: TelegramCall[] = [];
     const fetchImpl: MockFetch = async (url, init) => {
@@ -860,8 +860,8 @@ test("the update reporter refuses a bad provider in the language of the job", as
 
     const text = screenOf(calls.at(-1)?.body);
     assert.match(text, expected, locale);
-    assert.match(text, /"ollmaa"/u, locale);
-    assert.match(text, /ollama, opencode, codex, openrouter/u, locale);
+    assert.doesNotMatch(text, /ollmaa|MODEL_PROVIDER|iva config/u, locale);
+    assert.doesNotMatch(text, /ollama, opencode, codex, openrouter/u, locale);
     // Это финальный экран: он не должен остаться под лоадером фазы.
     assert.doesNotMatch(text, /Building Iva|Собираю Iva/u, locale);
   }

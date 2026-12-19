@@ -295,8 +295,9 @@ void test("a checkout marked `.iva-dev` is refused and left exactly as it was", 
     out(),
     /development checkout \(\.iva-dev\): update it with git, build it with `npm run build`/u,
   );
+  // Команды и путь видит терминал; чат — только что эту копию обновляют вручную (W1900).
   assert.deepEqual(sent, [
-    "⚠️ this is a development checkout (.iva-dev): update it with git, build it with `npm run build`",
+    "⚠️ this copy of Iva belongs to a developer: it is updated by hand, not from Telegram.",
   ]);
   // Left behind, the job keeps the bridge waiting on an update that will never run,
   // and the chat stays on "Starting the update" until the six-hour TTL.

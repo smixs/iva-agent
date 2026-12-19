@@ -6,12 +6,7 @@ import { restartHanded } from "../restart-handed.ts";
 // (agent/lib/telegram-rich-replies.ts), поэтому новое значение ждёт перезапуска iva.service —
 // предлагаем его сразу, как на экране поиска.
 import { readEnvValues, upsertEnv } from "../env-file.ts";
-import {
-  button,
-  buttonRow,
-  escapeRichText,
-  menuBackLine,
-} from "../telegram-buttons.ts";
+import { button, buttonRow, menuBackLine } from "../telegram-buttons.ts";
 
 const SID = "rich";
 const PARENT = "gc";
@@ -99,8 +94,8 @@ export default {
         ? []
         : [
             ctx.tr(
-              `⚠️ .env holds ${VAR}=${escapeRichText(invalid)} — Iva won't start on that value. Pick one of the two below.`,
-              `⚠️ В .env стоит ${VAR}=${escapeRichText(invalid)} — с таким значением Ива не стартует. Выбери один из двух.`,
+              "Pick one of the two below: neither is chosen now.",
+              "Выбери один из двух вариантов ниже: сейчас не выбран ни один.",
             ),
           ]),
       buttonRow([
@@ -117,8 +112,8 @@ export default {
         ? []
         : [
             ctx.tr(
-              `⚠️ .env holds ${WIDGETS}=${escapeRichText(widgetsInvalid)} — Iva won't start on that value. Pick one of the two below.`,
-              `⚠️ В .env стоит ${WIDGETS}=${escapeRichText(widgetsInvalid)} — с таким значением Ива не стартует. Выбери один из двух.`,
+              "Pick one of the two below: neither is chosen now.",
+              "Выбери один из двух вариантов ниже: сейчас не выбран ни один.",
             ),
           ]),
       buttonRow([

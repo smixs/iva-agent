@@ -360,7 +360,7 @@ test("rich: тумблер виджетов пишет TELEGRAM_WIDGETS и от�
   assert.ok(!(await labelOf("iva_menu:rich:set:never"))?.includes("✓"));
 });
 
-test("rich: кривое значение .env названо на экране и ничем не помечено", async () => {
+test("rich: при кривом значении экран просит выбрать вариант, без имени переменной и значения", async () => {
   const dir = tempDir("iva-env-rich-bad-");
   const envPath = join(dir, ".env");
   writeFileSync(envPath, "TELEGRAM_RICH_REPLIES=maybe\n");
@@ -373,8 +373,11 @@ test("rich: кривое значение .env названо на экране 
   h.st = st;
 
   const view = await richScreen.render(st, h.ctx);
-  assert.match(view.text, /TELEGRAM_RICH_REPLIES=maybe/);
-  assert.match(view.text, /не стартует/);
+  assert.match(view.text, /Выбери один из двух вариантов ниже/);
+  assert.doesNotMatch(
+    view.text,
+    /TELEGRAM_RICH_REPLIES|maybe|\.env|не стартует/,
+  );
   const richLabels = buttonsOf(view.text)
     .filter(([, callback]) => callback.startsWith("iva_menu:rich:set:"))
     .map(([label]) => label);
@@ -459,7 +462,7 @@ test("voice: в группе ключ не принимается, а мусор
   assert.ok(priv.awaitText);
   await voiceScreen.texts?.deepgramkey("это не ключ", null, priv, h.ctx);
   assert.equal(priv.awaitText, null);
-  assert.match(priv._last?.text ?? "", /не приму/);
+  assert.match(priv._last?.text ?? "", /Пришли ключ ровно так/);
   assert.equal(readFileSync(envPath, "utf8"), "");
 
   // Смена языка уводит с приглашения вводить ключ: ожидание снимается, и следующий

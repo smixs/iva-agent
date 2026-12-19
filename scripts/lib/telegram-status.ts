@@ -98,9 +98,9 @@ const COPY = {
       "✅ Iva updated. I'll switch the automatic update timer on myself and answer in the chat.",
     busy: "An update is already running",
     badProvider:
-      "First choose the model provider: run iva config on the server — Iva won't start with MODEL_PROVIDER set to",
+      "First choose the model provider in /menu → Model, then tap «Update» again.",
     devCheckout:
-      "this is a development checkout (.iva-dev): update it with git, build it with `npm run build`",
+      "this copy of Iva belongs to a developer: it is updated by hand, not from Telegram.",
     final: "✅ Iva updated",
     failure: (version: string) =>
       `Iva is still running ${version}.\nYour settings, memory and skills are where they were.\nI'll finish the update myself and answer in the chat.`,
@@ -112,9 +112,9 @@ const COPY = {
       "✅ Iva обновлена. Таймер автообновлений включу сама — отвечу в чате.",
     busy: "Обновление уже идёт",
     badProvider:
-      "Сначала выбери провайдера модели: выполни на сервере iva config — Iva не стартует, пока MODEL_PROVIDER равен",
+      "Сначала выбери провайдера модели в /menu → Модель, потом нажми «Обновить» ещё раз.",
     devCheckout:
-      "это чекаут разработчика (.iva-dev): обновляйся через git, собирай `npm run build`",
+      "эта копия Ивы — у разработчика: её обновляют вручную, не из Telegram.",
     final: "✅ Iva обновлена",
     failure: (version: string) =>
       `Iva продолжает работать на ${version}.\nНастройки, память и ваши скиллы на месте.\nОбновление доведу сама — отвечу в чате.`,
@@ -313,14 +313,13 @@ export function createTelegramUpdateReporter({
       await finish(`⚠️ ${copy.busy}`);
     },
     // Отказ ещё до первой фазы (сломанная конфигурация): сообщение, с которого тап начался,
-    // обязано сказать, что чинить, а не остаться на «Обновляю». Текст собирается ЗДЕСЬ, из
+    // обязано сказать шаг владельца, а не остаться на «Обновляю»: путь кнопками, без имени
+    // переменной и её значения (W1900) — их видит терминал `iva update`. Текст собирается ЗДЕСЬ, из
     // copy этого репортера: язык у него из job.locale — языка того, кто нажал, — а не из
     // AGENT_LANGUAGE процесса CLI, который на обоих путях апдейта может быть другим.
-    async badProvider(value: string, accepted: string) {
+    async badProvider() {
       currentPhase = null;
-      await finish(
-        `${copy.badProvider} ${JSON.stringify(value)} (${accepted})`,
-      );
+      await finish(copy.badProvider);
     },
     // Тап по /update в дереве, которое апдейтеру не принадлежит: сказать это в чат, а не
     // в терминал systemd-run. Иначе мост ждёт лока, которого не будет, и последнее, что

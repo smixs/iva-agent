@@ -41,6 +41,7 @@ import { runDeviceCodeLogin } from "../lib/codex-oauth.ts";
 import { compactNumber, modelSummary } from "../lib/model-summary.ts";
 import { getLang, tr } from "#lib/i18n.ts";
 import {
+  handScreenFailure,
   screenHandedText,
   wakeOnScreenFailure,
 } from "#lib/agent-wake-store.ts";
@@ -625,13 +626,13 @@ function thinkRefusal(
 ): string | null {
   if (!providerIsValid)
     return tr(
-      `Thinking levels need a working provider — MODEL_PROVIDER is ${escapeRichText(providerLabel)}. Set it via /model.`,
-      `Уровни размышлений нужны рабочему провайдеру — MODEL_PROVIDER сейчас ${escapeRichText(providerLabel)}. Задай его через /model.`,
+      `Thinking levels need a working provider, and the provider now is ${escapeRichText(providerLabel)}. Choose one via /model.`,
+      `Уровни размышлений бывают у рабочего провайдера, а сейчас провайдер — ${escapeRichText(providerLabel)}. Выбери его через /model.`,
     );
   if (!adjustableThinking)
     return tr(
-      `Adjustable thinking is unavailable for ${escapeRichText(CATALOG[provider].label)}. Choose a reasoning-capable provider via /model.`,
-      `Настраиваемые размышления недоступны для ${escapeRichText(CATALOG[provider].label)}. Выбери провайдера с reasoning через /model.`,
+      `${escapeRichText(CATALOG[provider].label)} has no adjustable thinking. Choose a reasoning-capable provider via /model.`,
+      `У ${escapeRichText(CATALOG[provider].label)} нет настраиваемых размышлений. Выбери провайдера с reasoning через /model.`,
     );
   return null;
 }
@@ -779,10 +780,7 @@ async function pickCliProvider(st: WizardState, cat: ProviderCatalogEntry) {
     [
       `# ${tr("🧠 Model", "🧠 Модель")} · ${escapeRichText(cat.label)}`,
       isAntigravity
-        ? tr(
-            "Checking Antigravity CLI (agy acp)…",
-            "Проверяю Antigravity CLI (agy acp)…",
-          )
+        ? tr("Checking the Antigravity CLI…", "Проверяю Antigravity CLI…")
         : tr("Checking the claude CLI…", "Проверяю CLI claude…"),
       cancelLine(),
     ].join("\n\n"),
@@ -821,25 +819,49 @@ async function pickCliProvider(st: WizardState, cat: ProviderCatalogEntry) {
   return showModelScreen(st);
 }
 
-/** Экран «CLI ещё не готов»: причина с командой для сервера и кнопка входа/повтора. */
+/**
+ * Экран «CLI ещё не настроен». Сырая причина проверки (PATH, команда установки, текст ошибки
+ * ACP) уходит агенту (W1897), экран — исход и шаг кнопкой, без команд терминала (W1900).
+ * Вход в Claude живёт только на машине установки: это шаг владельца, а не сбой — экран просит
+ * его словами и агента не будит.
+ */
 async function showCliStatusScreen(st: WizardState, status: ClaudeStatus) {
   st.step = "cli_status";
   const isAntigravity = st.provider === "antigravity";
   const cliName = isAntigravity ? "agy" : "claude";
   const canSignInHere = isAntigravity && status.installed && !status.loggedIn;
+  const ownerSignsIn =
+    !isAntigravity && status.installed && !status.loggedIn && !status.conflict;
+  const outcome = canSignInHere
+    ? tr(
+        "Antigravity CLI (agy) is installed on this server, just sign in to Google to pick a Gemini model.",
+        "Antigravity CLI (agy) уже стоит на сервере — войди в Google, чтобы выбрать модель Gemini.",
+      )
+    : ownerSignsIn
+      ? tr(
+          "Sign in to Claude on the machine running Iva, then tap «Check again».",
+          "Войди в Claude на машине, где стоит Ива, потом нажми «Проверить снова».",
+        )
+      : `${tr(
+          `The ${cliName} CLI on this server is not set up yet.`,
+          `CLI ${cliName} на этом сервере ещё не настроен.`,
+        )} ${handScreenFailure(
+          `/model: ${cliName} CLI`,
+          status.hint || `the ${cliName} CLI check gave no reason`,
+          tr,
+          {
+            step: !status.installed
+              ? `the ${cliName} CLI is not installed or not found on this server`
+              : status.conflict
+                ? `${status.conflict} in .env sends the subscription calls somewhere else`
+                : `checking the ${cliName} CLI for the /model screen`,
+          },
+        )}`;
   return wizScreen(
     st,
     [
       `# ${tr("🧠 Model", "🧠 Модель")} · ${escapeRichText(CATALOG[st.provider].label)}`,
-      canSignInHere
-        ? tr(
-            "Antigravity CLI (agy) is installed on this server, just sign in to Google to pick a Gemini model.",
-            "Antigravity CLI (agy) уже стоит на сервере — войди в Google, чтобы выбрать модель Gemini.",
-          )
-        : tr(
-            `Iva calls the ${cliName} CLI on this server, and it isn't ready: ${escapeRichText(status.hint)}`,
-            `Ива зовёт CLI ${cliName} на этом же сервере, а он ещё не готов: ${escapeRichText(status.hint)}`,
-          ),
+      outcome,
       ...(canSignInHere
         ? [
             button(
@@ -868,10 +890,7 @@ async function onWizardLogin(st: WizardState): Promise<boolean> {
     st,
     [
       `# ${tr("🔑 Sign in to Google", "🔑 Войти в Google")}`,
-      tr(
-        "Starting Google sign-in via agy acp --login…",
-        "Запускаю вход в Google через agy acp --login…",
-      ),
+      tr("Starting Google sign-in…", "Запускаю вход в Google…"),
       cancelLine(),
     ].join("\n\n"),
   );
@@ -1093,8 +1112,8 @@ async function showModelScreen(st: WizardState) {
     ...(st.provider === "opencode"
       ? [
           tr(
-            `Protocol: ${resolveOpenCodeProtocol(env.OPENCODE_PROTOCOL)}. Change it with iva config; Go /messages is unsupported.`,
-            `Протокол: ${resolveOpenCodeProtocol(env.OPENCODE_PROTOCOL)}. Меняется через iva config; Go /messages не поддерживается.`,
+            `Protocol: ${resolveOpenCodeProtocol(env.OPENCODE_PROTOCOL)}; Go /messages is unsupported.`,
+            `Протокол: ${resolveOpenCodeProtocol(env.OPENCODE_PROTOCOL)}; Go /messages не поддерживается.`,
           ),
         ]
       : []),

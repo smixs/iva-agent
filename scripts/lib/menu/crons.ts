@@ -88,13 +88,13 @@ async function schedulesBlock(dataDir: string, T: Translate, envPath?: string) {
     const pending = pendingMemoryNightTime(requested, ACTIVE_MEMORY_NIGHT_TIME);
     if (pending)
       nightNotice = T(
-        `Night time ${pending} is pending. Apply with iva update --force, or npm run build and iva restart in a development checkout.`,
-        `Время ночи ${pending} ждёт сборки. Примените iva update --force; в чекауте разработчика — npm run build и iva restart.`,
+        `Night time ${pending} takes effect after Iva's next build.`,
+        `Время ночи ${pending} начнёт действовать после следующей сборки Ивы.`,
       );
   } catch {
     nightNotice = T(
-      "MEMORY_NIGHT_TIME is invalid; use HH:mm. The compiled schedule stays active.",
-      "MEMORY_NIGHT_TIME невалидно: нужен HH:mm. Действует время текущей сборки.",
+      "The night time in the settings is not in HH:mm form, so the current build's time stays active.",
+      "Время ночи в настройках записано не в виде ЧЧ:ММ, поэтому действует время текущей сборки.",
     );
   }
   const lines = Object.entries(SCHEDULE_CRON).map(([name, cron]) => {

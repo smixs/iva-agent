@@ -51,8 +51,9 @@ test("экран памяти просит поправить настройку
     const view = await screen.render({} as never, context as never);
     assert.match(
       view.text,
-      /Чтобы открыть ядро памяти, поправь ASSISTANT_VAULT_DIR/,
+      /Чтобы открыть ядро памяти, укажи в настройках Ивы верную папку хранилища памяти/,
     );
+    assert.doesNotMatch(view.text, /ASSISTANT_VAULT_DIR/u);
     assert.doesNotMatch(view.text, /Хранилище не настроено|is empty/u);
     assert.ok(!view.text.includes("Ядро памяти пусто"));
   });

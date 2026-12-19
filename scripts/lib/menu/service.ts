@@ -88,8 +88,8 @@ const label = (cmd: ServiceCommand, T: MenuServiceContext["tr"]): string =>
 const describe = (cmd: ServiceCommand, T: MenuServiceContext["tr"]): string =>
   ({
     doc: T(
-      "Checks the install and sets it right by itself: units, timers, port, .env, build.\nUsually 10–60 seconds (up to minutes if a rebuild is needed).",
-      "Проверяет установку и сама приводит её в порядок: юниты, таймеры, порт, .env, сборка.\nОбычно 10–60 секунд (до минут, если нужна пересборка).",
+      "Checks the install and sets it right by itself: units, timers, port, settings, build.\nUsually 10–60 seconds (up to minutes if a rebuild is needed).",
+      "Проверяет установку и сама приводит её в порядок: юниты, таймеры, порт, настройки, сборка.\nОбычно 10–60 секунд (до минут, если нужна пересборка).",
     ),
     cln: T(
       "Streams every memory card and removes the description bloat from the 0.3.0 bug. Safe for card bodies.\nUsually under a minute; gigabyte files take longer.",

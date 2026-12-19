@@ -75,7 +75,13 @@ void test("eve Schedule, catch-up and menu use compiled time after env changes",
   assert.equal(output.schedule, output.cron);
   assert.deepEqual(output.runs, [0, 1]);
   assert.match(output.text, /memory-night.*37 11/);
-  assert.match(output.text, /Night time 20:45 is pending/);
-  assert.match(output.invalidText, /MEMORY_NIGHT_TIME is invalid/);
+  assert.match(
+    output.text,
+    /Night time 20:45 takes effect after Iva's next build/,
+  );
+  assert.match(
+    output.invalidText,
+    /The night time in the settings is not in HH:mm form/,
+  );
   assert.match(output.invalidText, /memory-night.*37 11/);
 });
