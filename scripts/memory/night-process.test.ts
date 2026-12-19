@@ -4142,7 +4142,7 @@ void test("self-heal: reaching a raised hard ceiling alerts once when the next n
   const k = fx.model.prompts.length;
   assert.equal(k, 6);
   assert.equal(alerts().length, 1, wakeTexts(fx.data).join("\n"));
-  assert.match(alerts()[0].text!, /поднимала пределы 1 раз/u);
+  assert.match(alerts()[0].text, /поднимала пределы 1 раз/u);
   // Сохранённый мягкий предел уже равен потолку: у нового процесса ноль поднятий.
   writeFileSync(file, JSON.stringify({ ...saved, language: "en" }));
   fx.model.replies = answers

@@ -420,12 +420,12 @@ void test("a failed /update shows the outcome on the screen and gives the log ta
   const reporter = createTelegramUpdateReporter({
     token: "bot-token",
     job: { chatId: "555", messageId: 7, locale: "ru" },
-    fetchImpl: ((_url: string, init?: { body?: string }) => {
+    fetchImpl: (_url: string, init?: { body?: string }) => {
       bodies.push(init?.body ?? "");
       return Promise.resolve(
         new Response(JSON.stringify({ ok: true, result: {} })),
       );
-    }) as never,
+    },
     sleepImpl: () => Promise.resolve(),
     wake: (_what, detail) => {
       woken.push(detail);
