@@ -380,7 +380,7 @@ await test("expired login reply queues its originating-chat transport", async ()
       { message: "Failed to authenticate: OAuth session expired" },
       "claude",
     ),
-    /claude auth login/u,
+    /Нужно снова войти в Claude|sign in to Claude again/u,
   );
 });
 

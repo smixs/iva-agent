@@ -693,7 +693,10 @@ await test("allowlist fail-closed: пустой список не пускает
   );
   assert.equal(calls.accepted, 0);
   assert.equal(calls.sent.length, 1);
-  assert.match(calls.sent[0], /TELEGRAM_ALLOWED_USER_IDS/u);
+  assert.match(
+    calls.sent[0],
+    /allowed list in Iva's settings|список разрешённых в настройках Ивы/u,
+  );
 });
 
 await test("чужой user id получает подсказку только в личке, в группе — тишина", async () => {
@@ -935,7 +938,12 @@ await test("фото: vision в контексте, повтор того же �
 
 const channelPost = {
   type: "channel",
-  chat: { id: -1009, type: "channel", title: "Bulletin", username: "news_room" },
+  chat: {
+    id: -1009,
+    type: "channel",
+    title: "Bulletin",
+    username: "news_room",
+  },
   message_id: 731,
   date: 1704067200,
   author_signature: "Ann [Lee]\nEditor",

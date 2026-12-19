@@ -71,9 +71,22 @@ test("non-auth statuses and network failures never become authentication alerts"
     assert.equal(modelAuthFailure(message, "claude"), null);
 });
 
-test("authentication text gives provider-specific repair commands in ru and en", () => {
-  assert.match(modelAuthText("claude", "ru"), /claude auth login/u);
-  assert.match(modelAuthText("codex", "en"), /iva login/u);
+test("authentication text gives provider-specific requests in ru and en, without terminal commands", () => {
+  assert.match(
+    modelAuthText("claude", "ru"),
+    /Нужно снова войти в Claude на машине/u,
+  );
+  assert.match(
+    modelAuthText("codex", "en"),
+    /\/menu → Model and choose OpenAI/u,
+  );
+  assert.match(modelAuthText("antigravity", "ru"), /«Войти в Google»/u);
+  for (const provider of ["claude", "codex", "antigravity"])
+    for (const lang of ["ru", "en"] as const)
+      assert.doesNotMatch(
+        modelAuthText(provider, lang),
+        /claude auth|agy acp|iva login/u,
+      );
   assert.match(
     modelAuthText("openrouter", "ru"),
     /Нужен новый ключ API: замените его в \/menu/u,

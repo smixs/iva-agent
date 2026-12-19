@@ -907,8 +907,15 @@ test("rotation RED: normalised access-only auth errors use the shared RU/EN sync
     );
 });
 
-test("rotation control: refresh installations retain login instructions", async (t) => {
+test("rotation control: refresh installations retain the sign-in request", async (t) => {
   await fixture(t, { refresh: true });
-  assert.match(modelAuthText("claude", "ru"), /claude auth login/u);
-  assert.match(modelAuthText("claude", "en"), /claude auth login/u);
+  // Просьба словами, без команды терминала (W1900, 0.5.25).
+  assert.match(
+    modelAuthText("claude", "ru"),
+    /Нужно снова войти в Claude на машине/u,
+  );
+  assert.match(
+    modelAuthText("claude", "en"),
+    /sign in to Claude again on the machine/u,
+  );
 });

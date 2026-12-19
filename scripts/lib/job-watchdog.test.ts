@@ -51,11 +51,11 @@ test("ночной провал: владельцу только шаг на ru/
   for (const [translate, expected] of [
     [
       tr,
-      "Нужна твоя помощь: выполни на сервере iva doctor и напиши мне «проверь расписания».",
+      "Нужна твоя помощь: открой /menu → Система → Обслуживание → Доктор и напиши мне «проверь расписания».",
     ],
     [
       (en: string) => en,
-      "I need your help: run iva doctor on the server, then send me «check the schedules».",
+      "I need your help: open /menu → System → Maintenance → Doctor, then send me «check the schedules».",
     ],
   ] as const) {
     const message = watchdogDecision({
@@ -126,7 +126,7 @@ test("провал есть, ходов нет — расписание, вре�
     lastSentAt: null,
     tr,
   });
-  assert.match(message ?? "", /iva doctor/u);
+  assert.match(message ?? "", /Обслуживание → Доктор|Maintenance → Doctor/u);
 });
 
 test("состоявшийся ход агента (в том числе пустой) отменяет страховку", () => {
@@ -184,7 +184,7 @@ test("ход до провала не гасит провал: страховк�
     lastSentAt: null,
     tr,
   });
-  assert.match(message ?? "", /iva doctor/u);
+  assert.match(message ?? "", /Обслуживание → Доктор|Maintenance → Doctor/u);
 });
 
 test("без провалов и после отправки сообщения не шлём", () => {
@@ -214,7 +214,7 @@ test("без провалов и после отправки сообщения 
       lastSentAt: NOW - WATCHDOG_SEND_INTERVAL_MS - HOUR,
       tr,
     }) ?? "",
-    /iva doctor/u,
+    /Обслуживание → Доктор|Maintenance → Doctor/u,
     "сутки прошли — можно снова",
   );
 });
@@ -233,7 +233,7 @@ test("запуск сторожа: отправка один раз, состо�
     now: () => NOW,
     log: () => {},
   });
-  assert.match(first ?? "", /iva doctor/u);
+  assert.match(first ?? "", /Обслуживание → Доктор|Maintenance → Doctor/u);
   assert.equal(sent.length, 1);
   assert.equal(readWatchdogState(watchdogStateFile(dataDir))?.lastSentAt, NOW);
 
@@ -298,7 +298,7 @@ test("метка из будущего (откат часов) не глушит
       lastSentAt: NOW + 365 * 24 * HOUR,
       tr,
     }) ?? "",
-    /iva doctor/u,
+    /Обслуживание → Доктор|Maintenance → Doctor/u,
   );
 });
 
@@ -319,7 +319,7 @@ test("нечитаемая таблица: сторож говорит о ней
     log: () => {},
   });
   assert.match(first ?? "", /проверь историю расписаний/u);
-  assert.match(first ?? "", /iva doctor/u);
+  assert.match(first ?? "", /Обслуживание → Доктор|Maintenance → Doctor/u);
   assert.equal(sent.length, 1);
 
   const second = await runJobWatchdog({
@@ -355,7 +355,7 @@ test("после отказа транспорта при битом состо�
     send: () => Promise.resolve(true),
     now: () => nextRun,
   });
-  assert.match(message ?? "", /iva doctor/u);
+  assert.match(message ?? "", /Обслуживание → Доктор|Maintenance → Doctor/u);
   assert.equal(readWatchdogState(stateFile)?.lastSentAt, nextRun);
 });
 
@@ -379,7 +379,7 @@ test("после восстановления сторож ставит метк
     ...deps,
     now: () => NOW,
   });
-  assert.match(message ?? "", /iva doctor/u);
+  assert.match(message ?? "", /Обслуживание → Доктор|Maintenance → Doctor/u);
   assert.equal(readWatchdogState(stateFile)?.lastSentAt, NOW);
 
   const nextRun = NOW + WATCHDOG_SEND_INTERVAL_MS - 1;

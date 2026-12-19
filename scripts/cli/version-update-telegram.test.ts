@@ -332,10 +332,7 @@ test("the managed update refuses an invalid MODEL_PROVIDER before it touches any
   await iva.run();
 
   const refusal = iva.finals().at(-1) ?? "";
-  assert.match(
-    refusal,
-    /First choose the model provider: run iva config on the server/u,
-  );
+  assert.match(refusal, /First choose the model provider in \/menu → Model/u);
   assert.match(refusal, /"ollmaa"/u);
   // Список имён берётся у рантайма: вписанный сюда рукой устаревает на первом же вендоре.
   assert.ok(
@@ -362,10 +359,7 @@ test("the managed refusal speaks the language of the chat that asked", async (t)
   await iva.run();
 
   const refusal = iva.finals().at(-1) ?? "";
-  assert.match(
-    refusal,
-    /Сначала выбери провайдера модели: выполни на сервере iva config/u,
-  );
+  assert.match(refusal, /Сначала выбери провайдера модели в \/menu → Модель/u);
   assert.doesNotMatch(refusal, /First choose/u);
 });
 

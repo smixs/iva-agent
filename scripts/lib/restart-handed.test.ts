@@ -28,9 +28,10 @@ test("a failed restart wakes the agent and the screen promises to finish it, wit
     restartHanded(en, "menu: voice"),
     "Saved. I'll finish the restart myself and answer in the chat.",
   );
-  // Причина — агенту строкой пробуждения с ключом экрана (ADR-0040, W1900).
+  // Причина — агенту строкой пробуждения с ключом экрана (ADR-0040, W1900). Второй сбой того же
+  // экрана, пока первая строка ждёт агента, новой строки не пишет (0.5.25).
   const rows = listAgentWakes(data);
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 1);
   for (const row of rows) {
     assert.equal(row.key, "screen:menu: voice");
     assert.match(row.reason, /did not succeed/u);

@@ -95,7 +95,10 @@ test("failed Claude turns and memory-night share one daily Alert that asks only 
   f.fail();
   await f.tick();
   assert.equal(f.sent.length, 1);
-  assert.match(f.sent[0], /claude auth login/u);
+  assert.match(
+    f.sent[0],
+    /Нужно снова войти в Claude|sign in to Claude again/u,
+  );
   // Просьба о шаге без списка последствий, даты и текста ошибки (ADR-0040, W1900).
   assert.equal(f.sent[0], modelAuthText("claude", "ru"));
   assert.doesNotMatch(f.sent[0], /истёк|ошибк|OAuth|ночная память/u);
@@ -106,10 +109,10 @@ test("failed Claude turns and memory-night share one daily Alert that asks only 
   assert.equal(f.sent.length, 2);
 });
 
-test("Codex refresh and OpenRouter 401 carry their repair commands", async (t) => {
+test("Codex refresh and OpenRouter 401 carry their own requests", async (t) => {
   const f = fixture(t);
   for (const [message, provider, command] of [
-    ["token refresh failed: 400 invalid_grant", "codex", "iva login"],
+    ["token refresh failed: 400 invalid_grant", "codex", "OpenAI"],
     ["HTTP 401", "openrouter", "замените его в /menu"],
   ]) {
     f.env.MODEL_PROVIDER = provider;
@@ -186,7 +189,10 @@ test("Telegram failure leaves throttle untouched and the next tick retries on th
   assert.ok(readAlertState(f.dir)[authKey("claude")]);
   assert.equal(calls.length, 2);
   assert.equal(calls[1].chat_id, "owner");
-  assert.match(String(calls[1].text), /claude auth login/u);
+  assert.match(
+    String(calls[1].text),
+    /Нужно снова войти в Claude|sign in to Claude again/u,
+  );
 });
 
 test("one recovery after Alert, old schedule failures cannot reopen it; night catches up", async (t) => {
@@ -404,7 +410,10 @@ test("REPAIR1: owner replies at 23:30 and 00:30 count toward the morning Alert",
     );
     await dispatch();
     assert.equal(direct.length, i + 1);
-    assert.match(direct[i], /claude auth login/u);
+    assert.match(
+      direct[i],
+      /Нужно снова войти в Claude|sign in to Claude again/u,
+    );
   }
   f.setNow(Date.parse("2026-10-22T08:00:00Z"));
   await dispatch();

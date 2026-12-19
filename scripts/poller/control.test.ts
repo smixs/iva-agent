@@ -1644,7 +1644,7 @@ test("a menu screen claims the awaited text and never delivers it", async () => 
     assert.equal(await handleControl(textUpdate(1004, "hello")), true);
     assert.equal(flows.get(7, "42"), null);
     assert.ok(!calls.some((call) => call.method === "deleteMessage"));
-    assert.match(sentTexts(calls), /Обработчик ввода недоступен/u);
+    assert.match(sentTexts(calls), /Этот экран больше не ждёт текста/u);
   });
   dropFlow();
 });
@@ -3283,7 +3283,11 @@ test("a Try again tap after a first-request break brings the question to an empt
   const result = await step(
     {
       agent: { system: "Ты Ива.", tools: [], modelReference: { id: "t/m" } },
-      compaction: { threshold: 100_000, recentWindowTokens: 100, summaryMaxOutputTokens: 400 },
+      compaction: {
+        threshold: 100_000,
+        recentWindowTokens: 100,
+        summaryMaxOutputTokens: 400,
+      },
       continuationToken: "t",
       sessionId: "t",
       history: [],

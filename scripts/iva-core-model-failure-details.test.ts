@@ -314,7 +314,10 @@ test(
       { message: asString(data401.message), details: data401.details },
       "claude",
     );
-    assert.match(notice401, /claude auth login/u);
+    assert.match(
+      notice401,
+      /Нужно снова войти в Claude|sign in to Claude again/u,
+    );
 
     const res403 = await runScenario("auth-403-upstream", t);
     const failed403 = res403.events.find((e) => e.type === "turn.failed");
@@ -391,8 +394,8 @@ test("terminal 400 array parsing keeps single-object rules and ignores unusable 
   );
 
   const long = "x".repeat(801);
-  const truncated = failure({ data: [{ error: { message: long } }] })
-    .details.apiErrorMessage;
+  const truncated = failure({ data: [{ error: { message: long } }] }).details
+    .apiErrorMessage;
   assert.equal(typeof truncated, "string");
   assert.equal((truncated as string).length, 800);
   assert.ok((truncated as string).endsWith("…"));
