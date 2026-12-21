@@ -4,7 +4,13 @@ import { syncBuiltinESMExports } from "node:module";
 /* eslint-disable @typescript-eslint/no-floating-promises, @typescript-eslint/require-await -- Node owns test registration; the async request double preserves the wizard boundary. */
 import "../fixtures/no-host-anthropic.ts";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, mock, type TestContext } from "node:test";
@@ -518,6 +524,10 @@ function fakeClaudeForWizard(t: TestContext): {
   const command = join(dir, "claude");
   const authFile = join(dir, "auth.json");
   writeFileSync(authFile, JSON.stringify({ loggedIn: false }));
+  const picker = readFileSync(
+    new URL("../fixtures/claude/handshake-2026-12-22.jsonl", import.meta.url),
+    "utf8",
+  );
   writeFileSync(
     command,
     [
@@ -528,7 +538,7 @@ function fakeClaudeForWizard(t: TestContext): {
       'let input = "";',
       'process.stdin.on("data", (chunk) => { input += chunk; });',
       'process.stdin.on("end", () => {',
-      '  process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", response: { models: [{ value: "default", resolvedModel: "claude-opus-5-5[1m]" }, { value: "claude-fable-5-1[1m]", resolvedModel: "claude-fable-5-1" }, { value: "sonnet", resolvedModel: "claude-sonnet-5-5" }, { value: "haiku", resolvedModel: "claude-haiku-5-5" }, { value: "claude-haiku-4-5-20251001", resolvedModel: "claude-haiku-4-5-20251001" }] } } }) + "\\n");',
+      `  process.stdout.write(${JSON.stringify(picker)});`,
       "});",
       "",
     ].join("\n"),
@@ -673,69 +683,82 @@ test("the claude model screen asks the CLI picker", async (t) => {
     st.modelOptions.map((option) => option.id),
     [
       "claude-fable-5-2",
+      "claude-opus-5-6",
       "claude-opus-5-5",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
       "claude-haiku-5-5",
     ],
   );
-  assert.deepEqual(
-    st.modelOptions.map((option) => option.label),
-    ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
-  );
+  for (const label of [
+    "Fable 5.2",
+    "Opus 5.6",
+    "Opus 5.5",
+    "Sonnet 5.6",
+    "Sonnet 5.5",
+    "Haiku 5.5",
+  ])
+    assert.ok(screen.includes(label), label);
   assert.doesNotMatch(screen, /claude-haiku-4|\[1m\]/u);
 });
 
 // Уровни рассуждения Claude: экран моделей несёт их у каждой модели, выбор модели ведёт на
 // шаг уровня, а не сохраняет сразу с пустым усилием, — и выбранный уровень уезжает в .env.
 // Раньше пустой список уровней стирал THINKING_EFFORT при каждой смене модели Claude.
-test("picking a claude model asks the thinking level, and saving writes THINKING_EFFORT", async (t) => {
-  telegramSpy(t);
-  const fake = useWizardClaude(t);
-  writeFileSync(
-    fake.authFile,
-    JSON.stringify({ loggedIn: true, subscriptionType: "max" }),
-  );
-  const st = flows.start(
-    4102052,
-    "9104222",
-    "model",
-  ) as unknown as WizardStateForTest;
-  st.step = "provider";
+for (const [index, slot, id] of [
+  [0, "1", "claude-opus-5-6"],
+  [1, "3", "claude-sonnet-5-6"],
+] as const)
+  test(`picking ${id} offers thinking levels and saves the canonical id and 1M window`, async (t) => {
+    telegramSpy(t);
+    const fake = useWizardClaude(t);
+    writeFileSync(
+      fake.authFile,
+      JSON.stringify({ loggedIn: true, subscriptionType: "max" }),
+    );
+    const st = flows.start(
+      4102052 + index,
+      "9104222",
+      "model",
+    ) as unknown as WizardStateForTest;
+    st.step = "provider";
 
-  await wizardPickProvider(st as never, "claude");
-  const levels = ["low", "medium", "high", "xhigh", "max"];
-  for (const option of st.modelOptions)
-    assert.deepEqual(option.reasoningLevels, levels, option.id);
+    await wizardPickProvider(st as never, "claude");
+    const levels = ["low", "medium", "high", "xhigh", "max"];
+    for (const option of st.modelOptions)
+      assert.deepEqual(option.reasoningLevels, levels, option.id);
 
-  const option = selectWizardModel(st, "1");
-  assert.equal(option?.id, "claude-opus-5-5");
-  assert.deepEqual(st.efforts, levels);
-  assert.equal(wizardActionAllowed({ step: "effort" }, "eff:xhigh"), true);
-  assert.equal(selectWizardEffort(st, "minimal"), false);
-  assert.equal(selectWizardEffort(st, "xhigh"), true);
+    const option = selectWizardModel(st, slot);
+    assert.equal(option?.id, id);
+    assert.deepEqual(st.efforts, levels);
+    assert.equal(wizardActionAllowed({ step: "effort" }, "eff:xhigh"), true);
+    assert.equal(selectWizardEffort(st, "minimal"), false);
+    assert.equal(selectWizardEffort(st, "xhigh"), true);
 
-  let written: Record<string, string | null> = {};
-  await validateAndSaveWizard(st as never, {
-    readEnv: async () => ({ THINKING_EFFORT: "high" }),
-    validate: () =>
-      Promise.resolve({ id: "claude-opus-5-5", reasoningLevels: levels }),
-    write: (updates: Record<string, string | null>) => {
-      written = updates;
-      return Promise.resolve();
-    },
+    let written: Record<string, string | null> = {};
+    await validateAndSaveWizard(st as never, {
+      readEnv: async () => ({ THINKING_EFFORT: "high" }),
+      validate: ({ model }) => {
+        assert.equal(model, id);
+        return Promise.resolve({ id, reasoningLevels: levels });
+      },
+      write: (updates: Record<string, string | null>) => {
+        written = updates;
+        return Promise.resolve();
+      },
+    });
+    assert.deepEqual(written, {
+      THINKING_EFFORT: "xhigh",
+      MODEL_PROVIDER: "claude",
+      HELPER_MODEL: null,
+      CLAUDE_MODEL: id,
+      CLAUDE_CONTEXT_WINDOW: "1000000",
+    });
   });
-  assert.deepEqual(written, {
-    THINKING_EFFORT: "xhigh",
-    MODEL_PROVIDER: "claude",
-    HELPER_MODEL: null,
-    CLAUDE_MODEL: "claude-opus-5-5",
-    CLAUDE_CONTEXT_WINDOW: "1000000",
-  });
-});
 
 // Прошлая модель Claude в .env (Sonnet 5, Opus 5): новый CLI её в кнопки не отдаёт — место
 // заняла новая, — но ход на ней идёт, и /think обязан дать сменить уровень, а не отвечать
-// «нет в каталоге». Пикер фейка отдаёт Sonnet 5.5, Opus 5.5 и Haiku 5.5.
+// «нет в каталоге». В пикере 2.1.354 они есть, но не попадают на экран как кнопки.
 for (const [index, model] of [
   "claude-sonnet-5-5",
   "claude-sonnet-5",

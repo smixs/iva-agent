@@ -177,11 +177,12 @@ export const CATALOG: Record<string, ProviderCatalogEntry> = {
     visionVar: null,
     visionDef: null,
     // Вшитый список — запасной путь: живой приходит рукопожатием CLI (fetchModelOptions),
-    // а он может не состояться (нет бинаря, нет входа, чужой вывод). Те же четыре id,
-    // что у экрана.
+    // а он может не состояться (нет бинаря, нет входа, чужой вывод). Те же id, что у экрана.
     models: [
       "claude-fable-5-2",
+      "claude-opus-5-6",
       "claude-opus-5-5",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
       "claude-haiku-5-5",
     ],

@@ -31,7 +31,7 @@ interface ClaudeModelChoice {
   readonly label: string;
 }
 
-/** Четыре модели экрана «Модель · Claude», в порядке кнопок. Псевдонимы пикера
+/** Модели экрана «Модель · Claude», в порядке кнопок. Псевдонимы пикера
  *  (`default`, `opus[1m]`) сюда не входят: в .env только эти id. `previous` — модель,
  *  которую отдаёт пикер CLI постарше вместо текущей (CLI 2.1.278 на c1 23.09.2026 знал
  *  Opus 5, а не 5.5; Sonnet 5.5 29.09.2026 есть в пикере CLI 2.1.284, а 2.1.283 называет его
@@ -39,25 +39,31 @@ interface ClaudeModelChoice {
  *  2.1.287 на c1 — ещё Haiku 4.5): кнопка встаёт на то же место, пока новой модели в пикере нет.
  *  `replaces` — прошлая модель, под именем которой пикер пока отдаёт это место, а кнопка уже
  *  новая (владелец, 10.11.2026: Fable 5.2 вместо 5.1 сразу; пикер CLI 2.1.321 знает только
- *  5.1, подписка отвечает на 5.2). Прошлая модель остаётся известной: в .env она работает. */
+ *  5.1, подписка отвечает на 5.2). Прошлая модель остаётся известной: в .env она работает.
+ *  `retainWith` оставляет кнопку 5.5 рядом с 5.6, даже если пикер перестанет перечислять 5.5. */
 const CLAUDE_MODEL_CHOICES: readonly (ClaudeModelChoice & {
   readonly previous?: ClaudeModelChoice;
   readonly replaces?: ClaudeModelChoice;
+  readonly retainWith?: string;
 })[] = [
   {
     id: "claude-fable-5-2",
     label: "Fable 5.2",
     replaces: { id: "claude-fable-5-1", label: "Fable 5.1" },
   },
+  { id: "claude-opus-5-6", label: "Opus 5.6" },
   {
     id: "claude-opus-5-5",
     label: "Opus 5.5",
     previous: { id: "claude-opus-5", label: "Opus 5" },
+    retainWith: "claude-opus-5-6",
   },
+  { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
   {
     id: "claude-sonnet-5-5",
     label: "Sonnet 5.5",
     previous: { id: "claude-sonnet-5", label: "Sonnet 5" },
+    retainWith: "claude-sonnet-5-6",
   },
   {
     id: "claude-haiku-5-5",
@@ -82,8 +88,9 @@ export function claudeModelLabel(id: string): string {
 /** Уровни рассуждения подписки: тот же словарь без `minimal`, что у рантайма
  *  (`CLAUDE_EFFORTS` в agent/lib/claude-cli.ts, на `minimal` подписка отвечает 400).
  *  Живьём 23.09.2026 (CLI 2.1.280): low…max приняты у Sonnet 5, max у Fable 5.1, xhigh и
- *  max у Opus 5.5; 08.10.2026 (CLI 2.1.287) low…max с adaptive thinking у Haiku 5.5. Сверку
- *  с рантаймом держит зеркальный тест. */
+ *  max у Opus 5.5; 08.10.2026 (CLI 2.1.287) low…max с adaptive thinking у Haiku 5.5;
+ *  22.12.2026 (CLI 2.1.354) все пять уровней у Opus 5.6 и Sonnet 5.6. Сверку с рантаймом
+ *  держит зеркальный тест. */
 const CLAUDE_REASONING_LEVELS: readonly string[] =
   CANONICAL_REASONING_EFFORTS.filter((effort) => effort !== "minimal");
 
@@ -465,7 +472,7 @@ function canonicalResolved(value: unknown): string | null {
 
 /** Модели таблицы, которые пикер реально отдал: на месте текущей — она сама, без неё —
  *  её предшественница; место, которое пикер называет именем из `replaces`, занимает текущая.
- *  Пустое пересечение — вшитые четыре. */
+ *  Пустое пересечение — вшитый список. */
 function choicesFromPicker(models: readonly unknown[]): ClaudeModelOption[] {
   const found = new Set<string>();
   for (const value of models) {
@@ -474,6 +481,7 @@ function choicesFromPicker(models: readonly unknown[]): ClaudeModelOption[] {
   }
   const picked = CLAUDE_MODEL_CHOICES.flatMap((choice) => {
     if (found.has(choice.id)) return [choice.id];
+    if (choice.retainWith && found.has(choice.retainWith)) return [choice.id];
     if (choice.replaces && found.has(choice.replaces.id)) return [choice.id];
     return choice.previous && found.has(choice.previous.id)
       ? [choice.previous.id]

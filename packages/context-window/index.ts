@@ -46,8 +46,8 @@ export function resolveContextWindow(
 /**
  * Пул моделей аккаунта. Рукопожатие CLI отдаёт route-ид (`resolvedModel`): `claude-fable-5-1`
  * (Fable 5.2 пикер CLI 2.1.321 ещё не отдаёт),
- * `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` (у CLI постарше
- * `claude-haiku-4-5-20251001`) — и он же ложится в CLAUDE_MODEL. CLI же выбирает модель по
+ * `claude-opus-5-6`, `claude-sonnet-5-6` и полные id моделей 5.5 (у CLI постарше
+ * также `claude-haiku-4-5-20251001`) — и он же ложится в CLAUDE_MODEL. CLI же выбирает модель по
  * СВОЕМУ имени, и у миллионного окна оно с суффиксом `[1m]`: `claude -p --model
  * claude-fable-5-1` отвечает «It may not exist or you may not have access to it» (проверено
  * живьём 22.09.2026, CLI 2.1.278, план Max), а `claude-fable-5-1[1m]` — работает. Haiku 4.5
@@ -75,6 +75,17 @@ const CLAUDE_MODELS: Record<
   // Прошлая Fable остаётся по полному имени: у кого она в .env, работает как работала.
   "claude-fable-5-1": {
     native: "claude-fable-5-1",
+    window: 1_000_000,
+    adaptive: true,
+  },
+  // CLI 2.1.354 (22.12.2026): обе 5.6 ответили с [1m] и adaptive thinking на low…max.
+  "claude-opus-5-6": {
+    native: "claude-opus-5-6",
+    window: 1_000_000,
+    adaptive: true,
+  },
+  "claude-sonnet-5-6": {
+    native: "claude-sonnet-5-6",
     window: 1_000_000,
     adaptive: true,
   },
@@ -127,7 +138,7 @@ const CLAUDE_MODELS: Record<
     adaptive: false,
   },
 };
-/** Короткие имена из списка аккаунта и старых .env — те же модели. */
+/** Короткие имена в старых .env не меняют модель, даже если псевдоним CLI уже ведёт на 5.6. */
 const CLAUDE_ALIASES: Record<string, string> = {
   fable: "claude-fable-5-2",
   opus: "claude-opus-5-5",
