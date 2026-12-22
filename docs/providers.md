@@ -127,12 +127,15 @@ Transcription runs on Deepgram `nova-3` with `language=multi`: Russian, Uzbek an
 
 ## Web search
 
-| Provider                 | Free tier          | Card         |
-| ------------------------ | ------------------ | ------------ |
-| **tavily** (recommended) | ~1,000 searches/mo | not required |
-| **exa**                  | ~20,000/mo         | not required |
-| **parallel**             | starter credits    | not required |
-| **brave**                | ~$5/mo credit      | required     |
+| Provider                 | Free tier or price                                                                          | Card         |
+| ------------------------ | ------------------------------------------------------------------------------------------- | ------------ |
+| **tavily** (recommended) | ~1,000 searches/mo                                                                          | not required |
+| **exa**                  | ~20,000/mo                                                                                  | not required |
+| **parallel**             | starter credits                                                                             | not required |
+| **brave**                | ~$5/mo credit                                                                               | required     |
+| **deepseek**             | [$0.75 per 1,000 successful searches](https://api-docs.deepseek.com/guides/search/#billing) | Unknown      |
+
+To use [DeepSeek Search](https://api-docs.deepseek.com/guides/search/), set `SEARCH_PROVIDER=deepseek` and put your [DeepSeek API key](https://platform.deepseek.com/api_keys) in `DEEPSEEK_API_KEY`. Run `iva restart` to apply the changes. You can keep your current chat model. The search request returns summaries without full page content. Iva can then use `web_fetch` to read selected pages.
 
 Pick one, set `SEARCH_PROVIDER` and its key. No key means no web search — Iva says so instead of guessing. DuckDuckGo scraping was removed on purpose: server IPs get captchas, and a search tool that randomly hits a wall is worse than none.
 

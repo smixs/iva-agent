@@ -678,6 +678,7 @@ function checkEnvOptions(ctx: DoctorContext): void {
     brave: "BRAVE_API_KEY",
     exa: "EXA_API_KEY",
     parallel: "PARALLEL_API_KEY",
+    deepseek: "DEEPSEEK_API_KEY",
   };
   const searchProvider = (ctx.env.SEARCH_PROVIDER || "tavily")
     .trim()

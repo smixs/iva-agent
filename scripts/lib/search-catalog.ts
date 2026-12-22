@@ -21,6 +21,11 @@ export const SEARCH_CATALOG = {
     keyVar: "PARALLEL_API_KEY",
     url: "https://platform.parallel.ai",
   },
+  deepseek: {
+    label: "DeepSeek",
+    keyVar: "DEEPSEEK_API_KEY",
+    url: "https://platform.deepseek.com/api_keys",
+  },
 };
 
 // Зависший эндпойнт провайдера не должен подвесить единственный getUpdates-цикл моста:
@@ -75,6 +80,15 @@ const PROBE: Record<keyof typeof SEARCH_CATALOG, ProbeBuilder> = {
       mode: "basic",
       advanced_settings: { max_results: 1 },
     }),
+  }),
+  deepseek: (key) => ({
+    url: "https://api.deepseek.com/v1/tools/search",
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${key}`,
+    },
+    body: JSON.stringify({ query: "ping", count: 1 }),
   }),
 };
 

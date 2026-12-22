@@ -98,10 +98,10 @@ At 10:00 in `ASSISTANT_TIMEZONE` Iva checks Git upstream without using the model
 
 ## Search
 
-| Variable                                                          | Default  | Notes                                                                                  |
-| ----------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------- |
-| `SEARCH_PROVIDER`                                                 | `tavily` | `tavily`, `exa`, `parallel` or `brave`.                                                |
-| `TAVILY_API_KEY` `EXA_API_KEY` `PARALLEL_API_KEY` `BRAVE_API_KEY` | —        | Key for the matching provider. Keys can coexist; switching providers is just the flag. |
+| Variable                                                                             | Default  | Notes                                                                                  |
+| ------------------------------------------------------------------------------------ | -------- | -------------------------------------------------------------------------------------- |
+| `SEARCH_PROVIDER`                                                                    | `tavily` | `tavily`, `exa`, `parallel`, `brave` or `deepseek`.                                    |
+| `TAVILY_API_KEY` `EXA_API_KEY` `PARALLEL_API_KEY` `BRAVE_API_KEY` `DEEPSEEK_API_KEY` | —        | Key for the matching provider. Keys can coexist; switching providers is just the flag. |
 
 No key for the active provider means `web_search` returns a clear error — nothing crashes. Free tiers and the comparison table: [providers.md](./providers.md).
 

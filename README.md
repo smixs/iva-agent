@@ -69,7 +69,7 @@ The bridge long-polls Telegram, so no public HTTPS, domain or webhook is needed.
 - **Search by meaning** — BM25 plus link-graph rerank, any language; optional vector mode with one key.
 - **Decision cards** — what you chose, when and why; old versions stay in a dated History.
 - **[Tasks](docs/tasks.md) & reminders** — priorities, due dates and a daily brief.
-- **Web search** — four pluggable providers: Tavily, Exa, Parallel or Brave.
+- **Web search** — five pluggable providers: Tavily, Exa, Parallel, Brave or DeepSeek.
 - **Google Workspace** — Gmail, Calendar, Drive, Sheets, Docs and Tasks from chat via the `gws` CLI; installed for you, with a guided key setup right in the conversation.
 - **Skills & MCP** — drop one file to add a procedure or connect an MCP server; keys stay in `.env`.
 - **Personal Telegram — userbot** — read and send from your _own_ account, not just the bot; connect by chat (QR, no terminal). Opt-in, **at your own risk**. A server-side anti-ban guardrail (FloodWait compliance + randomized pacing + circuit-breaker) is enforced, not just advised. [Details](docs/userbot.md).
