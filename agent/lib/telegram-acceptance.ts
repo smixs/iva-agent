@@ -684,6 +684,14 @@ export async function handleAcceptedTelegramWebhook<TState>(
           inputResponses,
           options,
         ) => {
+          // A reply without pending input becomes a new turn. Carry only the
+          // parsed command flag, never replace the validated reply address.
+          const replyState = (route: TelegramReroute) =>
+            stateWithBot({
+              ...route.state,
+              digestRequested:
+                isRecord(options.state) && options.state.digestRequested === true,
+            } as TState);
           const active = await args.resolveSession(scopedAddress(address));
           if (active !== undefined) {
             if (reroute !== null) {
@@ -721,7 +729,7 @@ export async function handleAcceptedTelegramWebhook<TState>(
                 }
                 return send(reroute.message, {
                   ...options,
-                  state: stateWithBot(reroute.state as TState),
+                  state: replyState(reroute),
                 });
               }
             }
@@ -746,7 +754,7 @@ export async function handleAcceptedTelegramWebhook<TState>(
               );
               return send(reroute.message, {
                 ...options,
-                state: stateWithBot(reroute.state as TState),
+                state: replyState(reroute),
               });
             }
             if (result.status === "accepted") {
@@ -764,7 +772,7 @@ export async function handleAcceptedTelegramWebhook<TState>(
           );
           return send(reroute.message, {
             ...options,
-            state: stateWithBot(reroute.state as TState),
+            state: replyState(reroute),
           });
         };
         return {

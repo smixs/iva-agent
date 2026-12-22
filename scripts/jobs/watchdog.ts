@@ -3,7 +3,10 @@
 // отправляет код (не агент): сторож существует ровно для случая, когда агент не отвечает.
 import { dataDir } from "#lib/data-dir.ts";
 import { runJobWatchdog } from "../lib/job-watchdog.ts";
-import { notificationChat } from "../../packages/notification-chat/index.ts";
+import {
+  ownerTopic,
+  notificationChat,
+} from "../../packages/notification-chat/index.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
 import { sendTelegramHtml } from "../lib/telegram-send.ts";
 import { appendDaily } from "../../agent/lib/vault-daily.ts";
@@ -20,7 +23,9 @@ async function main(): Promise<void> {
         throw new Error(
           "TELEGRAM_BOT_TOKEN or the owner chat is missing — run: iva doctor",
         );
-      const result = await sendTelegramHtml(token, chat, text);
+      const result = await sendTelegramHtml(token, chat, text, {
+        threadId: ownerTopic(chat, "system"),
+      });
       if (result.ok) {
         try {
           appendDaily("[assistant:jobs-watchdog]", redactNotice(text));

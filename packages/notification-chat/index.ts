@@ -21,3 +21,17 @@ export function ownerChat(
       .find(Boolean) ?? ""
   );
 }
+
+/** Select only a topic, never a recipient. Non-owner destinations are untouched. */
+export function ownerTopic(
+  chat: string,
+  kind: "brief" | "watch" | "system",
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  if (!/^[1-9]\d*$/u.test(chat) || chat !== ownerChat(env)) return undefined;
+  const id = env[`TELEGRAM_${kind.toUpperCase()}_THREAD_ID`]?.trim();
+  if (!id) return undefined;
+  if (!/^[1-9]\d*$/u.test(id) || Number(id) > 2147483647)
+    throw new Error(`Invalid Telegram ${kind} topic`);
+  return id;
+}

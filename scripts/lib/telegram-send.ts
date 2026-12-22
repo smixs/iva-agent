@@ -381,6 +381,7 @@ export async function sendTelegramHtml(
             {
               botId,
               chatId: chat,
+              threadId,
               messageId: ack.messageId,
               origin,
               turnId: trace.turn,
@@ -520,12 +521,23 @@ export async function sendTelegramScreen(
   {
     sleep = realSleep,
     fetchImpl = fetch,
-  }: Pick<TelegramSendOptions, "sleep" | "fetchImpl"> = {},
+    threadId,
+  }: Pick<TelegramSendOptions, "sleep" | "fetchImpl" | "threadId"> = {},
 ): Promise<{ ok: boolean; error: string }> {
   const payload = screenPayload(redactNotice(markdown));
   const method = "rich_message" in payload ? "sendRichMessage" : "sendMessage";
   const ack = await postWithTransientRetry(
-    () => post(bot, method, { chat_id: chat, ...payload }, fetchImpl),
+    () =>
+      post(
+        bot,
+        method,
+        {
+          chat_id: chat,
+          ...(threadId ? { message_thread_id: threadId } : {}),
+          ...payload,
+        },
+        fetchImpl,
+      ),
     sleep,
   );
   return { ok: ack.ok, error: ack.ok ? "" : ack.error };

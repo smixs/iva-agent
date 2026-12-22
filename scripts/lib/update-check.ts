@@ -1,3 +1,4 @@
+import { ownerTopic } from "../../packages/notification-chat/index.ts";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import {
@@ -443,7 +444,11 @@ export async function sendUpdateOffer({
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, ...payload }),
+      body: JSON.stringify({
+        chat_id: chatId,
+        message_thread_id: ownerTopic(String(chatId), "system"),
+        ...payload,
+      }),
     },
   );
   const data: { ok?: boolean; result?: unknown; description?: string } =

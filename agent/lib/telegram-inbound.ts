@@ -83,6 +83,7 @@ export type TelegramInboundAuth = {
 };
 
 export type TelegramInboundTurn = {
+  state?: { digestRequested: boolean };
   auth: TelegramInboundAuth | null;
   context?: string[];
 };
@@ -958,6 +959,9 @@ export async function runTelegramInbound(
       await startTypingIfAddressed();
       return withPre({
         auth: auth(),
+        ...(message.chat.type === "private" && !effects.botId
+          ? { state: { digestRequested: true } }
+          : {}),
         context: [digestRequest(message)],
       });
     }

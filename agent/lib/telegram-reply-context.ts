@@ -334,7 +334,8 @@ function watchHint(
     raw.external_reply ||
     raw.quote ||
     raw.sender_chat ||
-    raw.message_thread_id ||
+    (raw.message_thread_id !== undefined &&
+      !Number.isSafeInteger(raw.message_thread_id)) ||
     !isRecord(raw.chat) ||
     raw.chat.type !== "private" ||
     !isRecord(raw.from) ||
@@ -345,7 +346,13 @@ function watchHint(
   const chatId = boundedTelegramUserId(raw.from.id);
   const incoming = boundedTelegramMessageId(raw.message_id);
   if (!chatId || !incoming) return null;
-  const watch = recentWatch(botId, chatId);
+  const watch = recentWatch(
+    botId,
+    chatId,
+    typeof raw.message_thread_id === "number"
+      ? String(raw.message_thread_id)
+      : undefined,
+  );
   if (
     !watch ||
     watch.messageId >= Number(incoming) ||

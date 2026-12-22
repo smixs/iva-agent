@@ -19,6 +19,10 @@ const id = z.string().min(1).max(128);
 const receipt = z.object({
   botId: z.string().regex(/^\d{1,20}$/u),
   chatId: z.string().regex(/^-?\d{1,20}$/u),
+  threadId: z
+    .string()
+    .regex(/^\d{1,20}$/u)
+    .optional(),
   messageId: z.int().positive(),
   origin: z.enum(["brief", "watch", "reminder"]),
   sessionId: id,
@@ -37,6 +41,7 @@ const receiptKey = (row: Receipt) =>
   JSON.stringify([
     row.botId,
     row.chatId,
+    row.threadId ?? null,
     row.messageId,
     row.origin,
     row.sessionId,
@@ -221,13 +226,14 @@ export function backgroundOrigin(
   return { origin, sessionId, turnId, sentAt };
 }
 
-export function recentWatch(botId: string, chatId: string) {
+export function recentWatch(botId: string, chatId: string, threadId?: string) {
   // Telegram orders messages in this chat; concurrent writers may take the lock out of order.
   let latest: Receipt | undefined;
   for (const row of read(file())) {
     if (
       row.botId === botId &&
       row.chatId === chatId &&
+      row.threadId === threadId &&
       (!latest || row.messageId > latest.messageId)
     )
       latest = row;

@@ -24,7 +24,19 @@ const answer = {
   text: "Я в курсе, мой токен",
 };
 
-async function deliver(t: TestContext, origin: "watch" | "brief" | "reminder") {
+async function deliver(
+  t: TestContext,
+  origin: "watch" | "brief" | "reminder",
+  topics = false,
+) {
+  const settings = topics
+    ? {
+        ...env,
+        TELEGRAM_BRIEF_THREAD_ID: "11",
+        TELEGRAM_WATCH_THREAD_ID: "12",
+        TELEGRAM_SYSTEM_THREAD_ID: "13",
+      }
+    : env;
   const dir = mkdtempSync(join(tmpdir(), "iva-background-reply-"));
   process.env.ASSISTANT_DATA_DIR = dir;
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -53,7 +65,7 @@ async function deliver(t: TestContext, origin: "watch" | "brief" | "reminder") {
     await fireDue(now, 1);
     assert.equal(
       await runReminderFire("r1", {
-        env,
+        env: settings,
         runTurn,
         translator: translate,
         chat: () => "777",
@@ -73,7 +85,7 @@ async function deliver(t: TestContext, origin: "watch" | "brief" | "reminder") {
     );
     assert.equal(
       await main(
-        env,
+        settings,
         {
           runTurn,
           translate,
@@ -108,6 +120,17 @@ async function deliver(t: TestContext, origin: "watch" | "brief" | "reminder") {
   }
   assert.equal(sent.length, 1);
   assert.match(sent[0], /GitHub/u);
+  const body = JSON.parse(sent[0]) as {
+    chat_id: string;
+    message_thread_id?: string;
+  };
+  assert.equal(String(body.chat_id), "777");
+  assert.equal(
+    body.message_thread_id,
+    topics
+      ? { watch: "12", brief: "11", reminder: undefined }[origin]
+      : undefined,
+  );
   const { buildTelegramReplyContext } =
     await import("#lib/telegram-reply-context.ts");
   const { sanitizeInbound, hasInboundAttackSignal } =
@@ -207,3 +230,21 @@ void test("only confirmed chunks are indexed, using the screened Telegram text",
   assert.ok(missing);
   assert.doesNotMatch(missing.item, /turn_0/u);
 });
+
+void test("Watch context stays in its own topic; reminders ignore notification routing", async (t) => {
+  const build = await deliver(t, "watch", true);
+  assert.equal(build(answer), null);
+  assert.equal(build({ ...answer, message_thread_id: 11 }), null);
+  assert.match(
+    build({ ...answer, message_thread_id: 12 })!.item,
+    /recent_notification/u,
+  );
+  assert.equal(
+    build({ ...answer, message_thread_id: 12, iva_button_tap: true }),
+    null,
+  );
+});
+for (const origin of ["brief", "reminder"] as const)
+  void test(`${origin} with private topics configured`, async (t) => {
+    await deliver(t, origin, true);
+  });

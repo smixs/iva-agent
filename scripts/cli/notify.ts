@@ -3,7 +3,10 @@
 // so a reminder cannot be a small script importing project modules. The installed launcher
 // carries the absolute nvm node path, which makes a subcommand the only send that survives.
 import { readEnvFresh } from "../lib/env-file.ts";
-import { notificationChat } from "../../packages/notification-chat/index.ts";
+import {
+  ownerTopic,
+  notificationChat,
+} from "../../packages/notification-chat/index.ts";
 import type { createCliRuntime } from "./runtime.ts";
 
 type CliRuntime = ReturnType<typeof createCliRuntime>;
@@ -43,7 +46,10 @@ export function createNotifyCommand(
     const send =
       dependencies.send ??
       (await import("../lib/telegram-send.ts")).sendTelegramHtml;
-    const result = await send(token, chat, text);
+    const threadId = ownerTopic(chat, "system", env);
+    const result = threadId
+      ? await send(token, chat, text, { threadId })
+      : await send(token, chat, text);
     if (!result.ok) throw new Error(`Telegram send failed: ${result.error}`);
     ok("Sent to Telegram");
   };
