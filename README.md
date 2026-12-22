@@ -331,6 +331,8 @@ Full history — [CHANGELOG.md](CHANGELOG.md).
 
 ## Thanks
 
+Iva is an open-source project by [Majento](https://majento.ai/), a studio that builds custom software and AI integrations for business.
+
 Iva gets better because people run it for real — contributors are welcome. [Open an issue](https://github.com/smixs/iva-agent/issues) with what breaks, or send a PR. Everyone who already helped: [docs/thanks.md](docs/thanks.md).
 
 ## License
