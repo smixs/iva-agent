@@ -386,7 +386,10 @@ const metadata = (headers: Record<string, string>) => ({
     id: "x",
     payload: {
       mimeType: "text/plain",
-      headers: Object.entries(headers).map(([name, value]) => ({
+      headers: Object.entries({
+        Date: new Date().toUTCString(),
+        ...headers,
+      }).map(([name, value]) => ({
         name,
         value,
       })),
@@ -445,8 +448,58 @@ test("mail: unread inbox without categories, a newsletter (List-Unsubscribe) is 
   );
   assert.match(
     String(calls[2]?.[5]),
-    /"format":"metadata","metadataHeaders":\["From","Subject","List-Unsubscribe"\]/u,
+    /"format":"metadata","metadataHeaders":\["From","Subject","List-Unsubscribe","Date"\]/u,
   );
+});
+
+test("mail: a letter older than 3 days is not an item and nothing is logged; a 2-day-old one is", async () => {
+  const now = Date.UTC(2026, 11, 9, 14);
+  const ago = (days: number) => new Date(now - days * 86_400_000).toUTCString();
+  const { run, calls } = gws({
+    list: listOf([{ id: "old14" }, { id: "fresh2" }]),
+    updates: listOf([{ id: "u-old" }]),
+    old14: metadata({ From: '"Анна" <anna@example.com>', Date: ago(14) }),
+    fresh2: metadata({ From: '"Анна" <anna@example.com>', Date: ago(2) }),
+    "u-old": metadata({ From: "Air <n@x.y>", Subject: "s", Date: ago(20) }),
+  });
+  const logs: string[] = [];
+  const result = await mailSource(
+    run,
+    (l) => logs.push(l),
+    () => now,
+  ).check();
+  assert.deepEqual(result, {
+    items: [
+      {
+        key: "mail:fresh2",
+        unread: 1,
+        from: { email: "anna@example.com", name: "Анна" },
+      },
+    ],
+    error: null,
+  });
+  assert.deepEqual(logs, []);
+  assert.match(String(calls[0]?.[5]), /newer_than:3d/u);
+});
+
+test("mail: a letter without a parsable Date stays an item", async () => {
+  const now = Date.UTC(2026, 11, 9, 14);
+  const { run } = gws({
+    list: listOf([{ id: "no-date" }, { id: "bad-date" }]),
+    "no-date": metadata({ From: '"Борис" <b@example.com>' }),
+    "bad-date": metadata({ From: '"Борис" <b@example.com>', Date: "вчера" }),
+  });
+  const logs: string[] = [];
+  const result = await mailSource(
+    run,
+    (l) => logs.push(l),
+    () => now,
+  ).check();
+  assert.deepEqual(
+    result.items.map((i) => i.key),
+    ["mail:no-date", "mail:bad-date"],
+  );
+  assert.deepEqual(logs, []);
 });
 
 const ids = (prefix: string, n: number) =>
