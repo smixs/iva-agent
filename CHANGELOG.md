@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
-- 🧠 **Opus 5.6 и Sonnet 5.6 в Claude по подписке**: меню «Модель · Claude» и мастер установки предлагают обе модели с окном 1 млн токенов и уровнями размышления от `low` до `max`. Кнопки Opus 5.5 и Sonnet 5.5 остаются; текущие настройки не меняются сами. **Opus 5.6 and Sonnet 5.6 for Claude subscriptions**: the Model menu and setup offer both models with a 1M-token context window and `low` through `max` thinking levels. Opus 5.5 and Sonnet 5.5 remain selectable; existing settings do not change automatically.
+## [0.5.27] - 2026-12-22
+
+- 🧠 **Opus 5.6 и Sonnet 5.6 в меню «Модель · Claude»**: в Claude по подписке и мастере установки появились обе модели с окном 1 млн токенов и уровнями размышления от `low` до `max`. Кнопки Opus 5.5 и Sonnet 5.5 остались; текущий выбор не меняется. **Opus 5.6 and Sonnet 5.6 in the «Model · Claude» menu**: both models are now available for Claude subscriptions and in setup, with a 1M-token context window and `low` through `max` thinking levels. Opus 5.5 and Sonnet 5.5 remain selectable; your current selection does not change.
+
+Для 5.6 нужен Claude Code 2.1.354 или новее; обновить на сервере Ивы под её пользователем: `claude update`. For 5.6 you need Claude Code 2.1.354 or newer; update it on Iva's server as her service user: `claude update`.
 
 ## [0.5.26] - 2026-12-19
 

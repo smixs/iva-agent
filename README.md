@@ -198,7 +198,15 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.26 · 19.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.27 · 22.12.2026 — expand the latest releases</b></summary>
+
+### 22.12.2026
+
+#### v0.5.27
+
+- 🧠 **Opus 5.6 and Sonnet 5.6 in the «Model · Claude» menu**: both models are now available for Claude subscriptions and in setup, with a 1M-token context window and `low` through `max` thinking levels. Opus 5.5 and Sonnet 5.5 remain selectable; your current selection does not change.
+
+For 5.6 you need Claude Code 2.1.354 or newer; update it on Iva's server as her service user: `claude update`.
 
 ### 19.12.2026
 
