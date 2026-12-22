@@ -75,8 +75,10 @@ void test(
       h.telegram.requests.filter((r) => r.method === "sendMessage");
     assert.equal(sends().length, 1);
     const notice = String(sends()[0].body.text);
-    assert.match(notice, /Night memory.*the model is overloaded/u);
-    assert.match(notice, /next night will retry.*iva doctor/su);
+    assert.equal(
+      notice,
+      "I need your help: open /menu → System → Maintenance → Doctor, then send me «check the schedules».",
+    );
     assert.match(
       await readFile(join(h.app, "vault/daily/2026-06-15.md"), "utf8"),
       /\[assistant:jobs-watchdog\]/u,
@@ -255,13 +257,9 @@ void test(
     h.telegram.push(message(202, "exhaust the provider attempts"));
     await waitFor(() => sends().length >= 2, 35_000);
     const failure = sends()[1];
-    assert.match(
-      String(failure.body.text),
-      /(?:limit exhausted|failure on its side)/iu,
-    );
-    assert.match(
-      String(failure.body.text),
-      /(?:wait|write again|switch models)/iu,
+    assert.equal(
+      failure.body.text,
+      "I'll be back when the model limit resets.",
     );
     assert.equal(String(failure.chat), String(OWNER));
     assert.equal(
