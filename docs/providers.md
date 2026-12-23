@@ -99,6 +99,8 @@ The address convention is Ollama's: `https://ollama.com/v1`, not `https://ollama
 
 Nothing about this endpoint is guessed. `CUSTOM_BASE_URL` and `CUSTOM_MODEL` have no defaults, and a blank one stops the agent at startup naming the variable — Iva will not borrow another provider's model or invent a host. `CUSTOM_API_KEY` is the exception: leave it empty and no `Authorization` header is sent at all, which is what a self-hosted server usually wants; `iva doctor` does not count it as missing.
 
+For Gemini models on Google’s official `https://generativelanguage.googleapis.com/v1beta/openai` endpoint, Iva preserves the tool-call thought signature when continuing with the same model. That signature is not sent to another endpoint or model. If a conversation was interrupted before upgrading, start a new one to obtain a fresh signature.
+
 Model selection follows whatever the endpoint offers. The wizard asks `GET {base}/models` first and shows the live list as buttons; endpoints that don't implement it (the OpenAI-compatible contract doesn't require it) fall through to typing the model id yourself, and that id is accepted as-is. A `401`/`403` is still a refusal — a wrong key does not become a "typed id".
 
 Two deliberate omissions. `THINKING_EFFORT` is not sent to `custom`: `reasoning_effort` is not part of what OpenAI compatibility guarantees, and a blind extra field risks an HTTP 400 on every turn — pick `ollama`, `opencode` or `codex` if you want adjustable thinking. And the outbound security gate has no pattern for `CUSTOM_API_KEY`'s shape, because an arbitrary vendor's key has none; it is redacted by its name like every other prefixless key ([security.md](security.md)).
