@@ -390,6 +390,22 @@ test("daily and weekly on the same night say it once between them", async (t) =>
   assert.equal(said, 1);
 });
 
+test("a thrown configuration error leaves the notice retryable", async (t) => {
+  const options = { dataDir: dataDir(t), ranBefore: true };
+  const error = new Error("Invalid Telegram system topic");
+  await assert.rejects(
+    settleReportsOffNotice({ ...options, send: () => Promise.reject(error) }),
+    error,
+  );
+  assert.equal(
+    await settleReportsOffNotice({
+      ...options,
+      send: () => Promise.resolve(true),
+    }),
+    "sent",
+  );
+});
+
 test("a notice that could not be delivered is said by the next night", async (t) => {
   const dir = dataDir(t);
   const marker = join(dir, "notice-memory-reports-off.json");

@@ -18,6 +18,7 @@ import {
 } from "../lib/telegram-queue.ts";
 import { alertOnce, alertResolved } from "../lib/notice-policy.ts";
 import {
+  ownerTopic,
   notificationChat,
   ownerChat,
 } from "../../packages/notification-chat/index.ts";
@@ -630,10 +631,12 @@ async function admitOwnerSystemMessage(
 ): Promise<string> {
   const owner = ownerChat();
   if (!owner) return "owner chat is missing";
+  const topic = ownerTopic(owner, "system");
   return admitTelegramUpdate({
     update_id: updateId,
     message: {
       message_id: updateId,
+      ...(topic ? { message_thread_id: Number(topic) } : {}),
       date: Math.floor(Date.now() / 1000),
       from: { id: Number(owner), is_bot: false, first_name: "Owner" },
       chat: { id: Number(owner), type: "private" },
@@ -903,7 +906,10 @@ export async function main({
         launch: (argv) => launchIvaCommand("iva-deferred", argv),
         report: async (text) => {
           const chat = notificationChat();
-          if (!chat || !(await reply(chat, text)))
+          if (
+            !chat ||
+            !(await reply(chat, text, { threadId: ownerTopic(chat, "system") }))
+          )
             throw new Error("Deferred command report failed");
         },
         // Неудачу отложенной команды читает модель в личном чате владельца — тем же

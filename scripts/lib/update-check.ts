@@ -1,3 +1,4 @@
+import { ownerTopic } from "../../packages/notification-chat/index.ts";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import {
@@ -427,11 +428,13 @@ export async function sendUpdateOffer({
   token,
   chatId,
   offer,
+  env = process.env,
   fetchImpl = fetch,
 }: {
   token?: string;
   chatId?: string | number;
   offer?: UpdateOffer;
+  env?: Record<string, string | undefined>;
   fetchImpl?: TelegramFetch;
 } = {}): Promise<unknown> {
   if (!offer) throw new Error("update offer is required");
@@ -443,7 +446,11 @@ export async function sendUpdateOffer({
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, ...payload }),
+      body: JSON.stringify({
+        chat_id: chatId,
+        message_thread_id: ownerTopic(String(chatId), "system", env),
+        ...payload,
+      }),
     },
   );
   const data: { ok?: boolean; result?: unknown; description?: string } =

@@ -138,6 +138,7 @@ export interface TelegramHitlState {
 }
 
 export interface TelegramChannelState extends TelegramHitlState {
+  digestRequested?: boolean;
   botUsername?: string | null;
   chatId: string | null;
   chatType: TelegramChatType | null;
@@ -743,6 +744,7 @@ function initialTelegramState(botUsername?: string): TelegramChannelState {
     chatId: null,
     chatType: null,
     conversationId: null,
+    digestRequested: false,
     hitlCallbacks: {},
     messageThreadId: null,
     nextHitlCallbackId: 0,

@@ -1,3 +1,4 @@
+import { ownerTopic } from "../../packages/notification-chat/index.ts";
 import {
   noteHelperReply,
   finishHelperOutcomes,
@@ -906,6 +907,24 @@ export function createTelegramChannel(
                 getStatusImpl: getChatStatus,
                 setStatusIfImpl: setChatStatusIf,
               });
+            // Keep session, status, questions and reminder addresses on the source topic.
+            const topic =
+              channel.state.digestRequested &&
+              channel.state.chatType === "private" &&
+              colleagueId === null
+                ? ownerTopic(tg.chatId, "brief", getEnv())
+                : undefined;
+            const destination = topic
+              ? {
+                  ...tg,
+                  messageThreadId: Number(topic),
+                  post: (body: Parameters<typeof tg.post>[0]) =>
+                    tg.post({
+                      ...(typeof body === "string" ? { text: body } : body),
+                      message_thread_id: Number(topic),
+                    }),
+                }
+              : tg;
             const result = await traceOutbox(
               {
                 turn: data.turnId,
@@ -917,7 +936,7 @@ export function createTelegramChannel(
                 sendThroughOutbox(
                   message,
                   outboxTransport(
-                    tg,
+                    destination,
                     TELEGRAM_RICH_REPLIES,
                     silent,
                     bot?.token,

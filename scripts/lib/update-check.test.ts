@@ -250,6 +250,43 @@ test("notification state is atomic, private and readable", async () => {
   assert.equal(statSync(join(data, "update-check.json")).mode & 0o777, 0o600);
 });
 
+test("stable and beta offers use the system topic from the supplied environment", async (t) => {
+  const topics: (string | undefined)[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as {
+        message_thread_id?: string;
+      };
+      topics.push(body.message_thread_id);
+      return Response.json({ ok: true });
+    },
+  );
+  for (const beta of [false, true]) {
+    const result = await runDailyUpdateCheck({
+      root: tempDir("iva-topic-check-"),
+      env: {
+        TELEGRAM_BOT_TOKEN: "token",
+        TELEGRAM_ALLOWED_USER_IDS: "42",
+        TELEGRAM_SYSTEM_THREAD_ID: "12",
+        ASSISTANT_DATA_DIR: "data",
+      },
+      inspectImpl: async () => ({
+        beta,
+        hasCommitUpdate: true,
+        hasVersionUpdate: true,
+        localVersion: "1.2.3",
+        remoteVersion: "1.2.4",
+        remote: "abc123",
+      }),
+      gitImpl: async () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+    assert.equal(result.status, "notified");
+  }
+  assert.deepEqual(topics, ["12", "12"]);
+});
+
 test("daily check sends one offer per version and records only successful sends", async () => {
   const root = tempDir("iva-daily-check-");
   const env = {

@@ -891,6 +891,12 @@ await test("/digest отдаёт Brief: обычный ход со скилло�
     effects,
   );
 
+  assert.equal(result?.state?.digestRequested, true);
+  const ordinary = await inbound.runTelegramInbound(
+    privateText("hello"),
+    harness().effects,
+  );
+  assert.equal(ordinary?.state?.digestRequested, undefined);
   assert.deepEqual(result?.context, [
     "Load the brief skill and assemble the daily brief.",
   ]);
@@ -905,6 +911,7 @@ await test("/digest в группе — только задачи, как в 0.4
     effects,
   );
 
+  assert.equal(result?.state?.digestRequested, undefined);
   assert.deepEqual(result?.context, [
     "This is a group chat: load the brief skill and show only the open tasks, nothing from mail, calendar, personal Telegram or Connections.",
   ]);

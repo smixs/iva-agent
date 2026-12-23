@@ -56,7 +56,10 @@ import {
   type ReminderTurn,
   type ReminderTurnKind,
 } from "../lib/reminder-turn.ts";
-import { ownerChat } from "../../packages/notification-chat/index.ts";
+import {
+  ownerTopic,
+  ownerChat,
+} from "../../packages/notification-chat/index.ts";
 import { listTurnRepeats } from "../lib/turn-repeats.ts";
 import { readEntries, summarize, type UsageRecord } from "../lib/usage.ts";
 import { resolveStopAt } from "../lib/rollup-turn.ts";
@@ -1018,9 +1021,9 @@ async function briefSources(deps: TickDeps) {
   return { tr, unfixed, birthdays };
 }
 
+
 /** Повтор пробуждения по тому же непочиненному сбою: раз в сутки, как называл его Brief (ADR-0020). */
 export const UNFIXED_REPEAT_MS = 20 * 60 * 60_000;
-
 
 /**
  * Починенный сбой забывается: запись дросселя `unfixed:` без открытой строки снимается, и
@@ -1636,6 +1639,11 @@ export async function main(
       send: (part, source, options) =>
         sendTelegramHtml(token, chat, part, {
           ...options,
+          threadId: ownerTopic(
+            chat,
+            source === "insight" ? "system" : source,
+            env,
+          ),
           retryTransient: true,
           rich: true,
           trace: { ...options?.trace, source },

@@ -12,7 +12,10 @@ import { failureWaitsForBrief, parseProactive } from "#lib/proactive-config.ts";
 import { readSettings } from "#lib/settings.ts";
 import { zonedParts } from "#lib/zoned-time.ts";
 import { resolveTimeZone } from "../../packages/timezone/index.ts";
-import { ownerChat } from "../../packages/notification-chat/index.ts";
+import {
+  ownerTopic,
+  ownerChat,
+} from "../../packages/notification-chat/index.ts";
 import { noticeTranslator } from "../lib/notice-policy.ts";
 import { runJobWake, type JobWakeDeps } from "../lib/job-wake.ts";
 import {
@@ -56,7 +59,10 @@ async function wakeDeps(
           "TELEGRAM_BOT_TOKEN or TELEGRAM_ALLOWED_USER_IDS is missing — run: iva doctor",
         );
       // rich: кнопки ответа модели доходят кнопками, а не текстом (без неё sendTelegramHtml шлёт HTML).
-      const result = await sendHtml(token, chat, text, { rich: true });
+      const result = await sendHtml(token, chat, text, {
+        rich: true,
+        threadId: ownerTopic(chat, "system", env),
+      });
       return result.ok;
     },
     markHanded: (line) => markHanded(dataDir(), line),

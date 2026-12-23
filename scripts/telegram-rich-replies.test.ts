@@ -272,6 +272,69 @@ void test("тихий режим сохраняется на rich, HTML и plain
   );
 });
 
+void test("digest redirects only final output, including HTML and rich messages", async (t) => {
+  const calls: WiringCall[] = [];
+  t.after(installBotApiDouble(calls));
+
+  const chatId = "777";
+  const channel = (await loadChannel()).createTelegramChannel({
+    env: () => ({
+      ...process.env,
+      TELEGRAM_ALLOWED_USER_IDS: chatId,
+      TELEGRAM_BRIEF_THREAD_ID: "51",
+    }),
+  });
+  const adapter = (channel as unknown as { adapter: WiringAdapter }).adapter;
+  const [{ ContextContainer, contextStorage }, { SessionKey }] =
+    await Promise.all([import("eve/core/context"), import("eve/core/context")]);
+
+  const sessionId = "rich-replies-wiring";
+  const ctx = new ContextContainer();
+  ctx.set(SessionKey, {
+    auth: { current: null, initiator: null },
+    sessionId,
+    turn: { id: "turn_0", sequence: 0 },
+  });
+  for (const digestRequested of [true, false]) {
+    const context = adapter.createAdapterContext({
+      ctx,
+      session: {
+        id: sessionId,
+        auth: { current: null, initiator: null },
+        continuation: { token: `telegram:${chatId}::`, rekey() {} },
+      },
+      state: {
+        ...adapter.state,
+        chatId,
+        chatType: "private",
+        messageThreadId: 31,
+        digestRequested,
+      },
+    });
+
+    for (const message of [TABLE, "plain"]) {
+      await contextStorage.run(ctx, () =>
+        adapter["message.completed"](
+          {
+            finishReason: "stop",
+            message,
+            sequence: 1,
+            stepIndex: 0,
+            turnId: randomUUID(),
+          },
+          context,
+        ),
+      );
+      const body = calls.at(-1)?.body as {
+        chat_id: string;
+        message_thread_id: number;
+      };
+      assert.equal(String(body.chat_id), chatId);
+      assert.equal(body.message_thread_id, digestRequested ? 51 : 31);
+    }
+  }
+});
+
 void test("канал отдаёт режим в транспорт: при auto таблица уходит rich-сообщением", async (t) => {
   const calls: WiringCall[] = [];
   t.after(installBotApiDouble(calls));
@@ -279,10 +342,7 @@ void test("канал отдаёт режим в транспорт: при auto
   const channel = (await loadChannel()).default;
   const adapter = (channel as unknown as { adapter: WiringAdapter }).adapter;
   const [{ ContextContainer, contextStorage }, { SessionKey }] =
-    await Promise.all([
-      import("eve/core/context"),
-      import("eve/core/context"),
-    ]);
+    await Promise.all([import("eve/core/context"), import("eve/core/context")]);
 
   const chatId = "77";
   const sessionId = "rich-replies-wiring";

@@ -1,3 +1,4 @@
+import { ownerTopic } from "../../packages/notification-chat/index.ts";
 // `iva plugin propose` and `iva plugin install-proposal`: the door through which the model
 // asks for a plugin with code or MCP, and the half that installs it after the owner's tap.
 //
@@ -84,7 +85,11 @@ export function createPluginProposalCommands(
   const { findPlugin, readPluginsState } = core.store;
 
   /** Бот и личный чат владельца: первый id из Allowlist, не notificationChat(). */
-  function ownerChat(): { readonly token: string; readonly chat: string } {
+  function ownerChat(): {
+    readonly token: string;
+    readonly chat: string;
+    readonly threadId?: string;
+  } {
     const env = readEnv();
     const token = String(env.TELEGRAM_BOT_TOKEN ?? "").trim();
     if (!token)
@@ -95,7 +100,7 @@ export function createPluginProposalCommands(
         .find(Boolean) ?? "";
     if (!chat)
       throw new Error("TELEGRAM_ALLOWED_USER_IDS is empty — run: iva config");
-    return { token, chat };
+    return { token, chat, threadId: ownerTopic(chat, "system", env) };
   }
 
   async function screenSender() {
@@ -128,6 +133,7 @@ export function createPluginProposalCommands(
       const owner = ownerChat();
       const send = await textSender();
       const sent = await send(owner.token, owner.chat, text, {
+        threadId: owner.threadId,
         retryTransient: true,
       });
       if (!sent.ok) throw new Error(sent.error);
@@ -204,7 +210,9 @@ export function createPluginProposalCommands(
           "success",
         ),
       ].join("\n\n");
-      const sent = await (await screenSender())(owner.token, owner.chat, text);
+      const sent = await (
+        await screenSender()
+      )(owner.token, owner.chat, text, { threadId: owner.threadId });
       if (!sent.ok) {
         if (created) {
           rmSync(target, { recursive: true, force: true });
@@ -274,6 +282,7 @@ export function createPluginProposalCommands(
     const sent = await (
       await textSender()
     )(owner.token, owner.chat, text, {
+      threadId: owner.threadId,
       retryTransient: true,
     });
     if (!sent.ok) bad(`Telegram send failed: ${sent.error}`);
@@ -305,7 +314,9 @@ export function createPluginProposalCommands(
       failure === null && /^[a-z0-9][a-z0-9.-]{0,40}$/u.test(label);
     const sent =
       failure === null
-        ? await (await screenSender())(
+        ? await (
+            await screenSender()
+          )(
             owner.token,
             owner.chat,
             [
@@ -320,12 +331,15 @@ export function createPluginProposalCommands(
                   ]
                 : []),
             ].join("\n\n"),
+            { threadId: owner.threadId },
           )
-        : await (await textSender())(
+        : await (
+            await textSender()
+          )(
             owner.token,
             owner.chat,
             notInstalledText(translate, label, failure),
-            { retryTransient: true },
+            { threadId: owner.threadId, retryTransient: true },
           );
     if (!sent.ok) bad(`Telegram send failed: ${sent.error}`);
     else await count?.send();

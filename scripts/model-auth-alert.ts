@@ -1,5 +1,5 @@
 // Stateless transport for the agent dispatcher. It never reads or writes Alert state.
-import { ownerChat } from "../packages/notification-chat/index.ts";
+import { ownerTopic, ownerChat } from "../packages/notification-chat/index.ts";
 import { sendTelegramHtml } from "./lib/telegram-send.ts";
 import { isEntrypoint } from "./lib/version-layout.ts";
 
@@ -12,6 +12,7 @@ export async function sendModelAuthAlert(
   if (text === "" || token === "" || chat === "") return false;
   return (
     await sendTelegramHtml(token, chat, text, {
+      threadId: ownerTopic(chat, "system", env),
       trace: { source: "model-auth" },
     })
   ).ok;
