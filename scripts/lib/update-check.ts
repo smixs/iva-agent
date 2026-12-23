@@ -428,11 +428,13 @@ export async function sendUpdateOffer({
   token,
   chatId,
   offer,
+  env = process.env,
   fetchImpl = fetch,
 }: {
   token?: string;
   chatId?: string | number;
   offer?: UpdateOffer;
+  env?: Record<string, string | undefined>;
   fetchImpl?: TelegramFetch;
 } = {}): Promise<unknown> {
   if (!offer) throw new Error("update offer is required");
@@ -446,7 +448,7 @@ export async function sendUpdateOffer({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: chatId,
-        message_thread_id: ownerTopic(String(chatId), "system"),
+        message_thread_id: ownerTopic(String(chatId), "system", env),
         ...payload,
       }),
     },

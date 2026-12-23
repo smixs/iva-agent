@@ -119,7 +119,7 @@ export async function runDailyUpdateCheck(options: DailyUpdateOptions = {}) {
     root: ROOT,
     env: process.env,
     inspectImpl: inspectUpstream,
-    sendImpl: sendUpdateOffer,
+    sendImpl: (request) => sendUpdateOffer({ ...request, env: deps.env }),
     readStateImpl: readNotifiedVersion,
     writeStateImpl: markVersionNotified,
     gitImpl: gitAt,

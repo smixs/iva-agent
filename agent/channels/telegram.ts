@@ -912,7 +912,7 @@ export function createTelegramChannel(
               channel.state.digestRequested &&
               channel.state.chatType === "private" &&
               colleagueId === null
-                ? ownerTopic(tg.chatId, "brief")
+                ? ownerTopic(tg.chatId, "brief", getEnv())
                 : undefined;
             const destination = topic
               ? {

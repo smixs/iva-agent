@@ -395,13 +395,19 @@ export async function settleReportsOffNotice({
   if (claim === "taken") return "settled";
   if (claim === "failed") return "failed"; // решим завтра, маркера всё ещё нет
   if (decision !== "sent" || !send) return decision;
-  if (await send()) return "sent";
+  let sent = false;
   try {
-    rmSync(path, { force: true });
-  } catch {
-    /* заявка останется — Notice не повторится; молчать безопаснее, чем спамить */
+    sent = await send();
+    return sent ? "sent" : "failed";
+  } finally {
+    if (!sent) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        /* заявка останется — Notice не повторится; молчать безопаснее, чем спамить */
+      }
+    }
   }
-  return "failed";
 }
 
 export type ReportDelivery = {

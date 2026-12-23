@@ -276,21 +276,18 @@ void test("digest redirects only final output, including HTML and rich messages"
   const calls: WiringCall[] = [];
   t.after(installBotApiDouble(calls));
 
-  const channel = (await loadChannel()).default;
+  const chatId = "777";
+  const channel = (await loadChannel()).createTelegramChannel({
+    env: () => ({
+      ...process.env,
+      TELEGRAM_ALLOWED_USER_IDS: chatId,
+      TELEGRAM_BRIEF_THREAD_ID: "51",
+    }),
+  });
   const adapter = (channel as unknown as { adapter: WiringAdapter }).adapter;
   const [{ ContextContainer, contextStorage }, { SessionKey }] =
-    await Promise.all([
-      import("eve/core/context"),
-      import("eve/core/context"),
-    ]);
+    await Promise.all([import("eve/core/context"), import("eve/core/context")]);
 
-  const chatId = "9";
-  const prev = process.env.TELEGRAM_BRIEF_THREAD_ID;
-  process.env.TELEGRAM_BRIEF_THREAD_ID = "51";
-  t.after(() => {
-    if (prev === undefined) delete process.env.TELEGRAM_BRIEF_THREAD_ID;
-    else process.env.TELEGRAM_BRIEF_THREAD_ID = prev;
-  });
   const sessionId = "rich-replies-wiring";
   const ctx = new ContextContainer();
   ctx.set(SessionKey, {
