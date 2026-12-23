@@ -68,7 +68,7 @@ If Claude's access token comes from an external synchronization service, Iva can
 
 **Don't inflate the context window.** Before every model step eve compacts the session once the estimated input reaches `min(300,000, 80% of this number)` tokens, keeping the last ~20,000 tokens verbatim. Set the window above the model's real window and the compactor fires too late — the request overflows before the conversation gets trimmed. When you switch models, enter the new model's actual window, not a rounder bigger one.
 
-Use `/compact` to mark a session for compression. The mark is durable: the next model step compacts the session before answering, and the reply tells you when it is armed.
+Use `/compact` to mark a session for compression. The mark is durable: the next model step compacts the session before answering, and the reply tells you when it is armed. When the local server handles `/compact`, it reuses a completed background summary that already covers the full current history rather than calling the model again.
 
 ## Telegram
 
