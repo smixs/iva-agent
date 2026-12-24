@@ -2335,6 +2335,14 @@ test("имя модели для CLI и окно контекста берутс
     claudeNativeModel(" claude-opus-5-5[1m] "),
     "claude-opus-5-5[1m]",
   );
+  for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+    assert.deepEqual(claudeModel(id), {
+      native: `${id}[1m]`,
+      window: 1_000_000,
+      adaptive: true,
+    });
+    assert.equal(claudeNativeModel(`${id}[1m]`), `${id}[1m]`);
+  }
   // Haiku 5.5 — миллионное окно, с суффиксом; псевдоним `haiku` ведёт к ней, как у пикера
   // CLI 2.1.293. Haiku 4.5 по полному имени едет без суффикса.
   assert.equal(claudeNativeModel("claude-haiku-5-5"), "claude-haiku-5-5[1m]");

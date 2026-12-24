@@ -242,6 +242,18 @@ const CLAUDE_FOUR = [
   },
 ];
 
+const CLAUDE_SIX = [
+  CLAUDE_FOUR[0],
+  { id: "claude-opus-5-6", label: "Opus 5.6", reasoningLevels: CLAUDE_LEVELS },
+  CLAUDE_FOUR[1],
+  {
+    id: "claude-sonnet-5-6",
+    label: "Sonnet 5.6",
+    reasoningLevels: CLAUDE_LEVELS,
+  },
+  ...CLAUDE_FOUR.slice(2),
+];
+
 /** Пикер без Haiku 5.5 (CLI 2.1.287 и старше): четвёртая кнопка — Haiku 4.5 на том же месте,
  *  без уровней: adaptive thinking она не умеет. */
 const HAIKU_45 = {
@@ -265,8 +277,10 @@ test("reasoning levels mirror the runtime: adaptive models only, efforts it send
   const ids = [
     "claude-fable-5-2",
     "claude-fable-5-1",
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-opus-5",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
     "claude-sonnet-5",
     "claude-haiku-5-5",
@@ -335,6 +349,24 @@ test("the model list is the four named models, aliases and Haiku 4.5 dropped", a
     models.some((option) => option.id === "claude-haiku-4-5-20251001"),
     false,
   );
+});
+
+// CLI 2.1.354, подписка Ивы, 22.12.2026: только поля публичного списка моделей.
+test("the 5.6 picker adds two buttons, deduplicates aliases and keeps 5.5 even if delisted", async (t) => {
+  const fixture = readFileSync(
+    new URL("../fixtures/claude/handshake-2026-12-22.jsonl", import.meta.url),
+    "utf8",
+  ).trim();
+  const without55 = fixture.replace(
+    /\{"value":"claude-(?:opus|sonnet)-5-5"[^}]*\},/gu,
+    "",
+  );
+  for (const picker of [fixture, without55]) {
+    const models = await listClaudeModels(
+      envWith(t, "handshake", { FAKE_CLAUDE_PICKER: picker }),
+    );
+    assert.deepEqual(models, CLAUDE_SIX);
+  }
 });
 
 // Живой пикер CLI 2.1.293 (08.10.2026) отдаёт Haiku 5.5 на псевдоним `haiku` и Haiku 4.5
@@ -453,7 +485,7 @@ test("a picker with both Opus 5 and Opus 5.5 shows Opus 5.5 once", async (t) => 
   assert.deepEqual(models, CLAUDE_BEFORE_SONNET_55);
 });
 
-test("a picker without Fable omits it, and an empty picker uses the pinned four", async (t) => {
+test("a picker without Fable omits it, and an empty picker uses the pinned six", async (t) => {
   const picker = (rows: unknown[]) =>
     JSON.stringify({
       type: "control_response",
@@ -475,7 +507,7 @@ test("a picker without Fable omits it, and an empty picker uses the pinned four"
   const empty = await listClaudeModels(
     envWith(t, "handshake", { FAKE_CLAUDE_PICKER: picker([]) }),
   );
-  assert.deepEqual(empty, CLAUDE_FOUR);
+  assert.deepEqual(empty, CLAUDE_SIX);
   // В пикере есть строки, но ни одна не из таблицы — тот же вшитый список, не пустой экран.
   const onlyStrangers = await listClaudeModels(
     envWith(t, "handshake", {
@@ -484,7 +516,7 @@ test("a picker without Fable omits it, and an empty picker uses the pinned four"
       ]),
     }),
   );
-  assert.deepEqual(onlyStrangers, CLAUDE_FOUR);
+  assert.deepEqual(onlyStrangers, CLAUDE_SIX);
 });
 
 type ClaudeCall = { argv: string[]; extra: string | null };
@@ -660,6 +692,8 @@ test("the context window follows the model the owner picked", () => {
   assert.equal(claudeContextWindow("claude-fable-5-1"), "1000000");
   assert.equal(claudeContextWindow("claude-opus-5-5[1m]"), "1000000");
   assert.equal(claudeContextWindow("claude-sonnet-5-5"), "1000000");
+  assert.equal(claudeContextWindow("claude-opus-5-6"), "1000000");
+  assert.equal(claudeContextWindow("claude-sonnet-5-6"), "1000000");
   assert.equal(claudeContextWindow("claude-sonnet-5"), "1000000");
 });
 

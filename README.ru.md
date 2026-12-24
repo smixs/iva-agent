@@ -208,7 +208,15 @@ cd ~/iva && bash install.sh
 ## Что нового
 
 <details>
-<summary><b>v0.5.26 · 19.12.2026 - развернуть последние релизы</b></summary>
+<summary><b>v0.5.27 · 22.12.2026 - развернуть последние релизы</b></summary>
+
+### 22.12.2026
+
+#### v0.5.27
+
+- 🧠 **Opus 5.6 и Sonnet 5.6 в меню «Модель · Claude»**: в Claude по подписке и мастере установки появились обе модели с окном 1 млн токенов и уровнями размышления от `low` до `max`. Кнопки Opus 5.5 и Sonnet 5.5 остались; текущий выбор не меняется.
+
+Для 5.6 нужен Claude Code 2.1.354 или новее; обновить на сервере Ивы под её пользователем: `claude update`.
 
 ### 19.12.2026
 
@@ -340,6 +348,8 @@ cd ~/iva && bash install.sh
 Агента запускает [eve](https://eve.dev/docs/introduction) 0.51.1-iva.7, агентный фреймворк Vercel; поисковый индекс живёт на SQLite, встроенном в Node 24, - без отдельной базы. Ива выросла из [agent-second-brain](https://github.com/smixs/agent-second-brain) и [autograph](https://github.com/smixs/autograph) - эта история рассказана в [docs/ru/memory.md](docs/ru/memory.md).
 
 ## Спасибо
+
+Ива - открытый проект [Majento](https://majento.ai/ru/): студия разрабатывает ПО на заказ и внедряет ИИ в работу компаний.
 
 Ива становится лучше, потому что люди гоняют её по-настоящему - контрибуторам мы рады. [Заводите issue](https://github.com/smixs/iva-agent/issues) о том, что сломалось, или присылайте PR. Все, кто уже помог: [docs/thanks.md](docs/thanks.md).
 

@@ -198,7 +198,15 @@ Iva carries eve 0.51.1 sources from vercel/eve in `eve/`, with our changes under
 ## What's New
 
 <details>
-<summary><b>v0.5.26 · 19.12.2026 — expand the latest releases</b></summary>
+<summary><b>v0.5.27 · 22.12.2026 — expand the latest releases</b></summary>
+
+### 22.12.2026
+
+#### v0.5.27
+
+- 🧠 **Opus 5.6 and Sonnet 5.6 in the «Model · Claude» menu**: both models are now available for Claude subscriptions and in setup, with a 1M-token context window and `low` through `max` thinking levels. Opus 5.5 and Sonnet 5.5 remain selectable; your current selection does not change.
+
+For 5.6 you need Claude Code 2.1.354 or newer; update it on Iva's server as her service user: `claude update`.
 
 ### 19.12.2026
 
@@ -330,6 +338,8 @@ Full history — [CHANGELOG.md](CHANGELOG.md).
 [eve](https://eve.dev/docs/introduction) 0.51.1-iva.7, Vercel's agent framework, runs the agent; Node 24's built-in SQLite runs the search index — no separate database. Iva grew out of [agent-second-brain](https://github.com/smixs/agent-second-brain) and [autograph](https://github.com/smixs/autograph) — that story is in [docs/memory.md](docs/memory.md).
 
 ## Thanks
+
+Iva is an open-source project by [Majento](https://majento.ai/), a studio that builds custom software and AI integrations for business.
 
 Iva gets better because people run it for real — contributors are welcome. [Open an issue](https://github.com/smixs/iva-agent/issues) with what breaks, or send a PR. Everyone who already helped: [docs/thanks.md](docs/thanks.md).
 

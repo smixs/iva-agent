@@ -183,7 +183,14 @@ test("the claude catalog asks the CLI, and falls back to the pinned list", async
   );
   assert.deepEqual(
     fallback.map((option) => option.label),
-    ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
+    [
+      "Fable 5.2",
+      "Opus 5.6",
+      "Opus 5.5",
+      "Sonnet 5.6",
+      "Sonnet 5.5",
+      "Haiku 5.5",
+    ],
   );
   // Вшитый список несёт те же уровни, что и живой: без CLI экран всё равно спросит уровень.
   for (const option of fallback)
@@ -192,10 +199,12 @@ test("the claude catalog asks the CLI, and falls back to the pinned list", async
       ["low", "medium", "high", "xhigh", "max"],
       option.id,
     );
-  // Вшитый список — те же четыре имени, что у экрана.
+  // Вшитый список — те же шесть имён, что у экрана.
   assert.deepEqual(CATALOG.claude.models, [
     "claude-fable-5-2",
+    "claude-opus-5-6",
     "claude-opus-5-5",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
     "claude-haiku-5-5",
   ]);

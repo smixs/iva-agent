@@ -4,6 +4,12 @@
 
 - **Очередь сообщений сохраняет порядок при кратком сбое записи**. Ива ещё раз сохраняет начало хода до обработки следующего сообщения. The session queue makes one more attempt to save the start of a turn before moving to the next message.
 
+## [0.5.27] - 2026-12-22
+
+- 🧠 **Opus 5.6 и Sonnet 5.6 в меню «Модель · Claude»**: в Claude по подписке и мастере установки появились обе модели с окном 1 млн токенов и уровнями размышления от `low` до `max`. Кнопки Opus 5.5 и Sonnet 5.5 остались; текущий выбор не меняется. **Opus 5.6 and Sonnet 5.6 in the «Model · Claude» menu**: both models are now available for Claude subscriptions and in setup, with a 1M-token context window and `low` through `max` thinking levels. Opus 5.5 and Sonnet 5.5 remain selectable; your current selection does not change.
+
+Для 5.6 нужен Claude Code 2.1.354 или новее; обновить на сервере Ивы под её пользователем: `claude update`. For 5.6 you need Claude Code 2.1.354 or newer; update it on Iva's server as her service user: `claude update`.
+
 ## [0.5.26] - 2026-12-19
 
 - 🧯 **Экраны меню больше не показывают команды терминала, пути и тексты сбоя**. Если у плагина пропали файлы, юзербот не отвечает, Google не подключается из-за программы на сервере или ночной уход за памятью идёт дольше обычного, экран пишет «Занялась этим — отвечу в чате» или «итог пришлю в чат», а причину и нужную команду получает сама Ива и чинит. Вместо «Сохранено в config.json» — «Сохранено», вместо «Пришли client_secret.json» — «Пришли файл клиента Google, который скачал в Google Cloud». Команда терминала осталась в одном месте: когда установка слишком старая, чтобы обновиться сама, — это шаг, который Ива сделать не может.
