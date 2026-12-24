@@ -59,6 +59,8 @@ iva restart
 
 ### Turn stuck / no reply
 
+An isolated local write error before an accepted turn starts is tried once more before the next message is processed. If writes keep failing, fix the storage error first; restarting Iva then picks up messages that were saved but never started.
+
 Cause: a wedged turn lives in `.workflow-data`, and eve re-enqueues it on every start — plain `iva restart` brings it right back.
 
 If Iva says the model takes too long to answer, the provider stream stayed silent (90 s without output, or 180 s for Claude through the CLI); write again, or switch the model. If it keeps happening in the same conversation, send `/new`: a long conversation may have become too much for the model. A known limit: a model that keeps thinking and then goes silent before the answer starts is asked again, so such a turn can wait up to three times the silence limit (up to 9 minutes with the CLI) before this message.

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Очередь сообщений сохраняет порядок при кратком сбое записи**. Ива ещё раз сохраняет начало хода до обработки следующего сообщения. The session queue makes one more attempt to save the start of a turn before moving to the next message.
+
 ## [0.5.27] - 2026-12-22
 
 - 🧠 **Opus 5.6 и Sonnet 5.6 в меню «Модель · Claude»**: в Claude по подписке и мастере установки появились обе модели с окном 1 млн токенов и уровнями размышления от `low` до `max`. Кнопки Opus 5.5 и Sonnet 5.5 остались; текущий выбор не меняется. **Opus 5.6 and Sonnet 5.6 in the «Model · Claude» menu**: both models are now available for Claude subscriptions and in setup, with a 1M-token context window and `low` through `max` thinking levels. Opus 5.5 and Sonnet 5.5 remain selectable; your current selection does not change.
