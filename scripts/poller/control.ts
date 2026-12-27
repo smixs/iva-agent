@@ -98,6 +98,12 @@ import { parseProposalCallback } from "../lib/plugin-proposal.ts";
 import { isGotItData, watchButtons } from "../lib/notice-policy.ts";
 import { markTappedButton } from "../lib/telegram-buttons.ts";
 import {
+  SINGLE_CHOICE_PREFIX,
+  singleChoiceText,
+  singleChoiceClaim,
+  singleChoiceEdit,
+} from "./single-choice.ts";
+import {
   handlePluginProposalTap,
   type PluginTap,
   type PluginTapOutcome,
@@ -305,15 +311,18 @@ export function applyTelegramButtonTap(
   update: TelegramUpdate,
   callback: ControlCallbackQuery,
   acceptedQuestion?: string,
+  replyText?: string,
 ): boolean {
   const message = callback.message;
   const chat = message?.chat;
   const from = callback.from;
   if (message === undefined || chat === undefined || from === undefined)
     return false;
-  const data = isInterruptedTap(callback.data)
-    ? callback.data.split(":", 1)[0]
-    : callback.data;
+  const data =
+    replyText ??
+    (isInterruptedTap(callback.data)
+      ? callback.data.split(":", 1)[0]
+      : callback.data);
   const context = tapContextText(message);
   const tap: TelegramUpdate = {
     update_id: update.update_id,
@@ -321,7 +330,10 @@ export function applyTelegramButtonTap(
       message_id: message.message_id,
       chat: { ...chat },
       from: { ...from, is_bot: false },
-      text: tapTurnText(data, context, chatKey(update), acceptedQuestion),
+      text:
+        replyText === undefined
+          ? tapTurnText(data, context, chatKey(update), acceptedQuestion)
+          : tapText(data, context),
       ...(message.date === undefined ? {} : { date: message.date }),
       ...(message.message_thread_id === undefined
         ? {}
@@ -754,7 +766,14 @@ type CallbackContext = {
   io: ControlIo;
 };
 type CallbackKind =
-  "update" | "wizard" | "menu" | "plugin" | "gotIt" | "passthrough" | "tap";
+  | "update"
+  | "wizard"
+  | "menu"
+  | "plugin"
+  | "gotIt"
+  | "singleChoice"
+  | "passthrough"
+  | "tap";
 
 // Порядок важен: первое совпадение решает. Всё, что не совпало, — кнопка модели.
 const CALLBACK_KINDS: ReadonlyArray<
@@ -765,6 +784,7 @@ const CALLBACK_KINDS: ReadonlyArray<
   ["menu", (data) => data.startsWith("iva_menu:")],
   ["plugin", (data) => parseProposalCallback(data) !== null],
   ["gotIt", (data) => isGotItData(data, tr)],
+  ["singleChoice", (data) => data.startsWith(SINGLE_CHOICE_PREFIX)],
   ["passthrough", isUnclaimedCallbackData],
 ];
 
@@ -799,6 +819,7 @@ const CALLBACK_HANDLERS: Record<
   // Колбэк eve или незнакомый iva_*: не наш, решает путь сообщения.
   passthrough: () => Promise.resolve(UNCLAIMED),
   tap: handleButtonTap,
+  singleChoice: handleSingleChoiceTap,
 };
 
 function isWizardCallbackData(data: string): boolean {
@@ -1008,6 +1029,73 @@ async function handleOwnerTap({ update, callback, io }: CallbackContext) {
     .ackImpl(callback.id, tappedText(label || callback.data))
     .catch(() => {});
   settleTap(io, update, callback, edit);
+  return false;
+}
+
+async function handleSingleChoiceTap({
+  update,
+  callback,
+  io,
+}: CallbackContext): Promise<ControlResult> {
+  const target = ownerPrivateMessage(callback);
+  const text = singleChoiceText(callback.data);
+  const next = { ...update };
+  if (
+    !target ||
+    !BOT_USER_ID ||
+    text === null ||
+    !applyTelegramButtonTap(next, callback, undefined, text)
+  ) {
+    await io.ackImpl(callback.id).catch(() => {});
+    return true;
+  }
+  const snapshot = tapTree(callback.message);
+  const edit =
+    snapshot?.rich && Array.isArray(snapshot.tree)
+      ? singleChoiceEdit(snapshot.tree, callback.data)
+      : null;
+  const { chatId, messageId } = target;
+  let claim: ReturnType<typeof singleChoiceClaim>;
+  try {
+    claim = singleChoiceClaim(
+      DATA_DIR,
+      BOT_USER_ID,
+      chatId,
+      messageId,
+      update.update_id,
+      callback.id,
+      edit !== null,
+    );
+  } catch (error) {
+    log("single choice claim failed:", errorMessage(error));
+    return "retry";
+  }
+  if (claim !== "winner") {
+    await io
+      .ackImpl(
+        callback.id,
+        claim === "repeat" ? alreadyChosenText() : undefined,
+      )
+      .catch(() => {});
+    return true;
+  }
+  update.message = next.message;
+  delete update.callback_query;
+  await io
+    .ackImpl(callback.id, tappedText(edit?.label ?? text))
+    .catch(() => {});
+  if (edit) {
+    const rtl =
+      typeof snapshot?.isRtl === "boolean" ? { is_rtl: snapshot.isRtl } : {};
+    io.scheduleImpl(`single-choice:${chatId}:${messageId}`, async () => {
+      if (
+        !(await io.editTapImpl(chatId, messageId, {
+          rich: { blocks: edit.blocks, ...rtl },
+        }))
+      )
+        log("single choice edit failed", `${chatId}:${messageId}`);
+    });
+  }
   return false;
 }
 
