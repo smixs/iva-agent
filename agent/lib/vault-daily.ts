@@ -9,31 +9,55 @@ import { resolveVaultDir } from "@iva/vault-dir";
 
 export type VaultStamp = { date: string; hhmm: string; hhmmss: string };
 
+// Три форматтера на пояс живут весь процесс: создание Intl.DateTimeFormat стоит ~50 мкс
+// каждый, а localStamp зовут на каждую запись дневного файла и карточки.
+type StampFormatters = {
+  date: Intl.DateTimeFormat;
+  hhmm: Intl.DateTimeFormat;
+  hhmmss: Intl.DateTimeFormat;
+};
+
+const stampFormatters = new Map<string, StampFormatters>();
+
+function stampFormattersFor(tz: string): StampFormatters {
+  let formatters = stampFormatters.get(tz);
+  if (!formatters) {
+    formatters = {
+      date: new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }),
+      hhmm: new Intl.DateTimeFormat("en-GB", {
+        timeZone: tz,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }),
+      hhmmss: new Intl.DateTimeFormat("en-GB", {
+        timeZone: tz,
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }),
+    };
+    stampFormatters.set(tz, formatters);
+  }
+  return formatters;
+}
+
 export function localStamp(): VaultStamp {
-  const tz = resolveTimeZone(process.env.ASSISTANT_TIMEZONE);
   const now = new Date();
-  const date = new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
-  const hhmm = new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(now);
-  const hhmmss = new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  })
-    .format(now)
-    .replace(/:/g, "");
-  return { date, hhmm, hhmmss };
+  const { date, hhmm, hhmmss } = stampFormattersFor(
+    resolveTimeZone(process.env.ASSISTANT_TIMEZONE),
+  );
+  return {
+    date: date.format(now),
+    hhmm: hhmm.format(now),
+    hhmmss: hhmmss.format(now).replace(/:/g, ""),
+  };
 }
 
 // Строки `<!-- … -->` в сыром дне — служебные отметки ночной сводки, и пишет их только

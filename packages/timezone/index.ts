@@ -1,6 +1,13 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
+// Resolving a zone means constructing an Intl.DateTimeFormat (`resolvedOptions().timeZone`),
+// ~50 us. resolveTimeZone runs on every trace line and every daily-file write, so the
+// answer is memoized per input string: Intl always resolves the same zone to the same
+// canonical name within a process.
+const ZONE_CACHE_LIMIT = 64;
+const zoneCache = new Map<string, string | null>();
+
 /**
  * Return the canonical IANA timezone `Intl` resolves the input to, or `null`.
  * `Intl` accepts any case and the historical aliases, systemd accepts neither, so
@@ -11,14 +18,23 @@ export function validateTimeZone(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const candidate = value.trim();
   if (!candidate) return null;
+  const cached = zoneCache.get(candidate);
+  if (cached !== undefined) return cached;
+  let resolved: string | null;
   try {
-    return new Intl.DateTimeFormat("en-US", {
+    resolved = new Intl.DateTimeFormat("en-US", {
       timeZone: candidate,
     }).resolvedOptions().timeZone;
   } catch (error: unknown) {
-    if (error instanceof RangeError) return null;
-    throw error;
+    if (!(error instanceof RangeError)) throw error;
+    resolved = null;
   }
+  // A host has a handful of zones, but the input is an arbitrary settings string (and a
+  // fuzzer): cap the map so random values cannot grow it. Clearing wholesale is cheaper
+  // than tracking recency.
+  if (zoneCache.size >= ZONE_CACHE_LIMIT) zoneCache.clear();
+  zoneCache.set(candidate, resolved);
+  return resolved;
 }
 
 /** Resolve every configured timezone to a valid IANA zone or the stable UTC fallback. */

@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -162,6 +163,27 @@ void test("тумблер captureContent читается из settings.json Р�
     messageChars: 5,
     message: "текст",
   });
+});
+
+void test("тумблер captureContent: атомарная замена настроек того же размера видна сразу", () => {
+  const dir = world();
+  const file = join(dir, "settings.json");
+  // Тумблер читается на КАЖДУЮ строку журнала и кэшируется по снимку файла
+  // (mtime нс + размер + inode). Здесь — худший случай для кэша: новая настройка того же
+  // размера, записанная как пишет settings.ts (tmp + rename), в том же тике mtime.
+  const off = JSON.stringify({ captureContent: false, pad: "aa" });
+  const on = JSON.stringify({ captureContent: true, pad: "bbb" });
+  assert.equal(Buffer.byteLength(on), Buffer.byteLength(off));
+  writeFileSync(file, off);
+  assert.equal(trace.captureContentEnabled(dir), false);
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, on);
+  renameSync(tmp, file);
+  assert.equal(trace.captureContentEnabled(dir), true);
+
+  // Файл исчез — тумблер снова по умолчанию включён, а не прежнее значение из кэша.
+  rmSync(file);
+  assert.equal(trace.captureContentEnabled(dir), true);
 });
 
 void test("журнал не создаёт каталог данных там, где его нет", () => {

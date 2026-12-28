@@ -111,16 +111,31 @@ export function traceFilePath(day: string, dir: string = dataDir()): string {
 // БЕЗ --env-file, поэтому ASSISTANT_TIMEZONE в его process.env не приходит вовсе — CLI
 // читает .env сам (scripts/cli/runtime.ts) и передаёт пояс сюда. Иначе `iva trace tail`
 // следил бы за файлом чужого дня.
+// Форматтер дня рождается один раз на пояс: создание Intl.DateTimeFormat стоит ~128 мкс,
+// а зовут его на КАЖДУЮ строку журнала (10 тыс. строк в сутки). Ключ — уже разрешённый
+// канонический пояс, множество ключей ограничено самой базой поясов.
+const dayFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function dayFormatter(timeZone: string | undefined): Intl.DateTimeFormat {
+  const zone = resolveTimeZone(timeZone);
+  let formatter = dayFormatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    dayFormatters.set(zone, formatter);
+  }
+  return formatter;
+}
+
 export function traceDay(
   now: Date = new Date(),
   timeZone: string | undefined = process.env.ASSISTANT_TIMEZONE,
 ): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: resolveTimeZone(timeZone),
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
+  return dayFormatter(timeZone).format(now);
 }
 
 /**
@@ -129,8 +144,46 @@ export function traceDay(
  * записи (агент, мост и тесты живут в разных каталогах) — иначе тумблер и журнал
  * разъехались бы по разным установкам.
  */
+// Тумблер спрашивают на каждую строку журнала, а settings.json меняется кнопкой в /menu
+// (атомарно: tmp + rename). Кэш по снимку файла — mtime в наносекундах, размер, inode:
+// неизменный файл не читается и не разбирается, а новая запись настроек меняет inode,
+// поэтому переключение видно сразу, без рестарта.
+interface CaptureSetting {
+  mtimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+  enabled: boolean;
+}
+
+const captureCache = new Map<string, CaptureSetting>();
+
 export function captureContentEnabled(dir: string = dataDir()): boolean {
-  return readSettings(join(dir, "settings.json")).captureContent !== false;
+  const file = join(dir, "settings.json");
+  let stats;
+  try {
+    stats = statSync(file, { bigint: true });
+  } catch {
+    // Файла нет (или он не читается) — как и readSettings, считаем настройки пустыми:
+    // тумблер по умолчанию включён. Снимок сбрасываем, чтобы не отдать прежнее значение.
+    captureCache.delete(file);
+    return true;
+  }
+  const cached = captureCache.get(file);
+  if (
+    cached &&
+    cached.mtimeNs === stats.mtimeNs &&
+    cached.size === stats.size &&
+    cached.ino === stats.ino
+  )
+    return cached.enabled;
+  const enabled = readSettings(file).captureContent !== false;
+  captureCache.set(file, {
+    mtimeNs: stats.mtimeNs,
+    size: stats.size,
+    ino: stats.ino,
+    enabled,
+  });
+  return enabled;
 }
 
 // Обрезка строки по потолку с явной пометкой. Пара суррогатов пополам не режется:
