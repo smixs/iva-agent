@@ -200,6 +200,12 @@ menu is `/menu`.
 After a tap the bridge marks the pressed button ✅, and a second tap on the same button does not reach you; do not repeat the choice in your reply.
 If the turn after a tap failed, the same button stays closed: ask the user to type the choice as text.
 
+For a question with mutually exclusive answers, opt in with `iva_choice:` as the
+prefix on **every** callback in a single `<tg-button-row>`, with distinct payloads
+and plain-text labels. Don't put other buttons in that message. The first valid
+tap wins; the prefix is removed before the reply reaches the agent. The 64-byte
+limit includes the prefix. See [single-choice buttons](../../../docs/telegram-single-choice.md).
+
 Private chats only: in a group a tap is not an address to the bot (only a
 mention, a command or a reply is), so don't put `callback_data` buttons in group
 replies. `url` and `copy_text` buttons work anywhere.

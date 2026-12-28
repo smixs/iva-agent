@@ -93,6 +93,15 @@ type QueueModule = {
   ) => Promise<unknown>;
 };
 type MainModule = {
+  processTelegramUpdate: (
+    update: ControlUpdate,
+    offset: number,
+    deps: {
+      handleControlImpl: (update: ControlUpdate) => Promise<boolean>;
+      admitImpl: (update: ControlUpdate) => Promise<"owned" | "write-failed">;
+      saveOffsetImpl: (offset: number) => Promise<void>;
+    },
+  ) => Promise<{ offset: number; ingressBlocked: boolean }>;
   handleControlSafely: (
     update: ControlUpdate,
     deps: {
@@ -2398,6 +2407,217 @@ test("a model button tap shows ✅ with its label and marks the button in the ri
       },
     ],
   ]);
+});
+
+const singleYes = "iva_choice:Enable weekly summary";
+const singleNo = "iva_choice:Keep weekly summary off";
+const singleBlocks = [
+  { type: "paragraph", text: "Weekly summary" },
+  { type: "paragraph", text: "Enable this summary?" },
+  {
+    type: "buttons",
+    buttons: [
+      { text: "Enable", callback_data: singleYes },
+      { text: "Keep off", callback_data: singleNo },
+    ],
+  },
+];
+const singleRich = { rich_message: { blocks: singleBlocks, is_rtl: false } };
+const singleMarked = [
+  ...singleBlocks.slice(0, 2),
+  { type: "paragraph", text: "✅ Enable · Keep off" },
+];
+
+test("single choice claims before await, emits only the winner and leaves the next question independent", async () => {
+  const { deps, acks, edits } = tapDeps();
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const first = modelTap(6001, 6011, singleYes, singleRich);
+  const firstResult = handleControl(first, {
+    ...deps,
+    ackImpl: async (id, text) => {
+      await deps.ackImpl(id, text);
+      await blocked;
+    },
+  });
+  try {
+    const other = modelTap(6002, 6011, singleNo, singleRich);
+    assert.equal(await handleControl(other, deps), true);
+    assert.equal(other.message, undefined);
+    assert.equal(edits.length, 0, "first ack still pending");
+    assert.deepEqual(acks, [
+      ["cq-6001", "✅ Enable"],
+      ["cq-6002", "Уже выбрано"],
+    ]);
+  } finally {
+    release();
+  }
+  assert.equal(await firstResult, false);
+  assert.equal(
+    (first.message as { text: string }).text.split("\n")[0],
+    singleYes.slice("iva_choice:".length),
+  );
+  assert.deepEqual(edits, [
+    [7, 6011, { rich: { blocks: singleMarked, is_rtl: false } }],
+  ]);
+
+  const monday = "iva_choice:Choose Monday";
+  const next = modelTap(6003, 6012, monday, {
+    rich_message: {
+      blocks: [
+        { type: "paragraph", text: "Which day?" },
+        {
+          type: "buttons",
+          buttons: [{ text: "Monday", callback_data: monday }],
+        },
+      ],
+    },
+  });
+  assert.equal(await handleControl(next, deps), false);
+  assert.equal(
+    (next.message as { text: string }).text.split("\n")[0],
+    monday.slice("iva_choice:".length),
+  );
+});
+
+test("single choice keeps the winning update admissible after reload and write-failed, even with no buttons in the new snapshot", async () => {
+  const { deps, edits, result, acks } = tapDeps();
+  result.edit = false;
+  const { processTelegramUpdate } = mainModule as MainModule;
+  const offsets: number[] = [];
+  const admitted: string[] = [];
+  const saveOffsetImpl = async (offset: number) => {
+    offsets.push(offset);
+  };
+  const failed = await processTelegramUpdate(
+    modelTap(6004, 6013, singleYes, singleRich),
+    6004,
+    {
+      handleControlImpl: (update) => handleControl(update, deps),
+      admitImpl: async () => "write-failed",
+      saveOffsetImpl,
+    },
+  );
+  assert.deepEqual(failed, { offset: 6004, ingressBlocked: true });
+  assert.equal(edits.length, 1, "an attempted edit may fail");
+  const fresh = (await import(
+    `./control.ts?single-choice-reload=${Date.now()}`
+  )) as unknown as ControlModule;
+  const retryDeps = {
+    handleControlImpl: (update: ControlUpdate) =>
+      fresh.handleControl(update, deps),
+    admitImpl: async (update: ControlUpdate) => {
+      admitted.push((update.message as { text: string }).text.split("\n")[0]);
+      return "owned" as const;
+    },
+    saveOffsetImpl,
+  };
+  const replay = modelTap(6004, 6013, singleYes, {
+    rich_message: { blocks: singleMarked },
+  });
+  assert.deepEqual(await processTelegramUpdate(replay, 6004, retryDeps), {
+    offset: 6005,
+    ingressBlocked: false,
+  });
+  const stale = modelTap(6005, 6013, singleNo, { date: 0 });
+  assert.deepEqual(await processTelegramUpdate(stale, 6005, retryDeps), {
+    offset: 6006,
+    ingressBlocked: false,
+  });
+  assert.equal(stale.message, undefined);
+  assert.deepEqual(acks.at(-1), ["cq-6005", "Уже выбрано"]);
+  assert.deepEqual(offsets, [6005, 6006]);
+  assert.deepEqual(admitted, [singleYes.slice("iva_choice:".length)]);
+});
+
+test("single choice reports unavailable snapshots without admitting, editing or reserving them", async (t) => {
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    ["callback not in row", singleRich, "iva_choice:Choose Monday"],
+    ["invalid data", singleRich, "iva_choice: "],
+    ["malformed blocks", { rich_message: { blocks: {} } }, singleYes],
+    ["no rich snapshot", {}, singleYes],
+    [
+      "classic keyboard",
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: "Enable", callback_data: singleYes }]],
+        },
+      },
+      singleYes,
+    ],
+    ["inaccessible message", { date: 0 }, singleYes],
+    [
+      "row already removed",
+      { rich_message: { blocks: singleMarked } },
+      singleYes,
+    ],
+    [
+      "mixed row",
+      {
+        rich_message: {
+          blocks: [
+            {
+              type: "buttons",
+              buttons: [
+                { text: "Enable", callback_data: singleYes },
+                { text: "Ordinary", callback_data: "Ordinary" },
+              ],
+            },
+          ],
+        },
+      },
+      singleYes,
+    ],
+  ];
+  for (const [index, [name, message, data]] of cases.entries()) {
+    await t.test(name, async () => {
+      const messageId = 6020 + index;
+      const updateId = 6100 + index * 2;
+      const { deps, acks, edits, scheduled } = tapDeps();
+      const invalid = modelTap(updateId, messageId, data, message);
+      assert.equal(await handleControl(invalid, deps), true);
+      assert.equal(invalid.message, undefined);
+      assert.deepEqual(acks, [[`cq-${updateId}`, "Этот выбор недоступен"]]);
+      assert.deepEqual(edits, []);
+      assert.deepEqual(scheduled, []);
+      assert.equal(
+        await handleControl(
+          modelTap(updateId + 1, messageId, singleNo, singleRich),
+          deps,
+        ),
+        false,
+      );
+    });
+  }
+});
+
+test("single choice is private and allowlisted", async () => {
+  const { deps, edits, acks } = tapDeps();
+  const stranger = modelTap(6008, 6015, singleYes, singleRich);
+  Object.assign(stranger.callback_query as object, { from: { id: 99 } });
+  const groupSnapshot = { ...singleRich, chat: { id: -7, type: "group" } };
+  const group = modelTap(6009, 6015, singleYes, groupSnapshot);
+  const strangerInGroup = modelTap(6011, 6015, singleYes, groupSnapshot);
+  Object.assign(strangerInGroup.callback_query as object, { from: { id: 99 } });
+  for (const update of [stranger, group, strangerInGroup]) {
+    assert.equal(await handleControl(update, deps), true);
+    assert.equal(update.message, undefined);
+  }
+  assert.deepEqual(acks, [
+    ["cq-6008", undefined],
+    [
+      "cq-6009",
+      "Открой личный чат со мной, чтобы использовать это управление.",
+    ],
+    ["cq-6011", undefined],
+  ]);
+  assert.deepEqual(edits, []);
+  assert.equal(
+    await handleControl(modelTap(6010, 6015, singleNo, singleRich), deps),
+    false,
+  );
 });
 
 // Владелец передумал раньше, чем легла первая правка: снимок второго апдейта ещё без «✅».
