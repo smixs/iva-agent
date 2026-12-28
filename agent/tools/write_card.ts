@@ -1,6 +1,12 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { resolveVaultDir } from "@iva/vault-dir";
 import {
@@ -9,7 +15,6 @@ import {
   cardStatuses,
   disappearedLines,
   extractH1,
-  listCardFiles,
   logFactKey,
   mergeAliases,
   mergeRelated,
@@ -215,15 +220,105 @@ function cardPath(vault: string, file: string): string {
   return relative(vault, file).split(sep).join("/").replace(/\.md$/u, "");
 }
 
-function readCards(vault: string): CardRecord[] {
-  return listCardFiles(vault).flatMap((file) => {
+// Снимок файла карточки, по которому её узнают в следующий раз: mtime в наносекундах,
+// размер и inode. Правка меняет mtime, атомарная запись (tmp + rename) — ещё и inode,
+// поэтому кэш не отдаёт вчерашний разбор.
+interface CachedCard {
+  mtimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+  card: CardRecord;
+}
+
+// Кэш живёт в модуле: один вызов write_card читает карточки до двух раз, а между
+// ходами vault обычно не меняется. Ключ — абсолютный путь файла.
+const cardCache = new Map<string, CachedCard>();
+
+// Счётчики для тестов: сколько файлов реально прочитано с диска и сколько раз
+// просканирован каталог карточек. Больше их никто не читает — это единственный способ
+// отличить попадание в кэш от повторной работы, не меряя время.
+export const cardCacheStats = { fileReads: 0, scans: 0 };
+
+// Тот же список файлов, что listCardFiles (agent/lib/card-store.ts): только обычные
+// файлы .md на любой глубине, отсортированные. Обход по каталогам, а не одним
+// рекурсивным readdir: на 293 карточках рекурсивный вызов стоил 1.5 мс (дорогие
+// Dirent на каждый файл), поштучный обход всех каталогов — 0.25 мс.
+// Список НЕ кэшируется: mtime каталога на этой ФС грубее тика, и новая карточка в том же
+// тике осталась бы невидимой — цена хуже выигрыша.
+function cardFiles(vault: string): string[] {
+  const files: string[] = [];
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // каталога нет — как и listCardFiles
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && entry.name.endsWith(".md")) files.push(full);
+    }
+  };
+  walk(join(vault, "cards"));
+  return files.sort();
+}
+
+export function readCards(vault: string): CardRecord[] {
+  const files = cardFiles(vault);
+  cardCacheStats.scans++;
+  const seen = new Set<string>();
+  const cards: CardRecord[] = [];
+  for (const file of files) {
+    let stats;
+    try {
+      stats = statSync(file, { bigint: true });
+    } catch {
+      continue; // файл исчез между обходом и снимком
+    }
+    seen.add(file);
+    // Vault меняется и ИЗВНЕ процесса — ночной Brain пишет карточки, `git pull`
+    // подтягивает чужие. Поэтому кэш опирается не на своё знание о записях, а на
+    // снимок файла: stat — один syscall без чтения содержимого, он на порядок дешевле
+    // readFile с разбором frontmatter, и перечитывается ровно та карточка, чей снимок
+    // разъехался.
+    const cached = cardCache.get(file);
+    if (
+      cached &&
+      cached.mtimeNs === stats.mtimeNs &&
+      cached.size === stats.size &&
+      cached.ino === stats.ino
+    ) {
+      cards.push(cached.card);
+      continue;
+    }
     const content = readFileSync(file, "utf8");
+    cardCacheStats.fileReads++;
     const parsed = parseFrontmatterOrSkip(content, file);
-    if (!parsed) return [];
+    if (!parsed) continue; // нечитаемая карточка не кэшируется: предупреждение — каждый раз
     const title = extractH1(parsed.body) ?? basename(file, ".md");
     const aliases = aliasList(parsed.fields?.aliases);
-    return [{ file, path: cardPath(vault, file), title, aliases, parsed }];
-  });
+    const card: CardRecord = {
+      file,
+      path: cardPath(vault, file),
+      title,
+      aliases,
+      parsed,
+    };
+    cardCache.set(file, {
+      mtimeNs: stats.mtimeNs,
+      size: stats.size,
+      ino: stats.ino,
+      card,
+    });
+    cards.push(card);
+  }
+  // Удалённая карточка не должна держать память вечно. Чистим только то, что лежит в
+  // каталоге карточек ЭТОГО vault: вызов по другому vault не обязан выбрасывать чужое.
+  const root = `${join(vault, "cards")}${sep}`;
+  for (const file of cardCache.keys())
+    if (!seen.has(file) && file.startsWith(root)) cardCache.delete(file);
+  return cards;
 }
 
 function candidates(cards: readonly CardRecord[], value: string): CardRecord[] {
