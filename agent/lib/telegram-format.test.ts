@@ -280,6 +280,8 @@ await test("plain Telegram replies keep sanitizer whitespace and chunk semantics
   assert.equal(mdToTelegramHtml("уже  готово"), "уже  готово");
   assert.deepEqual(toTelegramHtmlChunks("42.\u00a0готово"), ["42. готово"]);
   assert.deepEqual(toTelegramHtmlChunks("готово\uE0001\uE001"), ["готово1"]);
-  assert.deepEqual(toTelegramHtmlChunks("a & b < c > d"), ["a &amp; b &lt; c &gt; d"]);
+  assert.deepEqual(toTelegramHtmlChunks("a & b < c > d"), [
+    "a &amp; b &lt; c &gt; d",
+  ]);
   assert.deepEqual(toTelegramHtmlChunks("+ x\n+ y"), ["• x\n• y"]);
 });
