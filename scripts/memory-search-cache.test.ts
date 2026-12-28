@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
 // Кэш memory_search: второй вызов подряд не перечитывает карточки и не пересобирает
-// FTS-индекс, но ЛЮБОЕ изменение vault'а — правка, добавление, удаление — кэш сбрасывает.
+// FTS-индекс, правка меняет строку, добавление и удаление требуют пересборки.
 // Vault меняется и извне процесса (ночной Brain, git pull), поэтому проверяем именно
 // внешние правки файлов, а не «мы сами записали и знаем».
 
@@ -49,7 +49,7 @@ test("первый вызов читает карточки и собирает 
   assert.deepEqual(second.hits, first.hits);
 });
 
-test("правка карточки извне сбрасывает кэш: перечитана только она", async () => {
+test("правка карточки извне обновляет индекс без пересборки", async () => {
   await searchMemory({ query: "монтаж" }); // прогреть
   const before = { ...cacheStats };
 
@@ -60,7 +60,8 @@ test("правка карточки извне сбрасывает кэш: пе
   const res = await searchMemory({ query: "цветокоррекцией" });
 
   assert.equal(cacheStats.fileReads - before.fileReads, 1, "только изменённая");
-  assert.equal(cacheStats.indexBuilds - before.indexBuilds, 1);
+  assert.equal(cacheStats.indexBuilds - before.indexBuilds, 0);
+  assert.equal(res.engine, "bm25");
   assert.ok(res.hits.some((hit) => hit.file === "cards/ivan.md"));
   // Старое содержимое из индекса ушло — иначе поиск отдавал бы карточку по «монтаж».
   const stale = await searchMemory({ query: "монтаж" });
@@ -68,6 +69,33 @@ test("правка карточки извне сбрасывает кэш: пе
     stale.hits.some((hit) => hit.file === "cards/ivan.md"),
     false,
   );
+});
+
+test("пакет правок сохраняет порядок и оценки свежего индекса", async () => {
+  const dir = join(VAULT, "batch");
+  const scope = ["batch"];
+  mkdirSync(dir);
+  const writeBoth = (body: string) => {
+    for (const name of ["first", "second"])
+      writeFileSync(join(dir, name + ".md"), card("Автор", body));
+  };
+  writeBoth("Исходный текст");
+  await searchMemory({ query: "текст", scope });
+  const before = { ...cacheStats };
+  writeBoth("Общая метка\n## History\nПрошлое");
+  const cold = (await import(
+    `../agent/tools/memory_search.ts?batch=${String(SEED)}`
+  )) as typeof import("../agent/tools/memory_search.ts");
+  for (const query of ["метка", "общая метка", "прошлое"]) {
+    for (const history of [false, true]) {
+      const args = { query, history, scope };
+      const warm = await searchMemory(args);
+      assert.deepEqual(warm, await cold.searchMemory(args));
+      assert.equal(warm.hits.length, query === "прошлое" && !history ? 0 : 2);
+      if (warm.hits.length) assert.equal(warm.engine, "bm25");
+    }
+  }
+  assert.equal(cacheStats.indexBuilds - before.indexBuilds, 0);
 });
 
 test("новая карточка попадает в выдачу, удалённая — уходит", async () => {
