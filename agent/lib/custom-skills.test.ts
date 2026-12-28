@@ -606,6 +606,14 @@ test("a plugin's own complaint is logged once per process, not once per turn", a
   assert.deepEqual(second.log, []);
 });
 
+// Файл, записанный только что, ничего не доказывает: часы ФС идут шагом, и правка в
+// том же шаге не меняет ни mtime, ни ctime. Кэш публикуется, только когда записи
+// устоялись, поэтому тест ждёт порог, а не проверяет identity сразу после создания.
+const SETTLE_MS = 80;
+
+const settle = (): Promise<void> =>
+  new Promise((done) => setTimeout(done, SETTLE_MS));
+
 test("an unchanged tree on the next turn is served from the cache", async () => {
   const data = await liveWorld([], (dir) => {
     write(
@@ -621,6 +629,10 @@ test("an unchanged tree on the next turn is served from the cache", async () => 
     write(dir, "custom/agent/skills/pack/references/a.md", "# a\n");
   });
 
+  const warm = await live(data);
+  assert.deepEqual(Object.keys(warm.skills).sort(), ["own", "pack"]);
+  await settle();
+
   const first = await live(data);
   assert.deepEqual(Object.keys(first.skills).sort(), ["own", "pack"]);
   const second = await live(data);
@@ -630,6 +642,63 @@ test("an unchanged tree on the next turn is served from the cache", async () => 
     first.skills,
     "the same tree must come back as the same parsed map, not a fresh read",
   );
+});
+
+test("свежая перезапись того же размера видна сразу: несозревший отпечаток не кэшируется", async () => {
+  const data = await liveWorld([], (dir) => {
+    write(dir, "custom/agent/skills/flat.md", "---\ndescription: Old.\n---\n\nBody.\n");
+  });
+  const file = join(data, "custom/agent/skills/flat.md");
+
+  for (const next of ["New.", "Old."]) {
+    // Тот же размер байт в байт и тот же тик: mtime, ctime и inode могут совпасть.
+    write(data, "custom/agent/skills/flat.md", `---\ndescription: ${next}\n---\n\nBody.\n`);
+    assert.equal((await live(data)).skills.flat.description, next, file);
+  }
+});
+
+test("нечитаемый сосед не прячет правку: при ошибке обхода кэш не публикуется", async (t) => {
+  if (process.getuid?.() === 0) {
+    t.skip("root читает любой каталог");
+    return;
+  }
+  const data = await liveWorld([], (dir) => {
+    write(dir, "custom/agent/skills/flat.md", "---\ndescription: Old.\n---\n\nBody.\n");
+    mkdirSync(join(dir, "custom/agent/skills/blocked"), { recursive: true });
+  });
+  const blocked = join(data, "custom/agent/skills/blocked");
+  chmodSync(blocked, 0o000);
+  t.after(() => chmodSync(blocked, 0o755));
+
+  const first = await live(data);
+  assert.equal(first.skills.flat.description, "Old.");
+
+  write(data, "custom/agent/skills/flat.md", "---\ndescription: New.\n---\n\nBody.\n");
+  const second = await live(data);
+  assert.equal(
+    second.skills.flat.description,
+    "New.",
+    "правка соседнего файла не должна теряться из-за нечитаемого подкаталога",
+  );
+});
+
+test("после chmod 000 и возврата прав скилл снова виден, а не взят из кэша", async (t) => {
+  if (process.getuid?.() === 0) {
+    t.skip("root читает любой каталог");
+    return;
+  }
+  const data = await liveWorld([], (dir) => {
+    write(dir, "custom/agent/skills/flat.md", "---\ndescription: Old.\n---\n\nBody.\n");
+  });
+  const file = join(data, "custom/agent/skills/flat.md");
+  await settle();
+
+  assert.equal((await live(data)).skills.flat.description, "Old.");
+  chmodSync(file, 0o000);
+  t.after(() => chmodSync(file, 0o644));
+  assert.deepEqual(Object.keys((await live(data)).skills), []);
+  chmodSync(file, 0o644);
+  assert.equal((await live(data)).skills.flat.description, "Old.");
 });
 
 test("a skill written between turns is picked up on the next turn", async () => {
