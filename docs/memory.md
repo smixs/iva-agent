@@ -59,6 +59,8 @@ Every accepted fact is append-only:
 
 Evidence must come from an owner entry. The model returns the whole new Compiled Truth; the night replaces it only if the Card file still matches the hash read for the call. Replaced truth moves to the Card archive; a concurrent owner edit wins and leaves `truth_pending` for the next night. `write_card` exposes explicit `fact`, `truth` and owner-confirmed `merge` operations. General `write_file` cannot write memory (`daily/`, `summaries/`, period summaries, `cards/`); other vault paths such as `library/` are written and committed, and `CORE.md` goes through the same capped, committed writer.
 
+Each new Card Log fact accepts up to 500 UTF-16 code units in `text`. If it is longer, `write_card` rejects the call before writing. Split the text into separate facts and keep the source on each. Nightly processing asks the model for one corrected response.
+
 `write_card` describes a minimal JSON call for each operation before execution and repeats the relevant example when required operation fields are missing or invalid. Schema validation errors also include the corrected-call shape, field/type details and a reminder to repair the arguments rather than repeat the failing call or inspect source code. Substitute the actual Card data, omit unused optional fields, and pass `tags` and `aliases` as arrays of strings. The `merge` example is a call shape, never evidence of the owner's confirmation. Validation and the existing repeated-failure limit remain enforced.
 
 ## Brain and search

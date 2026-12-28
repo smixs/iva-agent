@@ -285,6 +285,14 @@ export function aliasList(value: unknown): string[] {
     : [];
 }
 
+const FACT_TEXT_LIMIT = 500;
+// Тот же счёт в UTF-16, что у slice в sanitizeField. Zod max считает кодовые точки.
+export function fitsFactText(value: string): boolean {
+  return value.length <= FACT_TEXT_LIMIT;
+}
+
+export const FACT_TEXT_HINT = `Факт до ${FACT_TEXT_LIMIT} символов. Раздели длинный текст на отдельные факты, сохрани источник каждого.`;
+
 /** Поле Card одной строкой: без фенсов, разделителей frontmatter и заголовков. Один
  * санитайзер на дневной write_card и ночь. */
 export function sanitizeField(value: string, max = 500): string {

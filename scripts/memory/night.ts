@@ -77,7 +77,12 @@ const dayAnswer = z.object({
   points: list(z.object({ text, src })),
   new_cards: list(newCard),
   facts: list(
-    z.object({ card: text, text, src, quote: z.string().default("") }),
+    z.object({
+      card: text,
+      text: text.refine(cs.fitsFactText, cs.FACT_TEXT_HINT),
+      src,
+      quote: z.string().default(""),
+    }),
   ),
   aliases: list(z.object({ card: text, alias: text, src })),
   links: list(z.object({ a: text, b: text, src })),
@@ -550,8 +555,9 @@ class Day {
   /** Факты и алиасы в Card; неписуемая Card — факты в pending и Alert. */
   facts(answer: DayAnswer): void {
     const date = this.cache.date;
+    // Старый кэш проходит мимо схемы. Сохраняем уже принятый факт целиком.
     const row = (fact: DayAnswer["facts"][number]) =>
-      `- ${date}: ${cs.sanitizeField(fact.text)} · [[daily/${date}]] ${this.times.get(fact.src[0])}`;
+      `- ${date}: ${cs.sanitizeField(fact.text, fact.text.length)} · [[daily/${date}]] ${this.times.get(fact.src[0])}`;
     const names = [...answer.facts, ...answer.aliases].map((item) => item.card);
     for (const name of new Set(names)) {
       const rows = answer.facts.filter((f) => f.card === name).map(row);

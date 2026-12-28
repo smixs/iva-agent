@@ -5,6 +5,8 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { resolveVaultDir } from "@iva/vault-dir";
 import {
   ALIASES_MAX,
+  FACT_TEXT_HINT,
+  fitsFactText,
   aliasList,
   cardStatuses,
   disappearedLines,
@@ -52,7 +54,7 @@ const factInput = z.object({
   operation: z.literal("fact"),
   type: z.enum(TYPES),
   title: oneLine,
-  text: oneLine,
+  text: oneLine.refine(fitsFactText, FACT_TEXT_HINT),
   description: oneLine.max(500).optional(),
   tags: z.array(oneLine).max(6).default([]),
   aliases: z.array(oneLine.max(80)).max(ALIASES_MAX).default([]),
@@ -91,7 +93,9 @@ const wireInput = z.object({
   text: z
     .string()
     .optional()
-    .describe("fact: факт одной строкой; truth: новый Compiled Truth"),
+    .describe(
+      `fact: одна строка. ${FACT_TEXT_HINT} truth: новый Compiled Truth`,
+    ),
   description: z
     .string()
     .optional()
