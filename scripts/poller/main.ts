@@ -39,10 +39,14 @@ import { tg, reply } from "./transport.ts";
 import { noteDroppedBridgeTasks, scheduleBridgeTask } from "./background.ts";
 import { fastForwardOffset, loadOffset, saveOffset } from "./offset.ts";
 import {
+  admitTelegramBatch,
   admitTelegramUpdate,
   promoteReadyInbox,
+  stageTelegramUpdate,
   TELEGRAM_INBOX_FILE,
   terminalDropLine,
+  type InboxAdmissionResult,
+  type StagedTelegramUpdate,
 } from "./inbox.ts";
 import {
   acquireTelegramProcessLock,
@@ -271,22 +275,141 @@ export async function processTelegramUpdate(
 // и одной строкой журнала: повтор не сделает его понятным, а задержанный offset держит весь
 // вход (16.10.2026, c1: стоп черновика крутил пачку три минуты). Без update_id сдвигать
 // нечего — offset сдвинут следующие апдейты пачки.
+// Апдейт, который вправе забрать control (команда, колбэк, служебный). Такой
+// апдейт сначала закрывает уже принятую пачку: иначе его эффект (например, сброс
+// чата) обгонит запись сообщений, пришедших до него, и эпоха сброса разойдётся.
+function looksLikeControl(update: TelegramQueueUpdate): Promise<boolean> | boolean {
+  if (
+    update.stopped_message_generation !== undefined ||
+    update.managed_bot !== undefined ||
+    update.callback_query !== undefined
+  )
+    return true;
+  const msg = update.message;
+  return msg !== undefined && (msg.text || "").trim().startsWith("/");
+}
+
+type BatchedItemOptions = {
+  /** Метка бота-коллеги: апдейт получает iva_bot_id до политики приёма. */
+  tagImpl?: ((update: TelegramQueueUpdate) => TelegramQueueUpdate) | undefined;
+  handleControlImpl?: typeof handleControl | undefined;
+  admitBatchImpl?:
+    | ((
+        staged: readonly StagedTelegramUpdate[],
+      ) => Promise<InboxAdmissionResult[]>)
+    | undefined;
+  saveOffsetImpl?: ((offset: number) => Promise<void>) | undefined;
+  logImpl?: ((...args: unknown[]) => void) | undefined;
+};
+
+// Пачка сообщений: control проверяется по каждому апдейту в порядке пачки, а
+// приём пишется на диск ОДИН раз на всю пачку (одна загрузка очереди, один
+// атомарный проход с fsync), и offset подтверждается один раз — после записи.
+// Порядок сохраняется: элементы ставятся в очередь в порядке пачки, дубликаты по
+// updateId отсекаются (повтор пачки после сбоя безопасен). Запись упала — не
+// записан ни один элемент, offset остаётся на начале пачки, ingressBlocked.
+export async function processTelegramUpdateBatch(
+  items: readonly TelegramUpdateBatchItem[],
+  offset: number,
+  {
+    tagImpl = (update) => update,
+    handleControlImpl = handleControl,
+    admitBatchImpl = admitTelegramBatch,
+    saveOffsetImpl = saveOffset,
+    logImpl = log,
+  }: BatchedItemOptions = {},
+): Promise<{ offset: number; ingressBlocked: boolean }> {
+  let current = offset;
+  let pending: StagedTelegramUpdate[] = [];
+  const flush = async (): Promise<{
+    offset: number;
+    ingressBlocked: boolean;
+  } | null> => {
+    if (pending.length === 0) return null;
+    const group = pending;
+    pending = [];
+    const results = await admitBatchImpl(group);
+    let failed = false;
+    group.forEach((item, index) => {
+      const result = results[index];
+      if (result === "write-failed") {
+        failed = true;
+        return;
+      }
+      if (result === "unownable")
+        logImpl(`update ${item.update.update_id} has no durable ingress key`);
+      if (result === "terminal-drop")
+        logImpl(terminalDropLine(item.update));
+    });
+    if (failed) return { offset: current, ingressBlocked: true };
+    current = group[group.length - 1]!.update.update_id + 1;
+    await saveOffsetImpl(current);
+    return null;
+  };
+  for (const item of items) {
+    if (!("update" in item)) {
+      const flushed = await flush();
+      if (flushed) return flushed;
+      logImpl("getUpdates: skipped invalid update", JSON.stringify(item.skipped));
+      if (item.updateId === null || item.updateId < current) continue;
+      current = item.updateId + 1;
+      await saveOffsetImpl(current);
+      continue;
+    }
+    const update = tagImpl(item.update);
+    if (looksLikeControl(update)) {
+      const flushed = await flush();
+      if (flushed) return flushed;
+    }
+    const controlResult = await handleControlSafely(update, {
+      handleControlImpl,
+      logImpl,
+    });
+    if (controlResult === "retry") {
+      const flushed = await flush();
+      if (flushed) return flushed;
+      return { offset: current, ingressBlocked: true };
+    }
+    if (controlResult) {
+      const flushed = await flush();
+      if (flushed) return flushed;
+      current = update.update_id + 1;
+      await saveOffsetImpl(current);
+      continue;
+    }
+    pending.push(stageTelegramUpdate(update));
+  }
+  const flushed = await flush();
+  if (flushed) return flushed;
+  return { offset: current, ingressBlocked: false };
+}
+
 export async function processTelegramBatch(
   items: readonly TelegramUpdateBatchItem[],
   offset: number,
   {
-    processImpl = processTelegramUpdate,
+    processImpl,
     saveOffsetImpl = saveOffset,
     logImpl = log,
+    ...batchOptions
   }: {
-    processImpl?: (
-      update: TelegramQueueUpdate,
-      offset: number,
-    ) => Promise<{ offset: number; ingressBlocked: boolean }>;
+    processImpl?:
+      | ((
+          update: TelegramQueueUpdate,
+          offset: number,
+        ) => Promise<{ offset: number; ingressBlocked: boolean }>)
+      | undefined;
     saveOffsetImpl?: (offset: number) => Promise<void>;
     logImpl?: (...args: unknown[]) => void;
-  } = {},
+  } & BatchedItemOptions = {},
 ): Promise<{ offset: number; ingressBlocked: boolean }> {
+  if (processImpl === undefined) {
+    return processTelegramUpdateBatch(items, offset, {
+      ...batchOptions,
+      saveOffsetImpl,
+      logImpl,
+    });
+  }
   let current = offset;
   for (const item of items) {
     if ("update" in item) {
@@ -464,20 +587,17 @@ export async function runBotPollLoop({
   const persistOffset =
     saveOffsetImpl ??
     ((nextOffset: number) => saveOffset(nextOffset, { file: offsetFile }));
-  const processOne =
-    processUpdateImpl ??
-    ((update: TelegramQueueUpdate, currentOffset: number) => {
-      const tagged = tagUpdateWithBot(update, bot);
-      return processTelegramUpdate(tagged, currentOffset, {
-        handleControlImpl: bot.isPrimary
-          ? handleControlImpl
-          : () => Promise.resolve(false),
-        admitImpl: (candidate) =>
-          admitTelegramUpdate(candidate, { bot, colleaguesEnabledImpl }),
-        saveOffsetImpl: persistOffset,
-        logImpl,
-      });
-    });
+  const batchOptions: BatchedItemOptions =
+    processUpdateImpl !== undefined
+      ? {}
+      : {
+          tagImpl: (update) => tagUpdateWithBot(update, bot),
+          handleControlImpl: bot.isPrimary
+            ? handleControlImpl
+            : () => Promise.resolve(false),
+          admitBatchImpl: (staged) =>
+            admitTelegramBatch(staged, { bot, colleaguesEnabledImpl }),
+        };
 
   let offset = initialOffset;
   let initializeOffset = initializeOffsetImpl;
@@ -592,7 +712,10 @@ export async function runBotPollLoop({
     }
     if (items.length === 0) continue;
     const batch = await processTelegramBatch(items, offset, {
-      processImpl: processOne,
+      ...batchOptions,
+      ...(processUpdateImpl === undefined
+        ? {}
+        : { processImpl: processUpdateImpl }),
       saveOffsetImpl: persistOffset,
       logImpl,
     });
@@ -1018,10 +1141,7 @@ export async function main({
       continue;
     }
     const batch = await processTelegramBatch(items, offset, {
-      processImpl: (update, currentOffset) =>
-        processTelegramUpdate(update, currentOffset, {
-          handleControlImpl: primaryControl,
-        }),
+      handleControlImpl: primaryControl,
     });
     offset = batch.offset;
     if (batch.ingressBlocked) await sleep(3000);

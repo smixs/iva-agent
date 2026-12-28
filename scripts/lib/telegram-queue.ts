@@ -516,24 +516,39 @@ function defineQueue(
   });
 }
 
+// Вставка элемента в уже склонированную карту очередей: тот же порядок и та же
+// дедупликация по updateId, что у enqueueItem, но без клона всей карты на каждый
+// элемент — пачка пишется одним клоном и одной атомарной записью.
+function appendQueueItem(
+  queues: Record<string, TelegramQueueItem[]>,
+  chatKey: string,
+  item: TelegramQueueItem,
+): { added: boolean; count: number } {
+  const current = Object.hasOwn(queues, chatKey) ? queues[chatKey] : [];
+  const duplicate = current.some(
+    (candidate) => candidate.updateId === item.updateId,
+  );
+  if (duplicate) {
+    return { added: false, count: current.length };
+  }
+  defineQueue(queues, chatKey, [...current, item]);
+  return { added: true, count: current.length + 1 };
+}
+
 export function enqueueItem(
   document: TelegramQueueDocument,
   chatKey: string,
   item: TelegramQueueItem,
 ): { document: TelegramQueueDocument; added: boolean; count: number } {
   const queues = cloneQueueMap(document.queues);
-  const current = Object.hasOwn(queues, chatKey) ? queues[chatKey] : [];
-  const duplicate = current.some(
-    (candidate) => candidate.updateId === item.updateId,
-  );
-  if (duplicate) {
-    return { document, added: false, count: current.length };
+  const { added, count } = appendQueueItem(queues, chatKey, item);
+  if (!added) {
+    return { document, added: false, count };
   }
-  defineQueue(queues, chatKey, [...current, item]);
   return {
     document: { version: TELEGRAM_QUEUE_VERSION, queues },
     added: true,
-    count: queues[chatKey].length,
+    count,
   };
 }
 
@@ -1084,6 +1099,39 @@ export async function enqueueQueueFile(
     document: result.document,
     quarantined: loaded.quarantined,
   };
+}
+
+// Пачка приёмов за один проход диска: одна загрузка файла, порядок элементов
+// сохранён (каждый следующий видит предыдущий), дубликаты по updateId не
+// добавляются, одна атомарная запись с подтверждённой долговечностью каталога.
+// Если запись не удалась — не записано ничего, повтор пачки идемпотентен.
+export async function enqueueQueueFileBatch(
+  file: string,
+  entries: readonly {
+    chatKey: string;
+    update: unknown;
+    itemFields?: Record<string, unknown>;
+  }[],
+  options: QueueFileOptions = {},
+) {
+  if (entries.length === 0) throw new Error("Telegram queue batch is empty");
+  const loaded = await loadQueueFile(file, options);
+  const queues = cloneQueueMap(loaded.document.queues);
+  const now = options.now?.() ?? Date.now();
+  const added: boolean[] = [];
+  for (const entry of entries) {
+    const item = createQueueItem(
+      entry.update,
+      now,
+      entry.itemFields ?? options.itemFields,
+    );
+    added.push(appendQueueItem(queues, entry.chatKey, item).added);
+  }
+  const document = { version: TELEGRAM_QUEUE_VERSION, queues };
+  // Rewrite duplicate retries too: offset advancement must follow a write whose
+  // file and directory durability were both confirmed in this attempt.
+  await writeQueueFileAtomic(file, document, options);
+  return { document, added, quarantined: loaded.quarantined };
 }
 
 export async function acknowledgeQueueItems(

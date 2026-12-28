@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   acknowledgeQueueItems,
   enqueueQueueFile,
+  enqueueQueueFileBatch,
   isTelegramQueueUpdate,
   loadQueueFile,
   quarantineQueueRecords,
@@ -243,11 +244,65 @@ export function selectReadyInboxBatch(
 
 // Пометка эпохи сброса при постановке: запись, принятая до durable-намерения
 // /new, после успешного сброса не выживает — промоут отбрасывает чужую эпоху.
-const admitFenceFields = (candidate: TelegramQueueUpdate) => {
+const admitFenceFields = (
+  candidate: TelegramQueueUpdate,
+): { itemFields?: Record<string, unknown> } => {
   const key = chatKey(candidate);
   const epoch = key === null ? undefined : resetEpochFor(key);
   return epoch === undefined ? {} : { itemFields: { resetFence: epoch } };
 };
+
+// Снимок полей элемента очереди делается в МОМЕНТ ПРИЁМА апдейта, а не в момент
+// записи пачки на диск: сброс чата мог случиться между ними, и апдейт, пришедший
+// до сброса, обязан нести старую эпоху — иначе сброс его не отбросит.
+export type StagedTelegramUpdate = {
+  update: TelegramQueueUpdate;
+  itemFields?: Record<string, unknown>;
+};
+
+export function stageTelegramUpdate(
+  update: TelegramQueueUpdate,
+): StagedTelegramUpdate {
+  return { update, itemFields: admitFenceFields(update).itemFields };
+}
+
+type AdmissionContext = {
+  allowedUserIds: ReadonlySet<string>;
+  effectiveBotUsername: unknown;
+  trustedLocal: boolean;
+  colleaguesEnabled: boolean;
+  isColleagueUpdate: boolean;
+  peerBotIds: ReadonlySet<string> | undefined;
+  receiverBotId: string | null;
+};
+
+type AdmissionDecision =
+  | { action: "own"; key: string }
+  | { action: "terminal-drop" | "unownable" };
+
+// Одна и та же политика приёма для одиночного апдейта и для пачки.
+function decideTaggedAdmission(
+  tagged: TelegramQueueUpdate,
+  ctx: AdmissionContext,
+): AdmissionDecision {
+  if (!ctx.trustedLocal && ctx.isColleagueUpdate && !ctx.colleaguesEnabled) {
+    return { action: "terminal-drop" };
+  }
+  if (ctx.trustedLocal) {
+    const key = inboxKeyFor(tagged);
+    return key === null ? { action: "unownable" } : { action: "own", key };
+  }
+  return admissionPolicy(
+    tagged,
+    ctx.allowedUserIds,
+    ctx.effectiveBotUsername,
+    {
+      colleaguesEnabled: ctx.colleaguesEnabled,
+      peerBotIds: ctx.peerBotIds,
+      receiverBotId: ctx.receiverBotId,
+    },
+  );
+}
 
 export async function admitTelegramUpdate(
   update: TelegramQueueUpdate,
@@ -285,29 +340,20 @@ export async function admitTelegramUpdate(
 ): Promise<InboxAdmissionResult> {
   const tagged = bot ? tagUpdateWithBot(update, bot) : update;
   const colleaguesEnabled = colleaguesEnabledImpl();
-  const isColleagueUpdate =
-    (bot !== undefined && !bot.isPrimary) || botIdFromUpdate(tagged) !== null;
-  if (!trustedLocal && isColleagueUpdate && !colleaguesEnabled) {
-    traceBridgeAdmission(tagged, "terminal-drop");
-    return "terminal-drop";
-  }
-  const effectiveBotUsername = bot?.username ?? botUsername;
-  const receiverBotId =
-    bot?.botId ??
-    botIdFromUpdate(tagged) ??
-    resolveTelegramBot(null)?.botId ??
-    null;
-  const peerBotIds = colleaguesEnabled ? peerBotIdsImpl() : undefined;
-  const trustedKey = trustedLocal ? inboxKeyFor(tagged) : null;
-  const decision = trustedLocal
-    ? trustedKey === null
-      ? { action: "unownable" as const }
-      : { action: "own" as const, key: trustedKey }
-    : admissionPolicy(tagged, allowedUserIds, effectiveBotUsername, {
-        colleaguesEnabled,
-        peerBotIds,
-        receiverBotId,
-      });
+  const decision = decideTaggedAdmission(tagged, {
+    allowedUserIds,
+    effectiveBotUsername: bot?.username ?? botUsername,
+    trustedLocal,
+    colleaguesEnabled,
+    isColleagueUpdate:
+      (bot !== undefined && !bot.isPrimary) || botIdFromUpdate(tagged) !== null,
+    peerBotIds: colleaguesEnabled ? peerBotIdsImpl() : undefined,
+    receiverBotId:
+      bot?.botId ??
+      botIdFromUpdate(tagged) ??
+      resolveTelegramBot(null)?.botId ??
+      null,
+  });
   // Trace: мост принял апдейт или отбросил его своей политикой — первое звено цепочки
   // хода, и пишется оно из ПРОЦЕССА МОСТА в тот же дневной файл (ADR-0010).
   if (decision.action !== "own") {
@@ -324,6 +370,105 @@ export async function admitTelegramUpdate(
     traceBridgeAdmission(tagged, "write-failed");
     return "write-failed";
   }
+}
+
+// Приём пачки апдейтов: политика и снимок эпохи — по каждому апдейту в порядке
+// пачки, запись в очередь — одна на всю пачку (одна загрузка файла, один
+// атомарный проход диска). Trace "owned" выдаётся только после того, как запись
+// подтверждена: до этого момента апдейт не durable. Если запись пачки не удалась,
+// не записан ни один её элемент — каждый получает "write-failed", offset не
+// двигается, повтор пачки безопасен (дубликаты по updateId отсекаются).
+export type BatchEnqueueEntry = {
+  key: string;
+  candidate: TelegramQueueUpdate;
+  itemFields?: Record<string, unknown>;
+};
+
+export async function admitTelegramBatch(
+  staged: readonly StagedTelegramUpdate[],
+  {
+    allowedUserIds = ALLOWED,
+    botUsername = BOT_USERNAME,
+    bot,
+    trustedLocal = false,
+    colleaguesEnabledImpl = () =>
+      isColleaguesEnabled(join(DATA_DIR, "settings.json")),
+    peerBotIdsImpl = () => configuredTelegramBotIds(),
+    enqueueBatchImpl = (entries: readonly BatchEnqueueEntry[]) =>
+      enqueueQueueFileBatch(
+        TELEGRAM_INBOX_FILE,
+        entries.map((entry) => ({
+          chatKey: entry.key,
+          update: entry.candidate,
+          itemFields: entry.itemFields,
+        })),
+        { strict: true },
+      ),
+    logImpl = log,
+  }: {
+    allowedUserIds?: ReadonlySet<string>;
+    botUsername?: unknown;
+    bot?: Pick<TelegramBotConfig, "botId" | "username" | "isPrimary">;
+    trustedLocal?: boolean;
+    colleaguesEnabledImpl?: () => boolean;
+    peerBotIdsImpl?: () => ReadonlySet<string>;
+    enqueueBatchImpl?: (entries: readonly BatchEnqueueEntry[]) => Promise<unknown>;
+    logImpl?: (...parts: unknown[]) => void;
+  } = {},
+): Promise<InboxAdmissionResult[]> {
+  const colleaguesEnabled = colleaguesEnabledImpl();
+  const peerBotIds = colleaguesEnabled ? peerBotIdsImpl() : undefined;
+  const results: InboxAdmissionResult[] = [];
+  const owned: { index: number; entry: BatchEnqueueEntry }[] = [];
+  staged.forEach((item, index) => {
+    const tagged = bot ? tagUpdateWithBot(item.update, bot) : item.update;
+    const decision = decideTaggedAdmission(tagged, {
+      allowedUserIds,
+      effectiveBotUsername: bot?.username ?? botUsername,
+      trustedLocal,
+      colleaguesEnabled,
+      isColleagueUpdate:
+        (bot !== undefined && !bot.isPrimary) || botIdFromUpdate(tagged) !== null,
+      peerBotIds,
+      receiverBotId:
+        bot?.botId ??
+        botIdFromUpdate(tagged) ??
+        resolveTelegramBot(null)?.botId ??
+        null,
+    });
+    if (decision.action !== "own") {
+      traceBridgeAdmission(tagged, decision.action);
+      results[index] = decision.action;
+      return;
+    }
+    owned.push({
+      index,
+      entry: { key: decision.key, candidate: tagged, itemFields: item.itemFields },
+    });
+  });
+  if (owned.length === 0) return results;
+  try {
+    await enqueueBatchImpl(owned.map(({ entry }) => entry));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const ids = owned.map(({ entry }) => entry.candidate.update_id);
+    logImpl(
+      ids.length === 1
+        ? `inbox write failed for update ${ids[0]}:`
+        : `inbox write failed for updates ${ids[0]}..${ids[ids.length - 1]} (${ids.length}):`,
+      message,
+    );
+    for (const { index, entry } of owned) {
+      traceBridgeAdmission(entry.candidate, "write-failed");
+      results[index] = "write-failed";
+    }
+    return results;
+  }
+  for (const { index, entry } of owned) {
+    traceBridgeAdmission(entry.candidate, "owned");
+    results[index] = "owned";
+  }
+  return results;
 }
 
 // inbox-ключ → ключ чата: «chat:thread:from» → «chat:thread»,

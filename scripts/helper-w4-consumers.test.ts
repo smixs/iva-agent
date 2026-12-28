@@ -260,7 +260,7 @@ test("seeded property: only the complete session/turn pair with a nonempty reply
     { seed, numRuns: 30 },
   );
 });
-test("Bridge attempts one ordinary ingress per newly finished id and keeps lost events visible", async () => {
+test("Bridge retries a failed ingress for a newly finished id and confirms once", async () => {
   await fresh();
   const row = await add();
   const scan = createHelperOutcomeScan();
@@ -271,11 +271,13 @@ test("Bridge attempts one ordinary ingress per newly finished id and keeps lost 
     updates.push(update);
     return "write-failed";
   });
+  // Запись не подтверждена — уведомление не потеряно, следующий проход повторяет.
+  assert.equal(updates.length, 1);
   await scan(async (update) => {
     updates.push(update);
     return "owned";
   });
-  assert.equal(updates.length, 1);
+  assert.equal(updates.length, 2);
   const u = updates[0] as {
     update_id: number;
     message: { from: { id: number }; date: number; text: string };
@@ -299,7 +301,7 @@ test("Bridge attempts one ordinary ingress per newly finished id and keeps lost 
     updates.push(update);
     return "owned";
   });
-  assert.equal(updates.length, 1);
+  assert.equal(updates.length, 2);
 });
 
 for (const mode of ["queue", "steer"] as const)
