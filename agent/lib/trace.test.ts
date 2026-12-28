@@ -4,11 +4,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -163,6 +165,57 @@ void test("тумблер captureContent читается из settings.json Р�
     message: "текст",
   });
 });
+
+void test("тумблер captureContent: запись того же размера в том же тике видна сразу", () => {
+  const dir = world();
+  const file = join(dir, "settings.json");
+  // Тумблер читается на КАЖДУЮ строку журнала, и кэш по снимку файла (mtime нс + размер
+  // + inode) здесь врал бы: новая настройка того же размера в том же шаге часов ФС не
+  // меняет ни одного поля снимка. Худший случай — запись на месте.
+  const off = JSON.stringify({ captureContent: false, pad: "aa" });
+  const on = JSON.stringify({ captureContent: true, pad: "bbb" });
+  assert.equal(Buffer.byteLength(on), Buffer.byteLength(off));
+  writeFileSync(file, off);
+  assert.equal(trace.captureContentEnabled(dir), false);
+  writeFileSync(file, on);
+  assert.equal(trace.captureContentEnabled(dir), true);
+
+  // Атомарная замена (tmp + rename), как пишет settings.ts.
+  writeFileSync(file, off);
+  assert.equal(trace.captureContentEnabled(dir), false);
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, on);
+  renameSync(tmp, file);
+  assert.equal(trace.captureContentEnabled(dir), true);
+
+  // Файл исчез ПОСЛЕ false — тумблер возвращается к умолчанию (включён), а не к
+  // прежнему значению: проверка удаления иначе прошла бы и с залипшим true.
+  writeFileSync(file, off);
+  assert.equal(trace.captureContentEnabled(dir), false);
+  rmSync(file);
+  assert.equal(trace.captureContentEnabled(dir), true);
+});
+
+void test(
+  "тумблер captureContent: нечитаемый settings.json и возврат прав не залипают",
+  (t) => {
+    if (process.getuid?.() === 0) {
+      t.skip("root читает любой файл");
+      return;
+    }
+    const dir = world();
+    const file = join(dir, "settings.json");
+    const off = JSON.stringify({ captureContent: false });
+    writeFileSync(file, off);
+    assert.equal(trace.captureContentEnabled(dir), false);
+    chmodSync(file, 0o000);
+    t.after(() => chmodSync(file, 0o600));
+    // Нечитаемый файл — как отсутствие настроек: тумблер по умолчанию включён.
+    assert.equal(trace.captureContentEnabled(dir), true);
+    chmodSync(file, 0o600);
+    assert.equal(trace.captureContentEnabled(dir), false);
+  },
+);
 
 void test("журнал не создаёт каталог данных там, где его нет", () => {
   const absent = join(root, "no-install", "data");

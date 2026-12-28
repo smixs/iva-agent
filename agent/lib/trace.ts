@@ -111,16 +111,31 @@ export function traceFilePath(day: string, dir: string = dataDir()): string {
 // БЕЗ --env-file, поэтому ASSISTANT_TIMEZONE в его process.env не приходит вовсе — CLI
 // читает .env сам (scripts/cli/runtime.ts) и передаёт пояс сюда. Иначе `iva trace tail`
 // следил бы за файлом чужого дня.
+// Форматтер дня рождается один раз на пояс: создание Intl.DateTimeFormat стоит ~128 мкс,
+// а зовут его на КАЖДУЮ строку журнала (10 тыс. строк в сутки). Ключ — уже разрешённый
+// канонический пояс, множество ключей ограничено самой базой поясов.
+const dayFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function dayFormatter(timeZone: string | undefined): Intl.DateTimeFormat {
+  const zone = resolveTimeZone(timeZone);
+  let formatter = dayFormatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    dayFormatters.set(zone, formatter);
+  }
+  return formatter;
+}
+
 export function traceDay(
   now: Date = new Date(),
   timeZone: string | undefined = process.env.ASSISTANT_TIMEZONE,
 ): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: resolveTimeZone(timeZone),
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
+  return dayFormatter(timeZone).format(now);
 }
 
 /**
@@ -129,6 +144,12 @@ export function traceDay(
  * записи (агент, мост и тесты живут в разных каталогах) — иначе тумблер и журнал
  * разъехались бы по разным установкам.
  */
+// Тумблер читается на КАЖДУЮ строку журнала, и это осознанно: чтение settings.json —
+// ~10 мкс, а кэш по снимку файла (mtime нс + размер + inode) врёт на записи того же
+// размера в том же шаге часов ФС. Цена ошибки несимметрична: лишнее чтение стоит
+// микросекунды, а пропущенный `captureContent: false` — записанный в журнал текст,
+// которого владелец не хотел. Права и содержимое при этом всегда свежие: chmod и
+// восстановление доступа видны сразу.
 export function captureContentEnabled(dir: string = dataDir()): boolean {
   return readSettings(join(dir, "settings.json")).captureContent !== false;
 }

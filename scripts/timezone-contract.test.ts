@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import fc from "fast-check";
 
 import { localStamp } from "#lib/vault-daily.ts";
+import { traceDay } from "#lib/trace.ts";
 import { resolveTimeZone as resolveAuthoredTimeZone } from "@iva/timezone";
 import { resolveTimeZone as resolveOperationalTimeZone } from "../packages/timezone/index.ts";
 
@@ -42,6 +43,28 @@ test("R1 PBT: arbitrary strings always resolve to a valid timezone", () => {
     }),
     { seed: 18801, numRuns: 1_000 },
   );
+});
+
+test("R1: кэш поясов не подменяет один пояс другим и переживает переполнение", () => {
+  // validateTimeZone кэширует разбор пояса (Intl.DateTimeFormat ~50 мкс на каждый вызов,
+  // а resolveTimeZone зовут на каждую строку журнала). Ключ — строка входа, поэтому
+  // разные пояса обязаны остаться разными, а потолок кэша — не ломать известные.
+  assert.equal(
+    traceDay(new Date(0), "Asia/Tashkent"),
+    "1970-01-01",
+    "Ташкент (UTC+6) в полночь эпохи ещё первое января",
+  );
+  assert.equal(
+    traceDay(new Date(0), "America/Los_Angeles"),
+    "1969-12-31",
+    "Лос-Анджелес (UTC-8) в полночь эпохи ещё тридцать первое декабря",
+  );
+  assert.equal(traceDay(new Date(0), "Asia/Tashkent"), "1970-01-01");
+  // Больше потолка кэша (64) разных значений: кэш чистится целиком, ответы те же.
+  for (let i = 0; i < 200; i += 1)
+    assert.equal(resolveOperationalTimeZone(`Неизвестный/Пояс-${i}`), "UTC");
+  assert.equal(resolveOperationalTimeZone("europe/moscow"), "Europe/Moscow");
+  assert.equal(resolveOperationalTimeZone("US/Pacific"), "America/Los_Angeles");
 });
 
 test("R1: an invalid setting cannot crash an authored Intl consumer", (t) => {
