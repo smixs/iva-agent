@@ -144,46 +144,14 @@ export function traceDay(
  * записи (агент, мост и тесты живут в разных каталогах) — иначе тумблер и журнал
  * разъехались бы по разным установкам.
  */
-// Тумблер спрашивают на каждую строку журнала, а settings.json меняется кнопкой в /menu
-// (атомарно: tmp + rename). Кэш по снимку файла — mtime в наносекундах, размер, inode:
-// неизменный файл не читается и не разбирается, а новая запись настроек меняет inode,
-// поэтому переключение видно сразу, без рестарта.
-interface CaptureSetting {
-  mtimeNs: bigint;
-  size: bigint;
-  ino: bigint;
-  enabled: boolean;
-}
-
-const captureCache = new Map<string, CaptureSetting>();
-
+// Тумблер читается на КАЖДУЮ строку журнала, и это осознанно: чтение settings.json —
+// ~10 мкс, а кэш по снимку файла (mtime нс + размер + inode) врёт на записи того же
+// размера в том же шаге часов ФС. Цена ошибки несимметрична: лишнее чтение стоит
+// микросекунды, а пропущенный `captureContent: false` — записанный в журнал текст,
+// которого владелец не хотел. Права и содержимое при этом всегда свежие: chmod и
+// восстановление доступа видны сразу.
 export function captureContentEnabled(dir: string = dataDir()): boolean {
-  const file = join(dir, "settings.json");
-  let stats;
-  try {
-    stats = statSync(file, { bigint: true });
-  } catch {
-    // Файла нет (или он не читается) — как и readSettings, считаем настройки пустыми:
-    // тумблер по умолчанию включён. Снимок сбрасываем, чтобы не отдать прежнее значение.
-    captureCache.delete(file);
-    return true;
-  }
-  const cached = captureCache.get(file);
-  if (
-    cached &&
-    cached.mtimeNs === stats.mtimeNs &&
-    cached.size === stats.size &&
-    cached.ino === stats.ino
-  )
-    return cached.enabled;
-  const enabled = readSettings(file).captureContent !== false;
-  captureCache.set(file, {
-    mtimeNs: stats.mtimeNs,
-    size: stats.size,
-    ino: stats.ino,
-    enabled,
-  });
-  return enabled;
+  return readSettings(join(dir, "settings.json")).captureContent !== false;
 }
 
 // Обрезка строки по потолку с явной пометкой. Пара суррогатов пополам не режется:
