@@ -11,6 +11,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -603,4 +604,167 @@ test("a plugin's own complaint is logged once per process, not once per turn", a
   const second = await live(data);
   assert.deepEqual(Object.keys(second.skills), ["good"]);
   assert.deepEqual(second.log, []);
+});
+
+test("an unchanged tree on the next turn is served from the cache", async () => {
+  const data = await liveWorld([], (dir) => {
+    write(
+      dir,
+      "custom/agent/skills/own.md",
+      "---\ndescription: Mine.\n---\n\nBody.\n",
+    );
+    write(
+      dir,
+      "custom/agent/skills/pack/SKILL.md",
+      "---\ndescription: Pack.\n---\n\nBody.\n",
+    );
+    write(dir, "custom/agent/skills/pack/references/a.md", "# a\n");
+  });
+
+  const first = await live(data);
+  assert.deepEqual(Object.keys(first.skills).sort(), ["own", "pack"]);
+  const second = await live(data);
+  assert.deepEqual(Object.keys(second.skills).sort(), ["own", "pack"]);
+  assert.equal(
+    second.skills,
+    first.skills,
+    "the same tree must come back as the same parsed map, not a fresh read",
+  );
+});
+
+test("a skill written between turns is picked up on the next turn", async () => {
+  const data = await liveWorld([], (dir) => {
+    write(
+      dir,
+      "custom/agent/skills/own.md",
+      "---\ndescription: Mine.\n---\n\nBody.\n",
+    );
+  });
+
+  const first = await live(data);
+  assert.deepEqual(Object.keys(first.skills), ["own"]);
+
+  write(
+    data,
+    "custom/agent/skills/fresh.md",
+    "---\ndescription: Fresh.\n---\n\nBody.\n",
+  );
+
+  const second = await live(data);
+  assert.deepEqual(Object.keys(second.skills).sort(), ["fresh", "own"]);
+  assert.equal(second.skills.fresh.description, "Fresh.");
+  assert.notEqual(second.skills, first.skills);
+});
+
+test("an edited skill file is re-read even when its size did not change", async () => {
+  const data = await liveWorld([], (dir) => {
+    write(
+      dir,
+      "custom/agent/skills/pack/SKILL.md",
+      "---\ndescription: One.\n---\n\nBody.\n",
+    );
+    write(dir, "custom/agent/skills/pack/references/a.md", "aaaa\n");
+  });
+
+  const first = await live(data);
+  assert.equal(first.skills.pack.description, "One.");
+
+  // Тот же размер байт в байт: подхватить правку может только mtime.
+  write(
+    data,
+    "custom/agent/skills/pack/SKILL.md",
+    "---\ndescription: Two.\n---\n\nBody.\n",
+  );
+  write(data, "custom/agent/skills/pack/references/a.md", "bbbb\n");
+  const later = new Date(Date.now() + 5000);
+  for (const path of [
+    "custom/agent/skills/pack/SKILL.md",
+    "custom/agent/skills/pack/references/a.md",
+  ])
+    utimesSync(join(data, path), later, later);
+
+  const second = await live(data);
+  assert.equal(second.skills.pack.description, "Two.");
+  const sibling = second.skills.pack.files?.["references/a.md"];
+  assert.ok(sibling, "the sibling file of the package must still be there");
+  assert.equal(
+    new TextDecoder().decode(sibling),
+    "bbbb\n",
+    "an edited sibling file must be re-read too, not served stale",
+  );
+});
+
+test("a deleted skill disappears on the next turn", async () => {
+  const data = await liveWorld([], (dir) => {
+    write(
+      dir,
+      "custom/agent/skills/own.md",
+      "---\ndescription: Mine.\n---\n\nBody.\n",
+    );
+    write(
+      dir,
+      "custom/agent/skills/gone.md",
+      "---\ndescription: Gone.\n---\n\nBody.\n",
+    );
+  });
+
+  const first = await live(data);
+  assert.deepEqual(Object.keys(first.skills).sort(), ["gone", "own"]);
+
+  rmSync(join(data, "custom/agent/skills/gone.md"));
+
+  const second = await live(data);
+  assert.deepEqual(Object.keys(second.skills), ["own"]);
+});
+
+test("a plugin enabled after a cached turn brings its skills on the next turn", async () => {
+  const data = await liveWorld([], (dir) => {
+    write(
+      dir,
+      "custom/agent/skills/own.md",
+      "---\ndescription: Mine.\n---\n\nBody.\n",
+    );
+  });
+
+  const first = await live(data);
+  assert.deepEqual(Object.keys(first.skills), ["own"]);
+
+  write(
+    data,
+    "custom/plugins/trace/skills/viewer/SKILL.md",
+    "---\nname: viewer\ndescription: Show one turn.\n---\n\nBody.\n",
+  );
+  await writePluginsState(data, {
+    marketplaces: [],
+    plugins: [pluginEntry("trace")],
+  });
+
+  const second = await live(data);
+  assert.deepEqual(Object.keys(second.skills).sort(), ["own", "viewer"]);
+
+  // Правка скилла плагина тоже видна на следующем ходу.
+  write(
+    data,
+    "custom/plugins/trace/skills/viewer/SKILL.md",
+    "---\nname: viewer\ndescription: Show two turns.\n---\n\nBody.\n",
+  );
+  const third = await live(data);
+  assert.equal(third.skills.viewer.description, "Show two turns.");
+});
+
+test("a skills directory created after an empty turn is read on the next turn", async () => {
+  const data = await liveWorld([], () => {});
+
+  const first = await live(data);
+  assert.deepEqual(Object.keys(first.skills), []);
+
+  write(
+    data,
+    "custom/agent/skills/late.md",
+    "---\ndescription: Late.\n---\n\nBody.\n",
+  );
+
+  const second = await live(data);
+  assert.deepEqual(Object.keys(second.skills), ["late"]);
+  assert.equal(second.skills.late.description, "Late.");
 });

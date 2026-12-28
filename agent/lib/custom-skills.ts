@@ -15,6 +15,7 @@
 // скиллов сразу (eve ловит его и пропускает резолвер целиком). Битая запись пропускается
 // одной строкой в лог, остальные скиллы отдаются.
 import type { Dirent } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { dataDir } from "./data-dir.ts";
@@ -324,6 +325,68 @@ export async function readCustomSkills(
 let damagedStateReported = false;
 const reportedDiagnostics = new Set<string>();
 
+// Кэш разобранных живых скиллов на жизнь процесса. Ход читает скиллы на каждом
+// `turn.started`, а на диске владельца это тысячи соседних файлов пакетов (замер:
+// 2336 файлов, 25.5 МБ, ~0.4 с на ход — больше половины подготовки хода). Ключ
+// кэша — отпечаток дерева (список записей + путь, mtime в нс, размер и inode каждого
+// файла): правка любого файла, новый или удалённый скилл меняют отпечаток, и
+// следующий ход читает диск заново. Цена попадания — readdir + stat на файл, без
+// чтения тел.
+type LiveSkillsCache = {
+  readonly stamp: string;
+  readonly skills: Record<string, CustomSkill>;
+};
+let liveCache: LiveSkillsCache | null = null;
+
+/**
+ * Отпечаток деревьев: по строке на запись (относительный путь, mtime в наносекундах,
+ * размер, inode), плюс отдельная метка на сам корень. stat идёт за симлинком — цель
+ * симлинка меняется, отпечаток тоже. Никогда не кидает: нечитаемое дерево даёт метку
+ * ошибки, а не исключение на горячем пути хода.
+ *
+ * Синхронно и намеренно: замер на диске владельца (2336 файлов) — 32 мс против 106 мс
+ * у обещаний (на каждый файл свой тик пула libuv), а сам вызов стоит в начале хода,
+ * где событийный цикл всё равно ждёт этот результат.
+ */
+function skillsStamp(roots: readonly string[]): string {
+  const lines: string[] = [];
+  for (const root of roots) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(root, { recursive: true, withFileTypes: true });
+    } catch (error) {
+      lines.push(`${root}\t${code(error) ?? "ERR"}`);
+      continue;
+    }
+    lines.push(`${root}\tDIR`);
+    const rows: string[] = [];
+    for (const entry of entries) {
+      // Каталог сам по себе в отпечаток не идёт: появление, удаление и переименование
+      // записи и так меняет список ниже, а правка содержимого меняет mtime файла.
+      if (entry.isDirectory()) continue;
+      const absolute = join(entry.parentPath, entry.name);
+      try {
+        const target = statSync(absolute, {
+          bigint: true,
+          throwIfNoEntry: false,
+        });
+        if (target === undefined) {
+          rows.push(`${relative(root, absolute)}\tENOENT`);
+          continue;
+        }
+        rows.push(
+          `${relative(root, absolute)}\t${target.mtimeNs}\t${target.size}\t${target.ino}`,
+        );
+      } catch (error) {
+        rows.push(`${relative(root, absolute)}\t${code(error) ?? "ERR"}`);
+      }
+    }
+    rows.sort();
+    lines.push(...rows);
+  }
+  return lines.join("\n");
+}
+
 /**
  * Все скиллы, которые агент видит с диска на этом ходу: свой Custom layer плюс
  * `skills/` ВКЛЮЧЁННЫХ плагинов (ADR-0009). Сборка и рестарт не нужны — поставил
@@ -348,16 +411,26 @@ export async function readLiveSkills(
   log: (line: string) => void = console.error,
 ): Promise<Record<string, CustomSkill>> {
   const data = dataDir();
-  const own = await readCustomSkills(customSkillsDir(), log);
   const { state, damaged } = await readPluginsStateSafe(data);
   if (damaged && !damagedStateReported) {
     damagedStateReported = true;
     log(`[skills] plugins are not loaded: ${damaged.message}`);
   }
+  const plugins = enabledPlugins(state);
+
+  // Отпечаток дерева скиллов: если он тот же, что на прошлом ходу, содержимое
+  // файлов не читается вовсе — отдаётся разобранный результат прошлого хода.
+  const stamp = skillsStamp([
+    customSkillsDir(),
+    ...plugins.map((plugin) => join(pluginRoot(data, plugin.name), "skills")),
+  ]);
+  if (liveCache !== null && liveCache.stamp === stamp) return liveCache.skills;
+
+  const own = await readCustomSkills(customSkillsDir(), log);
 
   const skills: Record<string, CustomSkill> = { ...own };
   const owner = new Map<string, string>();
-  for (const plugin of enabledPlugins(state)) {
+  for (const plugin of plugins) {
     const root = pluginRoot(data, plugin.name);
     const listing = await listPluginSkills(root);
     for (const line of listing.diagnostics) {
@@ -392,5 +465,6 @@ export async function readLiveSkills(
       if (skill) skills[ref.name] = skill;
     }
   }
+  liveCache = { stamp, skills };
   return skills;
 }
