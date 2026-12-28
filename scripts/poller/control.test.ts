@@ -2483,7 +2483,7 @@ test("single choice claims before await, emits only the winner and leaves the ne
 });
 
 test("single choice keeps the winning update admissible after reload and write-failed, even with no buttons in the new snapshot", async () => {
-  const { deps, edits, result } = tapDeps();
+  const { deps, edits, result, acks } = tapDeps();
   result.edit = false;
   const { processTelegramUpdate } = mainModule as MainModule;
   const offsets: number[] = [];
@@ -2521,40 +2521,98 @@ test("single choice keeps the winning update admissible after reload and write-f
     offset: 6005,
     ingressBlocked: false,
   });
-  const stale = modelTap(6005, 6013, singleNo, singleRich);
+  const stale = modelTap(6005, 6013, singleNo, { date: 0 });
   assert.deepEqual(await processTelegramUpdate(stale, 6005, retryDeps), {
     offset: 6006,
     ingressBlocked: false,
   });
   assert.equal(stale.message, undefined);
+  assert.deepEqual(acks.at(-1), ["cq-6005", "Уже выбрано"]);
   assert.deepEqual(offsets, [6005, 6006]);
   assert.deepEqual(admitted, [singleYes.slice("iva_choice:".length)]);
 });
 
-test("single choice rejects a callback not in its row without reserving it", async () => {
-  const { deps, edits } = tapDeps();
-  const invalid = modelTap(6006, 6014, "iva_choice:Choose Monday", singleRich);
-  assert.equal(await handleControl(invalid, deps), true);
-  assert.equal(invalid.message, undefined);
-  assert.equal(edits.length, 0);
-  assert.equal(
-    await handleControl(modelTap(6007, 6014, singleNo, singleRich), deps),
-    false,
-  );
+test("single choice reports unavailable snapshots without admitting, editing or reserving them", async (t) => {
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    ["callback not in row", singleRich, "iva_choice:Choose Monday"],
+    ["invalid data", singleRich, "iva_choice: "],
+    ["malformed blocks", { rich_message: { blocks: {} } }, singleYes],
+    ["no rich snapshot", {}, singleYes],
+    [
+      "classic keyboard",
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: "Enable", callback_data: singleYes }]],
+        },
+      },
+      singleYes,
+    ],
+    ["inaccessible message", { date: 0 }, singleYes],
+    [
+      "row already removed",
+      { rich_message: { blocks: singleMarked } },
+      singleYes,
+    ],
+    [
+      "mixed row",
+      {
+        rich_message: {
+          blocks: [
+            {
+              type: "buttons",
+              buttons: [
+                { text: "Enable", callback_data: singleYes },
+                { text: "Ordinary", callback_data: "Ordinary" },
+              ],
+            },
+          ],
+        },
+      },
+      singleYes,
+    ],
+  ];
+  for (const [index, [name, message, data]] of cases.entries()) {
+    await t.test(name, async () => {
+      const messageId = 6020 + index;
+      const updateId = 6100 + index * 2;
+      const { deps, acks, edits, scheduled } = tapDeps();
+      const invalid = modelTap(updateId, messageId, data, message);
+      assert.equal(await handleControl(invalid, deps), true);
+      assert.equal(invalid.message, undefined);
+      assert.deepEqual(acks, [[`cq-${updateId}`, "Этот выбор недоступен"]]);
+      assert.deepEqual(edits, []);
+      assert.deepEqual(scheduled, []);
+      assert.equal(
+        await handleControl(
+          modelTap(updateId + 1, messageId, singleNo, singleRich),
+          deps,
+        ),
+        false,
+      );
+    });
+  }
 });
 
 test("single choice is private and allowlisted", async () => {
-  const { deps, edits } = tapDeps();
+  const { deps, edits, acks } = tapDeps();
   const stranger = modelTap(6008, 6015, singleYes, singleRich);
   Object.assign(stranger.callback_query as object, { from: { id: 99 } });
-  const group = modelTap(6009, 6015, singleYes, {
-    ...singleRich,
-    chat: { id: -7, type: "group" },
-  });
-  for (const update of [stranger, group]) {
+  const groupSnapshot = { ...singleRich, chat: { id: -7, type: "group" } };
+  const group = modelTap(6009, 6015, singleYes, groupSnapshot);
+  const strangerInGroup = modelTap(6011, 6015, singleYes, groupSnapshot);
+  Object.assign(strangerInGroup.callback_query as object, { from: { id: 99 } });
+  for (const update of [stranger, group, strangerInGroup]) {
     assert.equal(await handleControl(update, deps), true);
     assert.equal(update.message, undefined);
   }
+  assert.deepEqual(acks, [
+    ["cq-6008", undefined],
+    [
+      "cq-6009",
+      "Открой личный чат со мной, чтобы использовать это управление.",
+    ],
+    ["cq-6011", undefined],
+  ]);
   assert.deepEqual(edits, []);
   assert.equal(
     await handleControl(modelTap(6010, 6015, singleNo, singleRich), deps),

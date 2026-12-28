@@ -1032,28 +1032,57 @@ async function handleOwnerTap({ update, callback, io }: CallbackContext) {
   return false;
 }
 
+// A rejected single-choice tap must never fall back to an ordinary button tap.
+async function declineSingleChoice(
+  callback: ControlCallbackQuery,
+  io: ControlIo,
+  reason:
+    | "invalid-data"
+    | "invalid-envelope"
+    | "unavailable-rich-blocks"
+    | "invalid-row",
+): Promise<true> {
+  log("single choice tap ignored:", reason);
+  await io
+    .ackImpl(
+      callback.id,
+      tr("This choice is unavailable", "Этот выбор недоступен"),
+    )
+    .catch(() => {});
+  return true;
+}
+
 async function handleSingleChoiceTap({
   update,
   callback,
   io,
 }: CallbackContext): Promise<ControlResult> {
   const target = ownerPrivateMessage(callback);
+  if (!target || !BOT_USER_ID) {
+    await io
+      .ackImpl(
+        callback.id,
+        tapGroupHint(isTrustedSender(callback.from), callbackChat(callback)),
+      )
+      .catch(() => {});
+    return true;
+  }
   const text = singleChoiceText(callback.data);
   const next = { ...update };
   if (
-    !target ||
-    !BOT_USER_ID ||
     text === null ||
     !applyTelegramButtonTap(next, callback, undefined, text)
   ) {
-    await io.ackImpl(callback.id).catch(() => {});
-    return true;
+    return declineSingleChoice(
+      callback,
+      io,
+      text === null ? "invalid-data" : "invalid-envelope",
+    );
   }
   const snapshot = tapTree(callback.message);
-  const edit =
-    snapshot?.rich && Array.isArray(snapshot.tree)
-      ? singleChoiceEdit(snapshot.tree, callback.data)
-      : null;
+  const richBlocks =
+    snapshot?.rich && Array.isArray(snapshot.tree) ? snapshot.tree : null;
+  const edit = richBlocks ? singleChoiceEdit(richBlocks, callback.data) : null;
   const { chatId, messageId } = target;
   let claim: ReturnType<typeof singleChoiceClaim>;
   try {
@@ -1070,13 +1099,15 @@ async function handleSingleChoiceTap({
     log("single choice claim failed:", errorMessage(error));
     return "retry";
   }
-  if (claim !== "winner") {
-    await io
-      .ackImpl(
-        callback.id,
-        claim === "repeat" ? alreadyChosenText() : undefined,
-      )
-      .catch(() => {});
+  if (claim === "not-a-choice") {
+    return declineSingleChoice(
+      callback,
+      io,
+      richBlocks ? "invalid-row" : "unavailable-rich-blocks",
+    );
+  }
+  if (claim === "repeat") {
+    await io.ackImpl(callback.id, alreadyChosenText()).catch(() => {});
     return true;
   }
   update.message = next.message;

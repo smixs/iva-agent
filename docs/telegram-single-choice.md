@@ -21,8 +21,11 @@ Only the first valid tap becomes a reply, with the prefix removed. The Bridge
 replaces the choice row with text and marks the chosen label with ✅. If Telegram
 rejects the edit, the old buttons may still look active, but further taps on
 those choices do not send another reply. If the resulting turn fails, type the
-answer to retry. Other questions and ordinary callbacks keep their existing
-behavior.
+answer to retry.
+
+If the button row is missing from the callback or cannot be validated, the bot
+says the choice is unavailable and does not send a reply on your behalf. Other
+questions and ordinary callbacks keep their existing behavior.
 
 The Bridge keeps the winning update and callback IDs in the local data directory
 so that it can suppress subsequent taps after a restart without losing an
