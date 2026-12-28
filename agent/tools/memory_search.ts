@@ -424,11 +424,18 @@ interface Hit {
 
 // Собранный FTS-индекс переживает вызов: пересборка с нуля на каждый запрос — это INSERT
 // каждой карточки заново, самая дорогая часть поиска. Живёт ровно один индекс — на тот
-// набор файлов, чей отпечаток совпал; изменился vault — прежний индекс закрывается.
+// набор файлов, чей отпечаток совпал. При прежнем порядке путей обновляем строки на месте.
 // Плата — резидентная память: на вольте в 2000 карточек (≈8 МБ) кэш карточек вместе с
 // индексом держат порядка 40 МБ. Раньше столько же выделялось и освобождалось на КАЖДЫЙ
 // запрос; теперь память занята постоянно, но её порядок тот же.
+function indexedFields(doc: Doc): string[] {
+  return [doc.title, doc.meta, doc.tags, doc.body, doc.history].map(
+    normalizeText,
+  );
+}
+
 let indexCache: {
+  docs: Doc[];
   signature: string;
   db: import("node:sqlite").DatabaseSync;
 } | null = null;
@@ -437,7 +444,34 @@ function ftsIndex(
   docs: Doc[],
   signature: string,
 ): import("node:sqlite").DatabaseSync {
-  if (indexCache && indexCache.signature === signature) return indexCache.db;
+  const cached = indexCache;
+  if (cached && cached.signature === signature) return cached.db;
+  // loadDocs создаёт новый объект при каждой правке. INSERT при сборке выдаёт
+  // rowid от 1 в порядке docs. При смене состава или порядка строим с нуля.
+  if (
+    cached &&
+    docs.length === cached.docs.length &&
+    docs.every((doc, i) => doc.path === cached.docs[i].path)
+  ) {
+    const { db } = cached;
+    const update = db.prepare(
+      "UPDATE d SET title=?, meta=?, tags=?, body=?, history=? WHERE rowid=?",
+    );
+    db.exec("BEGIN");
+    try {
+      docs.forEach((doc, i) => {
+        if (doc !== cached.docs[i]) update.run(...indexedFields(doc), i + 1);
+      });
+      db.exec("COMMIT");
+    } catch (error) {
+      // Даже при частичной записи не отдаём повреждённый индекс под старым ключом.
+      indexCache = null;
+      db.close();
+      throw error;
+    }
+    indexCache = { signature, db, docs };
+    return db;
+  }
   // node:sqlite встроен в Node 24+, грузится без флага (проверено). createRequire — т.к. ESM.
   const { DatabaseSync } = nodeRequire(
     "node:sqlite",
@@ -450,13 +484,7 @@ function ftsIndex(
     const ins = db.prepare(
       "INSERT INTO d(path, title, meta, tags, body, history) VALUES (?, ?, ?, ?, ?, ?)",
     );
-    for (const doc of docs)
-      ins.run(
-        doc.path,
-        ...[doc.title, doc.meta, doc.tags, doc.body, doc.history].map(
-          normalizeText,
-        ),
-      );
+    for (const doc of docs) ins.run(doc.path, ...indexedFields(doc));
   } catch (error) {
     // Недостроенный индекс не кэшируем и старый (рабочий) не трогаем — вызывающий уйдёт
     // в наивный поиск, а следующий вызов попробует собрать заново.
@@ -465,7 +493,7 @@ function ftsIndex(
   }
   cacheStats.indexBuilds++;
   indexCache?.db.close();
-  indexCache = { signature, db };
+  indexCache = { signature, db, docs };
   return db;
 }
 
@@ -690,7 +718,12 @@ function scoreHits(input: {
   const anchors = input.ranked.slice(0, 3).map((p) => p.replace(/\.md$/, ""));
   const dist = bfsDistances(graph, anchors, 2);
   const baseScore = baseScores(input.ranked, dist, K);
-  const weights = termWeights(input.tokens, input.docs, input.history);
+  // Для одного термина IDF сокращается в дроби coverage. Проверяем включение
+  // только у кандидатов, в том числе у соседей графа без текстового совпадения.
+  const weights =
+    input.tokens.length === 1
+      ? null
+      : termWeights(input.tokens, input.docs, input.history);
   const byPath = new Map(input.docs.map((d) => [d.path, d]));
   const scored: Hit[] = [];
   for (const [path, s0] of baseScore) {
@@ -699,7 +732,11 @@ function scoreHits(input: {
     const noext = path.replace(/\.md$/, "");
     const incoming = graph[noext]?.incoming?.length ?? 0;
     // Coverage — сильный множитель (0.3..1.3): покрыл весь смысл запроса → буст, один из многих → штраф.
-    const cov = 0.3 + coverage(doc.path, weights);
+    const cov =
+      0.3 +
+      (weights
+        ? coverage(doc.path, weights)
+        : Number(haystack(doc, input.history).includes(input.tokens[0])));
     let score =
       s0 *
       cov *
