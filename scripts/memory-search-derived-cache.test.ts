@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   renameSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -41,6 +42,13 @@ writeFileSync(GRAPH, graph([]));
 const { searchMemory, cacheStats } =
   await import("../agent/tools/memory_search.ts");
 
+// Тик файловых часов на этой ФС — миллисекунды (coarse clock): без паузы ctime правки
+// может совпасть с ctime прошлого чтения, и снимок их не отличит. Пауза делает сценарий
+// честным: правка случилась ПОЗЖЕ нашего чтения, а не в том же тике.
+const tick = (): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+};
+
 const delta = (
   before: typeof cacheStats,
   key: keyof typeof cacheStats,
@@ -63,10 +71,13 @@ test("повторный поиск не пересобирает стог и н
 });
 
 test("стог собирается по одному разу на карточку и только для нужного history", async () => {
-  await searchMemory({ query: "монтаж" }); // прогрев: оба документа без history
+  // Запрос из двух слов: веса терминов считаются по нормированному стогу, поэтому
+  // обход документов идёт именно здесь (однословный запрос в объединённом дереве
+  // берёт вес термина без стога — это отдельно проверяет тест про df ниже).
+  await searchMemory({ query: "монтаж станков" }); // прогрев: оба документа без history
   const before = { ...cacheStats };
 
-  await searchMemory({ query: "монтаж", history: true });
+  await searchMemory({ query: "монтаж станков", history: true });
   assert.equal(
     delta(before, "haystackBuilds"),
     2,
@@ -74,7 +85,7 @@ test("стог собирается по одному разу на карточ
   );
 
   const after = { ...cacheStats };
-  await searchMemory({ query: "монтаж", history: true });
+  await searchMemory({ query: "монтаж станков", history: true });
   assert.equal(delta(after, "haystackBuilds"), 0);
 });
 
@@ -176,12 +187,82 @@ test("обход идёт по штампам каталогов: повторн
   assert.ok(res.hits.length > 0);
 });
 
+test("каталог с восстановленным mtime не скрывает добавленный файл", async () => {
+  await searchMemory({ query: "монтаж" }); // прогрев
+  await new Promise((r) => setTimeout(r, 80)); // штамп каталога устоялся
+  await searchMemory({ query: "монтаж" }); // запоминает устоявшийся штамп
+  const dirStamp = statSync(join(VAULT, "cards")).mtime;
+
+  tick();
+  writeFileSync(cardPath("delta"), card("Delta", "Кварц и стеллаж"));
+  // Как распаковка архива или чек-аут: mtime каталога вернули на прежний.
+  utimesSync(join(VAULT, "cards"), dirStamp, dirStamp);
+
+  const res = await searchMemory({ query: "кварц" });
+  assert.ok(
+    res.hits.some((h) => h.file === "cards/delta.md"),
+    "добавленный файл найден, хотя mtime каталога прежний",
+  );
+});
+
+test("правка того же размера с восстановленным mtime видна на следующем поиске", async () => {
+  const stamp = new Date(2026, 0, 1, 12, 0, 0);
+  writeFileSync(cardPath("epsilon"), card("Epsilon", "Кварц"));
+  utimesSync(cardPath("epsilon"), stamp, stamp);
+  const first = await searchMemory({ query: "кварц" });
+  assert.ok(
+    first.hits.some((h) => h.file === "cards/epsilon.md"),
+    "карточка в выдаче до правки",
+  );
+
+  // Та же длина тела (5 букв) и тот же mtime — так делает put() в edge.sh.
+  tick();
+  writeFileSync(cardPath("epsilon"), card("Epsilon", "Слюда"));
+  utimesSync(cardPath("epsilon"), stamp, stamp);
+
+  const second = await searchMemory({ query: "слюда" });
+  assert.ok(
+    second.hits.some((h) => h.file === "cards/epsilon.md"),
+    "правка видна, хотя размер и mtime прежние",
+  );
+  const stale = await searchMemory({ query: "кварц" });
+  assert.ok(
+    !stale.hits.some((h) => h.file === "cards/epsilon.md"),
+    "старое тело не осталось в кэше",
+  );
+});
+
 test("IDF не пересканирует стог на повторных словах запроса", async () => {
   const cold = { ...cacheStats };
-  await searchMemory({ query: "стеллаж" }); // слово новое для корпуса
-  assert.ok(delta(cold, "idfScans") > 0, "новое слово — один проход по стогу");
+  await searchMemory({ query: "стеллаж шкаф" }); // два новых слова для корпуса
+  assert.equal(
+    delta(cold, "idfScans"),
+    1,
+    "новые слова — один проход по стогу",
+  );
 
   const warm = { ...cacheStats };
-  await searchMemory({ query: "стеллаж" });
-  assert.equal(delta(warm, "idfScans"), 0, "df слова берётся из мемо корпуса");
+  await searchMemory({ query: "стеллаж шкаф" });
+  assert.equal(delta(warm, "idfScans"), 0, "df слов берётся из мемо корпуса");
+
+  const fresh = { ...cacheStats };
+  await searchMemory({ query: "стойка пульт" }); // ещё два новых слова
+  assert.equal(
+    delta(fresh, "idfScans"),
+    1,
+    "новые слова — один проход по стогу",
+  );
+
+  // Одно слово: в объединённом дереве (#473) вес термина берётся без стога и прохода
+  // нет вовсе, на одной #479 — один проход. Общее для обоих: повтор слова не сканирует.
+  const single = { ...cacheStats };
+  await searchMemory({ query: "шкаф" });
+  assert.ok(
+    delta(single, "idfScans") <= 1,
+    "одно слово — не больше одного прохода по стогу",
+  );
+
+  const again = { ...cacheStats };
+  await searchMemory({ query: "шкаф" });
+  assert.equal(delta(again, "idfScans"), 0, "повтор слова стог не сканирует");
 });

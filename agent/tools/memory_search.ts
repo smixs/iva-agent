@@ -41,12 +41,34 @@ interface Doc {
   source: string;
 }
 
+// Снимок файла с диска — то, чем кэш отличает прежнюю версию от нынешней. Времена
+// bigint'ом (наносекунды): числом (double) два mtime с разницей в 1 нс сливаются в одно
+// и то же mtimeMs, и правка внутри одной миллисекунды не видна. Одних mtime+размера
+// мало: правка того же размера с подставленным utimes того же mtime ими не ловится, а
+// ctime так не подставить — его двигает любая запись (и атомарная замена: она ещё и
+// inode меняет). Поэтому сверяем mtime, ctime, inode и размер.
+interface FileStamp {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
+  size: bigint;
+}
+
+const stampOf = (stats: FileStamp): FileStamp => ({
+  mtimeNs: stats.mtimeNs,
+  ctimeNs: stats.ctimeNs,
+  ino: stats.ino,
+  size: stats.size,
+});
+
+const sameStamp = (left: FileStamp, right: FileStamp): boolean =>
+  left.mtimeNs === right.mtimeNs &&
+  left.ctimeNs === right.ctimeNs &&
+  left.ino === right.ino &&
+  left.size === right.size;
+
 // Разобранная карточка вместе со СНИМКОМ файла, по которому её узнают в следующий раз.
-// mtime — числом (мс): разрешения double хватает с запасом (0.24 мкс), а bigint-снимок
-// Node собирает вчетверо дороже — на 3482 файлах это 1.5 мс из 10.
-interface CachedDoc {
-  mtimeMs: number;
-  size: number;
+interface CachedDoc extends FileStamp {
   doc: Doc;
 }
 
@@ -70,22 +92,27 @@ export const cacheStats = {
 
 // --- Обход vault по штампам каталогов ------------------------------------------------
 //
-// Список файлов в каталоге меняется вместе с его mtime (создание, удаление,
-// переименование записи его двигают), поэтому каталог, чей mtime не изменился и уже
-// «устоялся», отдаёт свой список без readdir. Содержимое САМОГО файла mtime каталога не
-// двигает (правка на месте), поэтому снимок каждого файла (mtime + размер) берётся
-// по-прежнему отдельным stat — на нём держится обещание «правка извне видна сразу же»
-// (это закреплено тестом «кэш не меняет выдачу»). Экономия здесь — readdir по всем
-// каталогам на каждый вызов плюс обход, который для этого нужен.
+// Список файлов в каталоге меняется вместе с самим каталогом (создание, удаление,
+// переименование записи двигают ctime и mtime), поэтому каталог, чей СНИМОК (mtime,
+// ctime, inode, размер) не изменился и уже «устоялся», отдаёт свой список без readdir.
+// Содержимое САМОГО файла каталога не двигает (правка на месте), поэтому снимок каждого
+// файла берётся по-прежнему отдельным stat — на нём держится обещание «правка извне
+// видна сразу же» (закреплено тестом «кэш не меняет выдачу»). Экономия здесь — readdir
+// по всем каталогам на каждый вызов плюс обход, который для этого нужен.
+//
+// Снимок каталога — тот же FileStamp и по той же причине: mtime подставляется (utimes в
+// тестах, распаковка архивов, git checkout), и каталог с восстановленным mtime отдавал бы
+// прежний список, не видя добавленного файла. ctime подставить нельзя — любая запись в
+// каталоге его двигает, а rename ещё и inode меняет.
 
-// Шаг файловых часов с запасом (тот же порог, что у проверки ссылок vault): mtime моложе
+// Шаг файловых часов с запасом (тот же порог, что у проверки ссылок vault): штамп моложе
 // этого порога ничего не доказывает — правка внутри одного шага часов его не меняет,
 // поэтому свежий каталог перечитывается.
 const STEP_GRACE_MS = 50;
 
-// Что лежало в каталоге на момент чтения и каким был его mtime.
+// Что лежало в каталоге на момент чтения и каким был снимок самого каталога.
 interface DirMemo {
-  readonly mtimeMs: number;
+  readonly stamp: FileStamp;
   readonly files: readonly string[];
   readonly subdirs: readonly string[];
 }
@@ -94,7 +121,10 @@ interface DirMemo {
 const SCAN_MEMO_LIMIT = 8;
 const scanMemo = new Map<string, Map<string, DirMemo>>();
 
-const stampSettled = (mtimeMs: number): boolean => Date.now() - mtimeMs > STEP_GRACE_MS;
+// Смотрим на ctime: именно он двигается при любой правке каталога, в том числе когда
+// mtime подставлен старый.
+const stampSettled = (stamp: FileStamp): boolean =>
+  Date.now() - Number(stamp.ctimeNs / 1_000_000n) > STEP_GRACE_MS;
 
 function memoFor(root: string): Map<string, DirMemo> {
   let memo = scanMemo.get(root);
@@ -113,20 +143,24 @@ function scanMarkdown(
   memo: Map<string, DirMemo>,
   out: string[],
 ): void {
-  let mtimeMs: number;
+  let stamp: FileStamp;
   try {
-    const stats = statSync(dir, { throwIfNoEntry: false });
+    const stats = statSync(dir, { bigint: true, throwIfNoEntry: false });
     if (stats === undefined || !stats.isDirectory()) {
       memo.delete(dir);
       return;
     }
-    mtimeMs = stats.mtimeMs;
+    stamp = stampOf(stats);
   } catch {
     memo.delete(dir);
     return;
   }
   const cached = memo.get(dir);
-  if (cached !== undefined && cached.mtimeMs === mtimeMs && stampSettled(mtimeMs)) {
+  if (
+    cached !== undefined &&
+    sameStamp(cached.stamp, stamp) &&
+    stampSettled(stamp)
+  ) {
     cacheStats.dirHits++;
     for (const file of cached.files) out.push(file);
     for (const sub of cached.subdirs) scanMarkdown(sub, memo, out);
@@ -151,8 +185,8 @@ function scanMarkdown(
   }
   files.sort();
   subdirs.sort();
-  // Штамп снят ДО readdir: правка во время чтения даст расхождение на следующем вызове.
-  memo.set(dir, { mtimeMs, files, subdirs });
+  // Снимок снят ДО readdir: правка во время чтения даст расхождение на следующем вызове.
+  memo.set(dir, { stamp, files, subdirs });
   for (const file of files) out.push(file);
   for (const sub of subdirs) scanMarkdown(sub, memo, out);
 }
@@ -192,11 +226,15 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
   }
   // Vault меняется и ИЗВНЕ процесса — ночной Brain пишет карточки, `git pull` подтягивает
   // чужие. Поэтому кэш опирается не на своё знание о записях, а на снимок каждого файла:
-  // mtime (наносекунды — bigint, чтобы две правки в одну миллисекунду не слились) плюс
-  // размер. stat — один syscall без чтения содержимого, он на порядок дешевле readFile
-  // с разбором frontmatter, и перечитывается ровно та карточка, чей снимок разъехался.
+  // mtime, ctime, inode и размер (FileStamp). stat — один syscall без чтения содержимого,
+  // он на порядок дешевле readFile с разбором frontmatter, и перечитывается ровно та
+  // карточка, чей снимок разъехался.
   const docs: Doc[] = [];
   const seen = new Set<string>();
+  // Снимки ПРИНЯТЫХ документов этого прохода: подпись набора считается только по ним.
+  // Битый или нечитаемый файл в набор не входит — и в подпись тоже, иначе он держал бы
+  // прежнюю запись кэша FTS и правка «валидная → битая» не пересобрала бы индекс.
+  const stamps: Array<{ file: string; stamp: FileStamp }> = [];
   // Отпечаток набора файлов пересчитывается только когда он мог измениться: если список
   // файлов тот же (тот же scope, та же длина), ни один снимок не разошёлся с docCache и
   // ничего не прочитано заново, sha1 по всем файлам считается впустую — на 3482 доках
@@ -208,24 +246,21 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
     lastPrint.vault !== vault ||
     lastPrint.rootsKey !== rootsKey ||
     lastPrint.count !== files.length;
-  const fingerprint = createHash("sha1").update(vault).update("\n");
   for (const file of files) {
-    let stats: { mtimeMs: number; size: number };
+    let stats: FileStamp;
     try {
       cacheStats.fileStats++;
-      stats = statSync(file);
+      stats = stampOf(statSync(file, { bigint: true }));
     } catch {
       continue; // файл исчез между обходом и снимком
     }
     seen.add(file);
+    const stamp = stats;
 
     const cached = docCache.get(file);
-    if (
-      cached !== undefined &&
-      cached.mtimeMs === stats.mtimeMs &&
-      cached.size === stats.size
-    ) {
+    if (cached !== undefined && sameStamp(cached, stamp)) {
       docs.push(cached.doc);
+      stamps.push({ file, stamp });
       continue;
     }
     changed = true;
@@ -241,7 +276,11 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
     // Карточку, которую владелец сломал руками, пропускаем поимённо: одна кривая
     // кавычка не имеет права отменить поиск по всем остальным.
     const indexed = cardIndex(text, rel);
-    if (indexed === null) continue;
+    if (indexed === null) {
+      // Прежний разбор этого файла больше не годится: держать его в кэше нельзя.
+      docCache.delete(file);
+      continue;
+    }
     const { fm, meta, body } = indexed;
     const parts = splitHistory(body);
     const doc: Doc = {
@@ -255,8 +294,9 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
       confidence: (fm.confidence || "").toUpperCase(),
       source: fm.source || "",
     };
-    docCache.set(file, { mtimeMs: stats.mtimeMs, size: stats.size, doc });
+    docCache.set(file, { ...stamp, doc });
     docs.push(doc);
+    stamps.push({ file, stamp });
   }
   // Удалённая карточка не должна держать память вечно. Чистим только то, что лежит в
   // просмотренных сейчас каталогах: вызов с узким scope не обязан выбрасывать из кэша
@@ -269,17 +309,19 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
 
   if (!changed && lastPrint !== null)
     return { docs, signature: lastPrint.signature };
-  for (const file of files) {
-    const cached = docCache.get(file);
-    if (cached === undefined) continue; // битый или нечитаемый — в набор не входит
+  const fingerprint = createHash("sha1").update(vault).update("\n");
+  for (const { file, stamp } of stamps)
     fingerprint
       .update(file)
       .update("\n")
-      .update(String(cached.mtimeMs))
+      .update(String(stamp.mtimeNs))
       .update("\n")
-      .update(String(cached.size))
+      .update(String(stamp.ctimeNs))
+      .update("\n")
+      .update(String(stamp.ino))
+      .update("\n")
+      .update(String(stamp.size))
       .update("\n");
-  }
   const signature = fingerprint.digest("hex");
   lastPrint = { root, vault, rootsKey, count: files.length, signature };
   return { docs, signature };
@@ -432,43 +474,15 @@ function isVectorIndex(value: unknown): value is Record<string, number[]> {
 // атомарно (временный файл + rename), а размер нового графа часто тот же — тогда mtime
 // может совпасть с прежним (тот же тик часов или подставленный utimes), и кэш отдавал бы
 // узлы прошлой ночи. rename всегда меняет inode, а запись — ctime; их и сверяем.
-type CachedGraph = {
-  mtimeNs: bigint;
-  ctimeNs: bigint;
-  ino: bigint;
-  size: bigint;
-  nodes: GraphNodes;
-};
+type CachedGraph = FileStamp & { nodes: GraphNodes };
 const graphCache = new Map<string, CachedGraph>();
-
-// Тот же снимок, что в кэше графа: снят с диска до чтения файла.
-const graphStamp = (stats: {
-  mtimeNs: bigint;
-  ctimeNs: bigint;
-  ino: bigint;
-  size: bigint;
-}): Omit<CachedGraph, "nodes"> => ({
-  mtimeNs: stats.mtimeNs,
-  ctimeNs: stats.ctimeNs,
-  ino: stats.ino,
-  size: stats.size,
-});
-
-const sameStamp = (
-  left: Omit<CachedGraph, "nodes">,
-  right: Omit<CachedGraph, "nodes">,
-): boolean =>
-  left.mtimeNs === right.mtimeNs &&
-  left.ctimeNs === right.ctimeNs &&
-  left.ino === right.ino &&
-  left.size === right.size;
 
 function loadGraph(): GraphNodes {
   const path =
     process.env.ASSISTANT_GRAPH_PATH ||
     join(resolveVaultDir(process.cwd()), ".graph", "vault-graph.json");
   try {
-    const stamp = graphStamp(statSync(path, { bigint: true }));
+    const stamp = stampOf(statSync(path, { bigint: true }));
     const cached = graphCache.get(path);
     if (cached && sameStamp(cached, stamp)) return cached.nodes;
     cacheStats.graphReads++;
