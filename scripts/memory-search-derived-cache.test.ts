@@ -7,7 +7,14 @@
 import "./lib/ts-esm-hooks.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -107,6 +114,36 @@ test("новый граф подхватывается, неизменный —
   const repeat = await searchMemory({ query: "альфа" });
   assert.equal(delta(after, "graphReads"), 0, "второй раз граф не читается");
   assert.deepEqual(repeat, warm);
+});
+
+test("граф, заменённый атомарно с прежним mtime и тем же размером, виден", async () => {
+  const stamp = new Date(2026, 0, 1, 12, 0, 0);
+  const withEdges = graph(["cards/beta", "cards/x", "cards/y"]);
+  const flat = graph([]);
+  // Длина файла байт в байт та же: JSON терпит хвостовые пробелы, а размер входит в ключ кэша.
+  assert.ok(withEdges.length > flat.length);
+  writeFileSync(GRAPH, flat + " ".repeat(withEdges.length - flat.length));
+  utimesSync(GRAPH, stamp, stamp);
+  await searchMemory({ query: "альфа" });
+  const cold = await searchMemory({ query: "альфа" });
+  const coldScore = cold.hits.find((h) => h.file === "cards/alpha.md")?.score;
+  assert.ok(coldScore !== undefined, "карточка в выдаче");
+
+  // Как пишет ночной Brain: временный файл и rename поверх, mtime подставлен тот же.
+  const tmp = `${GRAPH}.tmp`;
+  writeFileSync(tmp, withEdges);
+  utimesSync(tmp, stamp, stamp);
+  renameSync(tmp, GRAPH);
+
+  const before = { ...cacheStats };
+  const warm = await searchMemory({ query: "альфа" });
+  const warmScore = warm.hits.find((h) => h.file === "cards/alpha.md")?.score;
+
+  assert.equal(delta(before, "graphReads"), 1, "новый inode — граф перечитан");
+  assert.ok(
+    warmScore !== undefined && warmScore > coldScore,
+    `входящие рёбра дают буст: ${String(coldScore)} → ${String(warmScore)}`,
+  );
 });
 
 test("битый граф не залипает в кэше и не ломает поиск", async () => {

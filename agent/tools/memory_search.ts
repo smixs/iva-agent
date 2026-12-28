@@ -299,25 +299,53 @@ function isVectorIndex(value: unknown): value is Record<string, number[]> {
 
 // Читаем ночной adjacency-граф (scripts/memory/graph.ts). ASSISTANT_GRAPH_PATH — override для тестов.
 // Граф — 600 КБ JSON на 901 узел, а читается он на КАЖДЫЙ поиск: parse 1.2 мс плюс
-// валидация всех узлов 2.1 мс. Кэшируем разобранные узлы по снимку файла (mtimeNs + size):
-// граф пишет ночной Brain чужим процессом, поэтому ключ — снимок с диска, а не наше знание
-// о записи. Неизменный граф стоит одного stat (микросекунды) вместо разбора 600 КБ.
-type CachedGraph = { mtimeNs: bigint; size: bigint; nodes: GraphNodes };
+// валидация всех узлов 2.1 мс. Кэшируем разобранные узлы по СНИМКУ файла: граф пишет
+// ночной Brain чужим процессом, поэтому ключ — снимок с диска, а не наше знание о записи.
+// Неизменный граф стоит одного stat (микросекунды) вместо разбора 600 КБ.
+//
+// Снимок — mtime, размер, inode и ctime. Одних mtime+размера мало: Brain кладёт граф
+// атомарно (временный файл + rename), а размер нового графа часто тот же — тогда mtime
+// может совпасть с прежним (тот же тик часов или подставленный utimes), и кэш отдавал бы
+// узлы прошлой ночи. rename всегда меняет inode, а запись — ctime; их и сверяем.
+type CachedGraph = {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
+  size: bigint;
+  nodes: GraphNodes;
+};
 const graphCache = new Map<string, CachedGraph>();
+
+// Тот же снимок, что в кэше графа: снят с диска до чтения файла.
+const graphStamp = (stats: {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
+  size: bigint;
+}): Omit<CachedGraph, "nodes"> => ({
+  mtimeNs: stats.mtimeNs,
+  ctimeNs: stats.ctimeNs,
+  ino: stats.ino,
+  size: stats.size,
+});
+
+const sameStamp = (
+  left: Omit<CachedGraph, "nodes">,
+  right: Omit<CachedGraph, "nodes">,
+): boolean =>
+  left.mtimeNs === right.mtimeNs &&
+  left.ctimeNs === right.ctimeNs &&
+  left.ino === right.ino &&
+  left.size === right.size;
 
 function loadGraph(): GraphNodes {
   const path =
     process.env.ASSISTANT_GRAPH_PATH ||
     join(resolveVaultDir(process.cwd()), ".graph", "vault-graph.json");
   try {
-    const stats = statSync(path, { bigint: true });
+    const stamp = graphStamp(statSync(path, { bigint: true }));
     const cached = graphCache.get(path);
-    if (
-      cached &&
-      cached.mtimeNs === stats.mtimeNs &&
-      cached.size === stats.size
-    )
-      return cached.nodes;
+    if (cached && sameStamp(cached, stamp)) return cached.nodes;
     cacheStats.graphReads++;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (!isRecord(parsed) || !isGraphNodes(parsed.nodes)) {
@@ -325,11 +353,7 @@ function loadGraph(): GraphNodes {
       graphCache.delete(path);
       return {};
     }
-    graphCache.set(path, {
-      mtimeNs: stats.mtimeNs,
-      size: stats.size,
-      nodes: parsed.nodes,
-    });
+    graphCache.set(path, { ...stamp, nodes: parsed.nodes });
     return parsed.nodes;
   } catch (error) {
     graphCache.delete(path);
