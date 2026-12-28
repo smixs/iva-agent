@@ -220,11 +220,13 @@ function cardPath(vault: string, file: string): string {
   return relative(vault, file).split(sep).join("/").replace(/\.md$/u, "");
 }
 
-// Снимок файла карточки, по которому её узнают в следующий раз: mtime в наносекундах,
-// размер и inode. Правка меняет mtime, атомарная запись (tmp + rename) — ещё и inode,
-// поэтому кэш не отдаёт вчерашний разбор.
+// Снимок файла карточки, по которому её узнают в следующий раз: mtime и ctime в
+// наносекундах, размер и inode. Правка меняет mtime, атомарная запись (tmp + rename) —
+// ещё и inode, но подставленный utimes возвращает mtime на место, а равнобайтная правка
+// оставляет тот же размер; ctime так не подставить — его двигает любая запись.
 interface CachedCard {
   mtimeNs: bigint;
+  ctimeNs: bigint;
   size: bigint;
   ino: bigint;
   card: CardRecord;
@@ -239,6 +241,19 @@ const cardCache = new Map<string, CachedCard>();
 // отличить попадание в кэш от повторной работы, не меряя время.
 export const cardCacheStats = { fileReads: 0, scans: 0 };
 
+// Код ошибки файловой системы: глотаем только «файла/каталога больше нет» (ENOENT,
+// ENOTDIR — их читатель и так не увидит), а EACCES/EIO обязаны дойти до вызывающего:
+// молча пропущенная карточка выглядит как удалённая, и правка ушла бы мимо неё.
+const errorCode = (error: unknown): string | undefined => {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" ? code : undefined;
+};
+
+const vanished = (error: unknown): boolean => {
+  const code = errorCode(error);
+  return code === "ENOENT" || code === "ENOTDIR";
+};
+
 // Тот же список файлов, что listCardFiles (agent/lib/card-store.ts): только обычные
 // файлы .md на любой глубине, отсортированные. Обход по каталогам, а не одним
 // рекурсивным readdir: на 293 карточках рекурсивный вызов стоил 1.5 мс (дорогие
@@ -251,8 +266,9 @@ function cardFiles(vault: string): string[] {
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return; // каталога нет — как и listCardFiles
+    } catch (error) {
+      if (vanished(error)) return; // каталога нет — как и listCardFiles
+      throw error; // EACCES/EIO: не «пусто», а «не смог прочитать»
     }
     for (const entry of entries) {
       const full = join(dir, entry.name);
@@ -273,8 +289,9 @@ export function readCards(vault: string): CardRecord[] {
     let stats;
     try {
       stats = statSync(file, { bigint: true });
-    } catch {
-      continue; // файл исчез между обходом и снимком
+    } catch (error) {
+      if (vanished(error)) continue; // файл исчез между обходом и снимком
+      throw error; // EACCES/EIO не глотаем: карточка не «удалена», а не прочитана
     }
     seen.add(file);
     // Vault меняется и ИЗВНЕ процесса — ночной Brain пишет карточки, `git pull`
@@ -286,6 +303,7 @@ export function readCards(vault: string): CardRecord[] {
     if (
       cached &&
       cached.mtimeNs === stats.mtimeNs &&
+      cached.ctimeNs === stats.ctimeNs &&
       cached.size === stats.size &&
       cached.ino === stats.ino
     ) {
@@ -307,6 +325,7 @@ export function readCards(vault: string): CardRecord[] {
     };
     cardCache.set(file, {
       mtimeNs: stats.mtimeNs,
+      ctimeNs: stats.ctimeNs,
       size: stats.size,
       ino: stats.ino,
       card,
@@ -319,6 +338,58 @@ export function readCards(vault: string): CardRecord[] {
   for (const file of cardCache.keys())
     if (!seen.has(file) && file.startsWith(root)) cardCache.delete(file);
   return cards;
+}
+
+// Тело карточки для ПРАВКИ берётся с диска, а не из кэшированного разбора. Кэш
+// опознаёт карточку по снимку файла, но между вызовами её мог поправить кто-то ещё
+// (ночной Brain, `git pull`, рука), а снимок — не гарантия: правка того же размера
+// внутри одного тика часов его не сдвигает. Из кэша берём только опознание (путь,
+// заголовок, алиасы), строки документа — с диска: писать из кэшированного тела значит
+// молча затереть чужую правку.
+function freshCard(
+  card: CardRecord,
+): { card: CardRecord; raw: string } | { error: string } {
+  let raw: string;
+  try {
+    raw = readFileSync(card.file, "utf8");
+  } catch (error) {
+    return {
+      error: vanished(error)
+        ? `Card ${card.path}: файла больше нет`
+        : `Card ${card.path}: не читается с диска (${errorCode(error) ?? "ошибка"})`,
+    };
+  }
+  const parsed = parseFrontmatterOrSkip(raw, card.file);
+  if (!parsed) return { error: `Card ${card.path}: frontmatter не читается` };
+  return {
+    card: {
+      ...card,
+      title: extractH1(parsed.body) ?? basename(card.file, ".md"),
+      aliases: aliasList(parsed.fields?.aliases),
+      parsed,
+    },
+    raw,
+  };
+}
+
+// Замена с проверкой исходника: если файл успели изменить между чтением и записью
+// (другой процесс, рука), чужую правку не затираем — отказываем текстом.
+function replaceIfSource(
+  file: string,
+  path: string,
+  source: string,
+  next: string,
+): string | null {
+  let current: string;
+  try {
+    current = readFileSync(file, "utf8");
+  } catch (error) {
+    return `Card ${path}: файл не читается перед записью (${errorCode(error) ?? "ошибка"})`;
+  }
+  if (current !== source)
+    return `Card ${path}: файл изменился между чтением и записью — правка не применена, повтори`;
+  writeFileAtomicSync(file, next);
+  return null;
 }
 
 function candidates(cards: readonly CardRecord[], value: string): CardRecord[] {
@@ -500,7 +571,13 @@ async function writeFact(input: FactInput) {
   const date = localStamp().date;
   const selected = selectFactCard(vault, input, date);
   if (!selected.ok) return selected;
-  const { card, existing } = selected;
+  const { card: known, existing } = selected;
+  // Тело правила — по диску: кэш мог опознать карточку по несвежему снимку.
+  const fresh = existing ? freshCard(known) : null;
+  if (fresh !== null && "error" in fresh)
+    return { ok: false, error: fresh.error };
+  const card = fresh === null ? known : fresh.card;
+  const source = fresh === null ? null : fresh.raw;
   const badStatus = statusError(vault, card, input);
   if (badStatus) return badStatus;
   const rows = sectionRows(card.parsed.body, "Log");
@@ -516,8 +593,12 @@ async function writeFact(input: FactInput) {
   if ("error" in changed)
     return { ok: false, error: `Card ${card.path}: ${changed.error}` };
   const next = renderCardDocument(card.parsed, changed.fields, changed.body);
-  if (!existing || next !== readFileSync(card.file, "utf8")) {
+  if (source === null) {
     writeFileAtomicSync(card.file, next);
+    await save(vault, [card.file], `card ${basename(card.file, ".md")}: fact`);
+  } else if (next !== source) {
+    const conflict = replaceIfSource(card.file, card.path, source, next);
+    if (conflict) return { ok: false, error: conflict };
     await save(vault, [card.file], `card ${basename(card.file, ".md")}: fact`);
   }
   return factReply(card.path, changed.dropped);
@@ -576,7 +657,9 @@ async function writeTruth(input: z.infer<typeof truthInput>) {
         ? "Card неоднозначна"
         : "Card не найдена; truth не создаёт Card",
     };
-  const card = found[0];
+  const fresh = freshCard(found[0]);
+  if ("error" in fresh) return { ok: false, error: fresh.error };
+  const card = fresh.card;
   if (fenced(card)) return fenced(card);
   const badStatus = statusError(vault, card, input);
   if (badStatus) return badStatus;
@@ -592,10 +675,13 @@ async function writeTruth(input: z.infer<typeof truthInput>) {
   if (linkError) return { ok: false, error: linkError };
   const date = localStamp().date;
   const { body, fields } = truthChange(card, input, history, date);
-  writeFileAtomicSync(
+  const conflict = replaceIfSource(
     card.file,
+    card.path,
+    fresh.raw,
     renderCardDocument(card.parsed, fields, body, ["truth_pending"]),
   );
+  if (conflict) return { ok: false, error: conflict };
   await save(vault, [card.file], `card ${basename(card.file, ".md")}: truth`);
   return { ok: true, action: "truth", file: card.path };
 }
@@ -689,30 +775,44 @@ async function mergeCards(input: z.infer<typeof mergeInput>) {
   const vault = resolveVaultDir(process.cwd());
   const selected = selectMergeCards(readCards(vault), input);
   if ("error" in selected) return { ok: false, error: selected.error };
-  const { target, duplicate } = selected;
+  const freshTarget = freshCard(selected.target);
+  if ("error" in freshTarget) return { ok: false, error: freshTarget.error };
+  const freshDuplicate = freshCard(selected.duplicate);
+  if ("error" in freshDuplicate)
+    return { ok: false, error: freshDuplicate.error };
+  const target = freshTarget.card;
+  const duplicate = freshDuplicate.card;
   const combined = mergedSections(target, duplicate);
   if ("error" in combined) return { ok: false, error: combined.error };
   let { body } = combined;
   const knowledge = carriedKnowledge(duplicate);
   if (knowledge)
     body = `${body.trimEnd()}\n\n## Из ${duplicate.title}\n\n${knowledge}\n`;
-  writeFileAtomicSync(
-    target.file,
-    renderCardDocument(target.parsed, mergedFields(target, duplicate), body),
-  );
   const duplicateFields = {
     ...(duplicate.parsed.fields ?? {}),
     status: "superseded",
     superseded_by: `[[${target.path}]]`,
   };
-  writeFileAtomicSync(
-    duplicate.file,
-    renderCardDocument(
-      duplicate.parsed,
-      duplicateFields,
-      `# ${duplicate.title}\n\nСклеено с [[${target.path}]].\n`,
+  // Обе замены — только по неизменённому исходнику: иначе склейка затрёт свежую правку.
+  const conflicts = [
+    replaceIfSource(
+      target.file,
+      target.path,
+      freshTarget.raw,
+      renderCardDocument(target.parsed, mergedFields(target, duplicate), body),
     ),
-  );
+    replaceIfSource(
+      duplicate.file,
+      duplicate.path,
+      freshDuplicate.raw,
+      renderCardDocument(
+        duplicate.parsed,
+        duplicateFields,
+        `# ${duplicate.title}\n\nСклеено с [[${target.path}]].\n`,
+      ),
+    ),
+  ].filter((message) => message !== null);
+  if (conflicts.length) return { ok: false, error: conflicts.join("; ") };
   await save(
     vault,
     [target.file, duplicate.file],

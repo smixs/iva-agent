@@ -55,6 +55,13 @@ function vaultWith(count: number): string {
   return vault;
 }
 
+// Тик файловых часов на этой ФС — миллисекунды (coarse clock): без паузы ctime правки
+// может совпасть с ctime прошлого чтения, и снимок их не отличит. Пауза делает сценарий
+// честным: внешняя правка случилась ПОЗЖЕ нашего чтения, а не в том же тике.
+const tick = (): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+};
+
 const readDelta = (fn: () => void): { reads: number; scans: number } => {
   const before = { ...cardCacheStats };
   fn();
@@ -90,16 +97,17 @@ test("повторное чтение неизменного vault не чита
   assert.deepEqual(second, { reads: 0, scans: 1 });
 });
 
-test("правка карточки того же размера видна на следующем чтении", () => {
+test("равнобайтная правка с восстановленным mtime видна на следующем чтении", () => {
   const vault = vaultWith(5);
-  readCards(vault);
-  // Тот же размер байт в байт: «Заметка 4» → «Заметка 9», меняется только содержимое.
   const file = join(vault, "cards", "notes", "note-4.md");
+  const stamp = new Date(2026, 0, 1, 12, 0, 0);
+  utimesSync(file, stamp, stamp);
+  readCards(vault);
+  tick();
+  // Тот же размер байт в байт: «Заметка 4» → «Заметка 9», и mtime возвращён на место —
+  // так выглядит правка снаружи для снимка mtime+размер. Ловится по ctime.
   writeFileSync(file, body("Заметка 9"), "utf8");
-  // mtime сдвигаем явно: на этой ФС тик mtime грубее вызова, и правка того же размера
-  // внутри одного тика снимком не отличается (окно кэша, см. описание PR).
-  const later = new Date(Date.now() + 2000);
-  utimesSync(file, later, later);
+  utimesSync(file, stamp, stamp);
   const delta = readDelta(() => {
     const cards = readCards(vault);
     assert.equal(cards.length, 5);
