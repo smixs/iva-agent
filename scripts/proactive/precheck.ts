@@ -52,6 +52,11 @@ export type WatchItem = {
   readonly message_id?: number;
   readonly topic_id?: number;
   /**
+   * Метаданные группы (последнее сообщение, тема) не прочитаны: сбой чтения или перегрузка
+   * прокси. Сам чат с непрочитанными в Watch остаётся, отметка говорит, что подробностей нет.
+   */
+  readonly metadataIncomplete?: boolean;
+  /**
    * Сбой регулярной задачи (T3): пределы и тумблер его не держат. `essence` — существо для
    * дросселя Alert, `at` — время выхода (сдвигает `failuresSeenUpToMs` в заявке).
    */
@@ -132,6 +137,9 @@ const count = (value: unknown): number =>
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() !== "" ? value : undefined;
 
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
 /** Запись → пункт: личный чат по `unread` (+1 за `unread_mark`), группа — по упоминаниям. */
 function chatItem(row: ChatRecord, botId: string): WatchItem | null {
   const id = row.chat_id;
@@ -181,6 +189,9 @@ export function proxyCallTool(
       );
       if (typeof first?.text !== "string")
         throw new Error(`${name} answered without text`);
+      // `isError` — отказ инструмента (перегрузка, флуд-контроль), а не его ответ: молча
+      // разобранный как пустой список, он терял и метаданные, и предупреждение в журнале.
+      if (result.isError === true) throw new Error(`${name}: ${first.text}`);
       return first.text;
     } finally {
       await client.close().catch(() => undefined);
@@ -197,7 +208,45 @@ function proxyToken(env: NodeJS.ProcessEnv, dataDir: string): string {
   }
 }
 
-const GROUP_BATCH_SIZE = 4;
+/** Одновременных чтений метаданных групп: прокси юзербота считает активные вызовы, и при
+ *  квоте в два запроса пачка из четырёх получает 429 и теряет темы. Пул на два укладывается в
+ *  такую квоту, а порядок списка держит индекс, а не порядок ответов. */
+const GROUP_READ_CONCURRENCY = 2;
+/** Сколько всего ждать названную прокси паузу за один обход групп: дольше — не ждём. */
+const RATE_LIMIT_WAIT_BUDGET_MS = 4_000;
+
+/**
+ * Перегрузка прокси: HTTP 429 (код в ошибке SDK) или отказ инструмента про 429/FloodWait.
+ * `pauseMs` — названный срок ожидания, `null` — не назван: тогда не гадаем, а прекращаем чтения.
+ */
+function overloadOf(
+  error: unknown,
+): { readonly pauseMs: number | null } | null {
+  const why = message(error);
+  const code = (error as { code?: unknown } | null)?.code;
+  if (
+    code !== 429 &&
+    !/(?:^|\D)429(?:\D|$)|too many requests|flood[ _-]?wait/iu.test(why)
+  )
+    return null;
+  const stated =
+    /retry[ _-]?after\D{0,4}(\d+(?:\.\d+)?)/iu.exec(why)?.[1] ??
+    /flood[ _-]?wait\D{0,4}(\d+(?:\.\d+)?)/iu.exec(why)?.[1];
+  const pause = stated === undefined ? NaN : Number(stated) * 1000;
+  return { pauseMs: Number.isFinite(pause) && pause >= 0 ? pause : null };
+}
+
+/** Сдерживание чтений: одна названная пауза на обход, дальше — чаты без метаданных. */
+type Pacing = {
+  /** Момент, до которого новые вызовы не начинаются. */
+  until: number;
+  /** Остаток запаса ожидания на обход групп. */
+  budget: number;
+  /** Пауза уже выждана: следующий 429 прекращает чтения, вслепую не повторяем. */
+  waited: boolean;
+  /** Дальше метаданные не читаем: оставшиеся группы идут с отметкой неполноты. */
+  stopped: boolean;
+};
 
 /** Оба вызова `list_chats` (личные, группы) → пункты без повторов. */
 async function listChats(
@@ -228,20 +277,65 @@ async function listChats(
       for (const item of chats) items.set(item.key, item);
       continue;
     }
-    // Каждый вызов открывает MCP-соединение. Ограничиваем их число и
+    // Каждый вызов открывает MCP-соединение. Держим их число в пределах квоты и
     // добавляем группы в порядке списка, даже если ответы пришли вразнобой.
-    for (let i = 0; i < chats.length; i += GROUP_BATCH_SIZE) {
-      const batch = chats.slice(i, i + GROUP_BATCH_SIZE);
-      const enriched = await Promise.all(
-        batch.map(async (item) => ({
-          ...item,
-          ...(await groupMessage(call, item, log)),
-        })),
-      );
-      for (const item of enriched) items.set(item.key, item);
-    }
+    for (const item of await groupMetadata(call, chats, log))
+      items.set(item.key, item);
   }
   return [...items.values()];
+}
+
+/** Метаданные групп пулом по две: порядок списка как в `list_chats`, ответы вразнобой. */
+async function groupMetadata(
+  call: CallTool,
+  chats: readonly WatchItem[],
+  log: (line: string) => void,
+): Promise<WatchItem[]> {
+  const out = [...chats];
+  // Перегрузка общая на обход: после 429 новые вызовы ждут названную паузу, но только одну.
+  // Просить прокси снова и снова вслепую нельзя, а ждать дольше запаса — дороже, чем
+  // остаться без тем: чат в Watch всё равно остаётся, с отметкой неполноты.
+  const pacing: Pacing = {
+    until: 0,
+    budget: RATE_LIMIT_WAIT_BUDGET_MS,
+    waited: false,
+    stopped: false,
+  };
+  let next = 0;
+  let skipped = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = next++;
+      if (index >= chats.length) return;
+      const item = chats[index];
+      const wait = pacing.until - Date.now();
+      if (pacing.stopped || wait > pacing.budget) {
+        pacing.stopped = true;
+        skipped++;
+        out[index] = { ...item, metadataIncomplete: true };
+        continue;
+      }
+      if (wait > 0) {
+        pacing.budget -= wait;
+        pacing.waited = true;
+        await sleep(wait);
+      }
+      const facts = await groupMessage(call, item, log, (pause) => {
+        if (pause === null || pacing.waited) pacing.stopped = true;
+        else pacing.until = Math.max(pacing.until, Date.now() + pause);
+      });
+      out[index] = { ...item, ...facts };
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(GROUP_READ_CONCURRENCY, chats.length) },
+      worker,
+    ),
+  );
+  if (skipped > 0)
+    log(`proactive: telegram rate limited, ${skipped} groups without metadata`);
+  return out;
 }
 
 /** Последнее сообщение группы; тему берём из канонической ссылки, обычный reply_to ей не является. */
@@ -249,6 +343,7 @@ async function groupMessage(
   call: CallTool,
   item: WatchItem,
   log: (line: string) => void,
+  onOverload: (pauseMs: number | null) => void,
 ) {
   let message_id: number | undefined;
   try {
@@ -261,9 +356,13 @@ async function groupMessage(
     const link = await call("get_message_link", { chat_id, message_id });
     const topic_id = topicOfLink(link, item, message_id);
     return { message_id, ...(topic_id === undefined ? {} : { topic_id }) };
-  } catch {
+  } catch (error) {
+    const overload = overloadOf(error);
+    if (overload !== null) onOverload(overload.pauseMs);
     log(`proactive: telegram message metadata unavailable for ${item.key}`);
-    return message_id === undefined ? {} : { message_id };
+    return message_id === undefined
+      ? { metadataIncomplete: true }
+      : { message_id };
   }
 }
 
