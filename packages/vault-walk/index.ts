@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 // Один обход «все .md vault» для поиска, индекса ссылок, эмбеддингов и чистки. Технические
@@ -29,6 +29,27 @@ export interface VaultWalkOptions {
 }
 
 /**
+ * Каталог, который прочитал обход, и mtime его записи на момент чтения. Добавление,
+ * удаление и переименование файла меняет mtime каталога, поэтому по штампам видно, что
+ * список файлов не менялся и обход можно не повторять. Сравнивает штампы тот, кто кэширует.
+ */
+export interface VaultDirStamp {
+  readonly path: string;
+  readonly mtimeNs: bigint;
+}
+
+/**
+ * Файлы обхода и штампы всех прочитанных каталогов. `complete` — false, если хотя бы один
+ * каталог не прочитался или не отдал свой mtime: по такому обходу нельзя судить, что
+ * список файлов полон, и кэшировать его нельзя.
+ */
+export interface VaultTree {
+  readonly files: readonly string[];
+  readonly dirs: readonly VaultDirStamp[];
+  readonly complete: boolean;
+}
+
+/**
  * Все .md под `dir`, кроме технических каталогов и названных в `skip`: абсолютные пути по
  * алфавиту. Сам `dir` под пропуск не попадает. Нечитаемый каталог пропускается.
  */
@@ -36,15 +57,31 @@ export function vaultMarkdownFiles(
   dir: string,
   options: VaultWalkOptions = {},
 ): string[] {
+  return [...vaultMarkdownTree(dir, options).files];
+}
+
+/** Тот же обход, но со штампами каталогов — для тех, кто держит список файлов у себя. */
+export function vaultMarkdownTree(
+  dir: string,
+  options: VaultWalkOptions = {},
+): VaultTree {
   const skip = new Set([...TECHNICAL_DIRS, ...(options.skip ?? [])]);
+  const dirs: VaultDirStamp[] = [];
+  let complete = true;
   const walk = (at: string): string[] => {
+    // mtime берём ДО чтения каталога: если файл появится между stat и readdir, штамп
+    // останется старым, следующий вызов увидит расхождение и перечитает каталог.
+    const mtimeNs = directoryMtime(at);
     let entries;
     try {
       entries = readdirSync(at, { withFileTypes: true });
     } catch (error) {
+      complete = false;
       options.onUnreadable?.(at, error);
       return [];
     }
+    if (mtimeNs === null) complete = false;
+    else dirs.push({ path: at, mtimeNs });
     return entries
       .flatMap((entry) => {
         const path = join(at, entry.name);
@@ -53,5 +90,13 @@ export function vaultMarkdownFiles(
       })
       .sort();
   };
-  return walk(dir);
+  return { files: walk(dir), dirs, complete };
+}
+
+function directoryMtime(dir: string): bigint | null {
+  try {
+    return statSync(dir, { bigint: true }).mtimeNs;
+  } catch {
+    return null;
+  }
 }

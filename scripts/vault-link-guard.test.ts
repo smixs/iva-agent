@@ -17,6 +17,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +25,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ToolContext } from "eve/tools";
 import { settled } from "./fixtures/tool-result.ts";
-import { unresolvedLinkTargets } from "../agent/lib/vault-links.ts";
+import { unresolvedLinkTargets, vaultLinks } from "../agent/lib/vault-links.ts";
 import { tempDir } from "./fixtures/temp-dir.ts";
 import { buildVaultGraph, writeVaultGraph } from "./memory/graph.ts";
 
@@ -430,3 +431,104 @@ test(
     assert.throws(() => buildVaultGraph(vault), /EACCES/u);
   },
 );
+
+// ─── кэш индекса: пути по mtime каталога, заголовки по mtime файла ──────────
+// Индекс живёт в процессе между вызовами (agent/lib/vault-links.ts): на живом vault это
+// 222 мс на каждую запись карточки. Здесь проверяется, что кэш не врёт после правки:
+// заголовок сменился, карточка появилась, стала двойником, исчезла.
+
+test("кэш: H1 перечитан после правки файла — старый заголовок больше не цель", () => {
+  const vault = tempDir("iva-links-cache-h1-");
+  mkdirSync(join(vault, "cards", "notes"), { recursive: true });
+  const file = join(vault, "cards/notes/ром.md");
+  writeFileSync(file, "# Ромашка Первая\n\nтекст\n", "utf8");
+  const judge = (target: string) =>
+    unresolvedLinkTargets([target], {
+      vaultDir: vault,
+      source: "cards/новая",
+      today: SUNDAY_W37,
+    });
+
+  assert.deepEqual(judge("Ромашка Первая"), []);
+  // Заголовок той же длины: инвалидация только по mtime, размер не меняется.
+  writeFileSync(file, "# Ромашка Вторая\n\nтекст\n", "utf8");
+  const stamp = new Date(Date.now() + 5_000);
+  utimesSync(file, stamp, stamp);
+  assert.deepEqual(judge("Ромашка Первая"), ["Ромашка Первая"]);
+  assert.deepEqual(judge("Ромашка Вторая"), []);
+});
+
+test("кэш: появление, двойник и удаление карточки меняют вердикт; список карточек равен обходу", () => {
+  const vault = tempDir("iva-links-cache-dir-");
+  mkdirSync(join(vault, "cards", "notes"), { recursive: true });
+  mkdirSync(join(vault, "cards", "projects"), { recursive: true });
+  const card = (rel: string, text = "факт\n") =>
+    writeFileSync(join(vault, rel), text, "utf8");
+  const judge = (target: string) =>
+    unresolvedLinkTargets([target], {
+      vaultDir: vault,
+      source: "cards/новая",
+      today: SUNDAY_W37,
+    });
+  // Без H1, чтобы резолв шёл только по путям и stem'у.
+  card("cards/notes/альфа.md");
+  assert.deepEqual(judge("альфа"), []);
+
+  card("cards/notes/бета.md");
+  assert.deepEqual(judge("бета"), [], "новая карточка видна без перезапуска");
+  assert.deepEqual(judge("notes/бета"), [], "суффикс тоже");
+
+  card("cards/projects/бета.md");
+  assert.deepEqual(judge("бета"), ["бета"], "двойник stem'а — битая ссылка");
+  assert.deepEqual(judge("notes/бета"), []);
+
+  rmSync(join(vault, "cards/projects/бета.md"));
+  assert.deepEqual(judge("бета"), [], "двойник удалён — снова однозначно");
+
+  card("cards/notes/альфа.md", "# Альфа\n\nтекст\n");
+  const stamp = new Date(Date.now() + 10_000);
+  utimesSync(join(vault, "cards/notes/альфа.md"), stamp, stamp);
+  assert.deepEqual(judge("Альфа"), [], "заголовок появился после правки");
+
+  rmSync(join(vault, "cards/notes/альфа.md"));
+  assert.deepEqual(judge("альфа"), ["альфа"]);
+
+  // Кэш против честного обхода: `onUnreadable` выключает кэш путей.
+  assert.deepEqual(
+    [...vaultLinks(vault, { extraPaths: ["cards/новая"] }).cards],
+    [
+      ...vaultLinks(vault, {
+        onUnreadable: () => {},
+        extraPaths: ["cards/новая"],
+      }).cards,
+    ],
+  );
+});
+
+test("кэш: одинаковый H1 у двух карточек — ссылка по заголовку битая, по stem'у — нет", () => {
+  const vault = tempDir("iva-links-cache-title-dup-");
+  mkdirSync(join(vault, "cards", "notes"), { recursive: true });
+  mkdirSync(join(vault, "cards", "projects"), { recursive: true });
+  writeFileSync(join(vault, "cards/notes/первая.md"), "# Двойник\n", "utf8");
+  writeFileSync(join(vault, "cards/projects/вторая.md"), "# Двойник\n", "utf8");
+  const options = { vaultDir: vault, source: "cards/новая", today: SUNDAY_W37 };
+  assert.deepEqual(unresolvedLinkTargets(["Двойник"], options), ["Двойник"]);
+  assert.deepEqual(unresolvedLinkTargets(["первая", "вторая"], options), []);
+});
+
+test("кэш: записываемая карточка (extraPaths) входит в индекс как раньше", () => {
+  const vault = tempDir("iva-links-cache-extra-");
+  mkdirSync(join(vault, "cards", "projects"), { recursive: true });
+  writeFileSync(join(vault, "cards/projects/гамма.md"), "факт\n", "utf8");
+  const options = {
+    vaultDir: vault,
+    source: "cards/notes/гамма",
+    today: SUNDAY_W37,
+  };
+  assert.deepEqual(unresolvedLinkTargets(["cards/notes/гамма"], options), []);
+  assert.deepEqual(
+    unresolvedLinkTargets(["гамма"], options),
+    ["гамма"],
+    "ссылка на ещё не записанный файл делает stem неоднозначным — как до кэша",
+  );
+});
