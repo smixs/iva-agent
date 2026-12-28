@@ -368,11 +368,15 @@ function watchLine(
   const message = message_id
     ? `, message_id=${message_id}${topic_id ? `, topic_id=${topic_id}` : ""}`
     : "";
+  // Метаданные группы прочитать не удалось (сбой, перегрузка прокси): чат в Watch есть,
+  // но модель видит, что последнего сообщения у неё нет.
+  const incomplete =
+    item.metadataIncomplete === true ? ", message metadata incomplete" : "";
   const automated =
     subject === undefined
       ? ""
       : `, automated letter, subject: ${gated(subject, flagged)}`;
-  return `- ${key} from ${who || "unknown"}: ${unread} unread${urgent ? ", urgent sender" : ""}${message}${waitingFrom(item)}${automated}`;
+  return `- ${key} from ${who || "unknown"}: ${unread} unread${urgent ? ", urgent sender" : ""}${message}${incomplete}${waitingFrom(item)}${automated}`;
 }
 
 function watchPrompt(candidates: readonly Candidate[], tr: Translate) {

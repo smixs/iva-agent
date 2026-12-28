@@ -178,6 +178,8 @@ test("on the wire: list_chats gets the documented arguments and a bearer; the an
       key: "tg:-1001",
       unread: 1,
       from: { username: undefined, name: "Команда" },
+      // Метаданных группы фикстура не отдала: чат в Watch остался, подробностей нет — это видно.
+      metadataIncomplete: true,
     },
   ]);
 });
@@ -853,4 +855,363 @@ test("live-dialog read recognizes out=true, dates and owner direction", async ()
     readDialog(async () => results([{ out: true }]), "tg:123", now),
     /valid date/,
   );
+});
+
+test("group reads are bounded and preserve list order across partial failures", async () => {
+  const groups = Array.from({ length: 11 }, (_, i) => ({
+    chat_id: -1002000 - i,
+    type: "Supergroup",
+    unread_mentions: 1,
+  }));
+  let active = 0,
+    peak = 0,
+    calls = 0;
+  const warnings: string[] = [];
+  const source = telegramSource(
+    {},
+    DATA,
+    async (name, args) => {
+      calls++;
+      if (name === "list_chats")
+        return results(args.chat_type === "group" ? groups : []);
+      active++;
+      peak = Math.max(peak, active);
+      const id = -Number(args.chat_id) - 1002000;
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, id === 0 ? 10 : 1),
+      );
+      active--;
+      if (
+        (id === 1 && name === "list_messages") ||
+        (id === 2 && name === "get_message_link")
+      )
+        throw new Error("ECONNRESET");
+      return name === "list_messages" ? results([{ id: id + 1 }]) : "no link";
+    },
+    (line) => warnings.push(line),
+  );
+  const checked = await source.check();
+  assert.equal(checked.error, null);
+  assert.equal(peak, 2);
+  assert.equal(active, 0);
+  assert.equal(calls, 2 + groups.length * 2 - 1);
+  assert.equal(warnings.length, 2);
+  assert.deepEqual(
+    checked.items.map((i) => i.key),
+    groups.map((g) => "tg:" + g.chat_id),
+  );
+  assert.deepEqual(
+    checked.items.map((i) => i.message_id),
+    groups.map((_, i) => (i === 1 ? undefined : i + 1)),
+  );
+  // Чат без прочитанных метаданных помечен; известный id сообщения — нет (тема неизвестна).
+  assert.deepEqual(
+    checked.items.map((i) => i.metadataIncomplete),
+    groups.map((_, i) => (i === 1 ? true : undefined)),
+  );
+});
+
+test("on the wire: concurrent group reads keep distinct message ids", async (t) => {
+  const groups = [-100201, -100202, -100203, -100204, -100205].map(
+    (chat_id) => ({ chat_id, type: "Supergroup", unread_mentions: 1 }),
+  );
+  const proxy = await startProxy(
+    "tok",
+    (args) => results(args.chat_type === "group" ? groups : []),
+    (name, args) =>
+      name === "list_messages"
+        ? results([{ id: -Number(args.chat_id) }])
+        : "no link",
+  );
+  t.after(proxy.close);
+  const checked = await telegramSource(
+    {},
+    DATA,
+    proxyCallTool(proxy.url, "tok"),
+  ).check();
+  assert.equal(checked.error, null);
+  assert.deepEqual(
+    checked.items.map((i) => i.message_id),
+    groups.map((g) => -g.chat_id),
+  );
+});
+
+/** Прокси с квотой: больше двух одновременных чтений метаданных — 429, как у строгого лимита. */
+test("two concurrent reads fit a strict quota of two and keep every group's metadata", async () => {
+  const groups = Array.from({ length: 12 }, (_, i) => ({
+    chat_id: -1002000 - i,
+    type: "Supergroup",
+    unread_mentions: 1,
+  }));
+  let active = 0,
+    peak = 0,
+    limited = 0;
+  const warnings: string[] = [];
+  const checked = await telegramSource(
+    {},
+    DATA,
+    async (name, args) => {
+      if (name === "list_chats")
+        return results(args.chat_type === "group" ? groups : []);
+      const load = ++active;
+      peak = Math.max(peak, active);
+      const i = -Number(args.chat_id) - 1002000;
+      await new Promise<void>((resolve) => setTimeout(resolve, 3));
+      active--;
+      if (load > 2) {
+        limited++;
+        throw new Error("429 Retry-After: 5");
+      }
+      return name === "list_messages"
+        ? results([{ id: i + 1 }])
+        : `Link: https://t.me/c/${2000 + i}/77/${i + 1}`;
+    },
+    (line) => warnings.push(line),
+  ).check();
+  assert.equal(checked.error, null);
+  assert.equal(peak, 2);
+  assert.equal(active, 0);
+  assert.equal(limited, 0);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(
+    checked.items.map((i) => i.message_id),
+    groups.map((_, i) => i + 1),
+  );
+  assert.deepEqual(
+    checked.items.map((i) => i.topic_id),
+    groups.map(() => 77),
+  );
+  assert.deepEqual(
+    checked.items.map((i) => i.metadataIncomplete),
+    groups.map(() => undefined),
+  );
+});
+
+/** Перегрузка с короткой паузой: новые вызовы ждут Retry-After, остальные группы дочитываются. */
+test("after a 429 new reads wait for Retry-After instead of piling on", async () => {
+  const groups = Array.from({ length: 4 }, (_, i) => ({
+    chat_id: -1002000 - i,
+    type: "Supergroup",
+    unread_mentions: 1,
+  }));
+  const started: Array<{ readonly i: number; readonly at: number }> = [];
+  const warnings: string[] = [];
+  const begin = Date.now();
+  const checked = await telegramSource(
+    {},
+    DATA,
+    async (name, args) => {
+      if (name === "list_chats")
+        return results(args.chat_type === "group" ? groups : []);
+      const i = -Number(args.chat_id) - 1002000;
+      if (name === "list_messages") {
+        started.push({ i, at: Date.now() - begin });
+        if (i === 0) throw new Error("429 Retry-After: 1");
+      }
+      return name === "list_messages" ? results([{ id: i + 1 }]) : "no link";
+    },
+    (line) => warnings.push(line),
+  ).check();
+  const elapsed = Date.now() - begin;
+  assert.equal(checked.error, null);
+  assert.ok(elapsed >= 900, `waited ${elapsed} ms`);
+  // Первая группа осталась без метаданных и помечена, остальные прочитаны после паузы.
+  assert.deepEqual(
+    checked.items.map((i) => i.message_id),
+    [undefined, 2, 3, 4],
+  );
+  assert.deepEqual(
+    checked.items.map((i) => i.metadataIncomplete),
+    [true, undefined, undefined, undefined],
+  );
+  assert.equal(warnings.length, 1);
+  // Ни один вызов не повторился вслепую: по одному чтению на группу.
+  assert.deepEqual(started.map((call) => call.i).sort(), [0, 1, 2, 3]);
+  // Группы после паузы начаты не раньше запрошенной секунды.
+  for (const call of started.filter((one) => one.i >= 2))
+    assert.ok(call.at >= 900, `group ${call.i} started at ${call.at} ms`);
+});
+
+/** Пауза длиннее запаса: метаданные оставшихся групп не читаем, чаты остаются с отметкой. */
+test("a Retry-After longer than the wait budget keeps chats without metadata and stops calling", async () => {
+  const groups = Array.from({ length: 6 }, (_, i) => ({
+    chat_id: -1002000 - i,
+    type: "Supergroup",
+    unread_mentions: 1,
+  }));
+  let calls = 0;
+  const warnings: string[] = [];
+  const begin = Date.now();
+  const checked = await telegramSource(
+    {},
+    DATA,
+    async (name, args) => {
+      calls++;
+      if (name === "list_chats")
+        return results(args.chat_type === "group" ? groups : []);
+      throw new Error("429 Retry-After: 5");
+    },
+    (line) => warnings.push(line),
+  ).check();
+  assert.equal(checked.error, null);
+  assert.ok(Date.now() - begin < 2_000, "did not wait out the long pause");
+  assert.deepEqual(
+    checked.items.map((i) => i.key),
+    groups.map((g) => "tg:" + g.chat_id),
+  );
+  assert.deepEqual(
+    checked.items.map((i) => i.metadataIncomplete),
+    groups.map(() => true),
+  );
+  // Два вызова уже были в полёте и получили 429, остальные четыре не отправлялись вовсе.
+  assert.equal(calls, 2 + 2);
+  assert.equal(warnings.length, 3);
+  assert.match(
+    warnings.at(-1) ?? "",
+    /rate limited, 4 groups without metadata/u,
+  );
+});
+
+/** Фикстура прокси, который отвечает 429 на чтение метаданных: кодом HTTP или отказом MCP. */
+async function startLimitedProxy(
+  groups: readonly unknown[],
+  mode: "http" | "tool" | "chats",
+): Promise<{
+  readonly url: string;
+  readonly calls: string[];
+  readonly close: () => Promise<void>;
+}> {
+  const calls: string[] = [];
+  const server: Server = createServer((req, res) => {
+    if (req.method !== "POST") {
+      res.writeHead(405).end();
+      return;
+    }
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += chunk.toString()));
+    req.on("end", () => {
+      const request = JSON.parse(body) as {
+        readonly id?: unknown;
+        readonly method?: string;
+        readonly params?: {
+          readonly protocolVersion?: string;
+          readonly name?: string;
+          readonly arguments?: Record<string, unknown>;
+        };
+      };
+      if (request.id === undefined || request.id === null) {
+        res.writeHead(202).end();
+        return;
+      }
+      if (request.method !== "tools/call") {
+        res.setHeader("content-type", "application/json");
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              protocolVersion: request.params?.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "limited", version: "1" },
+            },
+          }),
+        );
+        return;
+      }
+      const name = request.params?.name ?? "";
+      calls.push(name);
+      const answer = (text: string, isError = false) => {
+        res.setHeader("content-type", "application/json");
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: { content: [{ type: "text", text }], isError },
+          }),
+        );
+      };
+      if (name === "list_chats") {
+        if (mode === "chats") {
+          res.writeHead(429, { "Retry-After": "5" }).end("Too Many Requests");
+          return;
+        }
+        answer(
+          results(
+            request.params?.arguments?.chat_type === "group" ? [...groups] : [],
+          ),
+        );
+        return;
+      }
+      if (mode === "http") {
+        res.writeHead(429, { "Retry-After": "5" }).end("Too Many Requests");
+        return;
+      }
+      answer("429 Retry-After: 5", true);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    calls,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+test("on the wire: HTTP 429 and an MCP tool error keep the chats and mark them incomplete", async (t) => {
+  for (const mode of ["http", "tool"] as const) {
+    const groups = [-100201, -100202, -100203, -100204, -100205, -100206].map(
+      (chat_id) => ({ chat_id, type: "Supergroup", unread_mentions: 1 }),
+    );
+    const proxy = await startLimitedProxy(groups, mode);
+    t.after(proxy.close);
+    const warnings: string[] = [];
+    const begin = Date.now();
+    const checked = await telegramSource(
+      {},
+      DATA,
+      proxyCallTool(proxy.url, "tok", 220),
+      (line) => warnings.push(line),
+    ).check();
+    assert.equal(checked.error, null, mode);
+    assert.ok(Date.now() - begin < 2_000, `${mode} waited 5 s of Retry-After`);
+    assert.deepEqual(
+      checked.items.map((i) => i.key),
+      groups.map((g) => "tg:" + g.chat_id),
+      mode,
+    );
+    assert.deepEqual(
+      checked.items.map((i) => i.metadataIncomplete),
+      groups.map(() => true),
+      mode,
+    );
+    assert.deepEqual(
+      checked.items.map((i) => i.message_id),
+      groups.map(() => undefined),
+      mode,
+    );
+    // isError молча не глотается: два вызова в полёте дали предупреждения, как и HTTP 429.
+    assert.equal(warnings.length, 3, mode);
+    assert.equal(
+      proxy.calls.filter((name) => name === "list_messages").length,
+      2,
+      mode,
+    );
+  }
+});
+
+test("on the wire: 429 on list_chats is a source error", async (t) => {
+  const proxy = await startLimitedProxy([], "chats");
+  t.after(proxy.close);
+  const checked = await telegramSource(
+    {},
+    DATA,
+    proxyCallTool(proxy.url, "tok", 220),
+  ).check();
+  assert.deepEqual(checked.items, []);
+  assert.notEqual(checked.error, null);
 });

@@ -1446,6 +1446,21 @@ test("Watch prompt carries the group message, topic and username from the source
   assert.match(h.prompts[0] ?? "", /message_id=40, topic_id=12/u);
 });
 
+test("Watch prompt marks a group whose message metadata could not be read", async () => {
+  const h = harness();
+  const item = {
+    ...chat(-1004398169447, 1, "Team"),
+    metadataIncomplete: true,
+  };
+  h.tg = { items: [item], error: null };
+  writeState(h, staleSeen(item));
+  await runProactiveTick(NOON, h.deps);
+  assert.match(
+    h.prompts[0] ?? "",
+    /tg:-1004398169447 from Team: 1 unread, message metadata incomplete/u,
+  );
+});
+
 test("Telegram metadata reaches the Watch turn through precheck and candidate selection", async () => {
   const { telegramSource } = await import("./precheck.ts");
   for (const forum of [false, true]) {
