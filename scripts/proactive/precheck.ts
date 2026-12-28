@@ -197,6 +197,8 @@ function proxyToken(env: NodeJS.ProcessEnv, dataDir: string): string {
   }
 }
 
+const GROUP_BATCH_SIZE = 4;
+
 /** Оба вызова `list_chats` (личные, группы) → пункты без повторов. */
 async function listChats(
   call: CallTool,
@@ -219,11 +221,24 @@ async function listChats(
     );
     if (rows.length >= limit)
       log(`proactive: telegram ${chatType} chats hit the limit ${limit}`);
-    for (const item of rows.map((row) => chatItem(row, botId))) {
-      if (!item) continue;
-      const metadata =
-        chatType === "group" ? await groupMessage(call, item, log) : {};
-      items.set(item.key, { ...item, ...metadata });
+    const chats = rows
+      .map((row) => chatItem(row, botId))
+      .filter((item) => item !== null);
+    if (chatType === "user") {
+      for (const item of chats) items.set(item.key, item);
+      continue;
+    }
+    // Каждый вызов открывает MCP-соединение. Ограничиваем их число и
+    // добавляем группы в порядке списка, даже если ответы пришли вразнобой.
+    for (let i = 0; i < chats.length; i += GROUP_BATCH_SIZE) {
+      const batch = chats.slice(i, i + GROUP_BATCH_SIZE);
+      const enriched = await Promise.all(
+        batch.map(async (item) => ({
+          ...item,
+          ...(await groupMessage(call, item, log)),
+        })),
+      );
+      for (const item of enriched) items.set(item.key, item);
     }
   }
   return [...items.values()];

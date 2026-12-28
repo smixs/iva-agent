@@ -854,3 +854,77 @@ test("live-dialog read recognizes out=true, dates and owner direction", async ()
     /valid date/,
   );
 });
+
+test("group reads are bounded and preserve list order across partial failures", async () => {
+  const groups = Array.from({ length: 11 }, (_, i) => ({
+    chat_id: -1002000 - i,
+    type: "Supergroup",
+    unread_mentions: 1,
+  }));
+  let active = 0,
+    peak = 0,
+    calls = 0;
+  const warnings: string[] = [];
+  const source = telegramSource(
+    {},
+    DATA,
+    async (name, args) => {
+      calls++;
+      if (name === "list_chats")
+        return results(args.chat_type === "group" ? groups : []);
+      active++;
+      peak = Math.max(peak, active);
+      const id = -Number(args.chat_id) - 1002000;
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, id === 0 ? 10 : 1),
+      );
+      active--;
+      if (
+        (id === 1 && name === "list_messages") ||
+        (id === 2 && name === "get_message_link")
+      )
+        throw new Error("ECONNRESET");
+      return name === "list_messages" ? results([{ id: id + 1 }]) : "no link";
+    },
+    (line) => warnings.push(line),
+  );
+  const checked = await source.check();
+  assert.equal(checked.error, null);
+  assert.equal(peak, 4);
+  assert.equal(active, 0);
+  assert.equal(calls, 2 + groups.length * 2 - 1);
+  assert.equal(warnings.length, 2);
+  assert.deepEqual(
+    checked.items.map((i) => i.key),
+    groups.map((g) => "tg:" + g.chat_id),
+  );
+  assert.deepEqual(
+    checked.items.map((i) => i.message_id),
+    groups.map((_, i) => (i === 1 ? undefined : i + 1)),
+  );
+});
+
+test("on the wire: concurrent group reads keep distinct message ids", async (t) => {
+  const groups = [-100201, -100202, -100203, -100204, -100205].map(
+    (chat_id) => ({ chat_id, type: "Supergroup", unread_mentions: 1 }),
+  );
+  const proxy = await startProxy(
+    "tok",
+    (args) => results(args.chat_type === "group" ? groups : []),
+    (name, args) =>
+      name === "list_messages"
+        ? results([{ id: -Number(args.chat_id) }])
+        : "no link",
+  );
+  t.after(proxy.close);
+  const checked = await telegramSource(
+    {},
+    DATA,
+    proxyCallTool(proxy.url, "tok"),
+  ).check();
+  assert.equal(checked.error, null);
+  assert.deepEqual(
+    checked.items.map((i) => i.message_id),
+    groups.map((g) => -g.chat_id),
+  );
+});
