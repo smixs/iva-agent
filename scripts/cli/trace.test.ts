@@ -34,6 +34,7 @@ import {
   formatEventLine,
   formatTurn,
   formatTurnList,
+  loadTraceForShow,
   parseTraceLine,
   readServicePort,
   selectTurn,
@@ -2081,4 +2082,78 @@ test("a journal with old and new action.result lines prints both", async () => {
     /result: \{"callId":"c1","toolName":"memory_search","output":\{"hits":\[\{"card":"…\[deep\]"\}\]\}\}/u,
   );
   assert.match(out(), /result: \{"exitCode":2,"stderr":"ls: No such file\\n"/u);
+});
+
+test("loadTraceForShow stitches a midnight-crossing turn without reading unrelated days", () => {
+  const root = world("midnight-load");
+  const traceDir = join(root, "data", "trace");
+  write(
+    root,
+    "data/trace/2026-08-01.jsonl",
+    `${line({
+      ts: "2026-08-01T10:00:00.000Z",
+      turn: "turn_0",
+      session: "old-sess",
+      source: "chat",
+      kind: "eve",
+      name: "turn.started",
+      data: {},
+    })}\n`,
+  );
+  write(
+    root,
+    "data/trace/2026-08-16.jsonl",
+    [
+      "not json",
+      line({
+        ts: "2026-08-16T23:59:58.000Z",
+        turn: "tg:1:100",
+        source: "inbound",
+        kind: "inbound",
+        name: "received",
+        data: {},
+      }),
+      line({
+        ts: "2026-08-16T23:59:59.000Z",
+        turn: "turn_9",
+        session: "s1",
+        source: "chat",
+        kind: "turn",
+        name: "bound",
+        data: { updateKey: "tg:1:100" },
+      }),
+    ].join("\n") + "\n",
+  );
+  write(
+    root,
+    "data/trace/2026-08-17.jsonl",
+    [
+      line({
+        ts: "2026-08-17T00:00:02.000Z",
+        turn: "turn_9",
+        session: "s1",
+        source: "chat",
+        kind: "eve",
+        name: "turn.started",
+        data: {},
+      }),
+      line({
+        ts: "2026-08-17T00:00:05.000Z",
+        turn: "turn_9",
+        session: "s1",
+        source: "chat",
+        kind: "eve",
+        name: "turn.completed",
+        data: {},
+      }),
+    ].join("\n") + "\n",
+  );
+
+  for (const selector of ["last", "turn_9", "s1/turn_9", "tg:1:100"]) {
+    const { selected } = loadTraceForShow(traceDir, selector);
+    assert.equal(selected?.key, "s1|turn_9", `selector=${selector}`);
+    assert.equal(selected?.events.length, 4, `selector=${selector} keeps all 4 events`);
+  }
+  assert.equal(loadTraceForShow(traceDir, "old-sess/turn_0").selected?.key, "old-sess|turn_0");
+  assert.equal(loadTraceForShow(traceDir, "turn_missing").selected, undefined);
 });
