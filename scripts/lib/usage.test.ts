@@ -538,3 +538,42 @@ void test("POISON usage skips arbitrary JSON scalars and arrays, seed 20261016",
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+void test("calendar windows use the time zone of each report at local midnight", () => {
+  const now = Date.parse("2026-07-31T17:00:00Z");
+  const entries = [
+    step({ ts: "invalid", total: 999 }),
+    step({ ts: "2026-07-31T16:59:59Z", total: 1 }),
+    step({ ts: "2026-07-31T17:00:00Z", total: 2 }),
+    step({ ts: "2026-08-02T00:00:00+07:00", total: 4 }),
+  ];
+  const local = { now, tz: "Asia/Krasnoyarsk" };
+  assert.equal(
+    summarize(entries, { ...local, window: "today" }).totals.total,
+    2,
+  );
+  assert.equal(
+    summarize(entries, { ...local, window: "month" }).totals.total,
+    6,
+  );
+  for (const window of ["today", "month"] as const) {
+    assert.equal(
+      summarize(entries, { now, tz: "UTC", window }).totals.total,
+      3,
+    );
+  }
+});
+
+void test("both repeated hours count on a daylight saving transition", () => {
+  const entries = [
+    step({ ts: "2026-11-01T01:30:00-04:00", total: 1 }),
+    step({ ts: "2026-11-01T01:30:00-05:00", total: 2 }),
+    step({ ts: "2026-11-02T00:00:00-05:00", total: 4 }),
+  ];
+  const summary = summarize(entries, {
+    now: Date.parse("2026-11-01T23:59:59-05:00"),
+    tz: "America/New_York",
+    window: "today",
+  });
+  assert.equal(summary.totals.total, 3);
+});
