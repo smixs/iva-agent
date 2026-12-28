@@ -97,15 +97,20 @@ const LINK_SKIP = ["attachments", "backup"];
  * записями почти не меняется. Раньше индекс на каждый вызов читал КАЖДЫЙ .md всего vault
  * (23 МБ на живом vault — 222 мс) ради заголовков H1, которые нужны последними в порядке
  * резолва. Теперь:
- *   • список путей — из readdir, переиспользуется, пока не сменился mtime ни одного
- *     прочитанного каталога (файл добавили, убрали, переименовали — mtime другой);
- *   • заголовки H1 читаются только у файла с новым mtime/размером и только если ссылка не
- *     разрешилась путём, суффиксом или stem'ом.
+ *   • список путей — из readdir, переиспользуется, пока не сменились mtime, ctime и inode
+ *     ни одного прочитанного каталога (файл добавили, убрали, переименовали — mtime
+ *     другой; chmod, подмена каталога — ctime и inode);
+ *   • заголовки H1 читаются только у файла с новым снимком (mtime/ctime/размер/inode) и
+ *     только если ссылка не разрешилась путём, суффиксом или stem'ом;
+ *   • снимок моложе порога и ошибка чтения не кэшируются вовсе: часы ФС идут шагом, и
+ *     запись в том же шаге штампа не меняет.
  * Ключ кэша — каталог vault: набор пропусков у индекса ссылок один (LINK_SKIP).
  */
 interface TitleMemo {
   readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
   readonly size: bigint;
+  readonly ino: bigint;
   /** Нормализованный H1 или null, если заголовка нет. */
   readonly key: string | null;
 }
@@ -147,17 +152,33 @@ function cacheFor(vaultDir: string): VaultCache {
  * Штампы старше порога надёжны — любая правка после обхода дала бы другое значение.
  */
 function stampsMatch(dirs: readonly VaultDirStamp[]): boolean {
-  return dirs.every(
-    ({ path, mtimeNs }) =>
-      stampSettled(mtimeNs) &&
-      statSync(path, { bigint: true, throwIfNoEntry: false })?.mtimeNs ===
-        mtimeNs,
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  return dirs.every(({ path, mtimeNs, ctimeNs, ino }) => {
+    if (!stampSettled(mtimeNs, nowNs) || !stampSettled(ctimeNs, nowNs))
+      return false;
+    const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
+    return (
+      stats !== undefined &&
+      stats.mtimeNs === mtimeNs &&
+      stats.ctimeNs === ctimeNs &&
+      stats.ino === ino
+    );
+  });
+}
+
+/** Снимок записи устоялся: с него прошло больше порога, значит правка его изменила бы. */
+function statsSettled(
+  stats: { mtimeNs: bigint; ctimeNs: bigint },
+  nowNs: bigint,
+): boolean {
+  return (
+    stampSettled(stats.mtimeNs, nowNs) && stampSettled(stats.ctimeNs, nowNs)
   );
 }
 
-/** Прошло ли с mtime достаточно, чтобы «mtime не изменился» что-то доказывало. */
-function stampSettled(mtimeNs: bigint): boolean {
-  return BigInt(Date.now()) * 1_000_000n - mtimeNs > STEP_GRACE_NS;
+/** Прошло ли со штампа достаточно, чтобы «он не изменился» что-то доказывало. */
+function stampSettled(stampNs: bigint, nowNs: bigint): boolean {
+  return nowNs - stampNs > STEP_GRACE_NS;
 }
 
 /**
@@ -181,8 +202,14 @@ function vaultPaths(
     relative(vaultDir, file).split(sep).join("/").slice(0, -3),
   );
   // Кэшируется только полный обход: нечитаемый каталог — это не «столько же карточек»,
-  // а неизвестный список, и держать его в кэше значит гадать.
-  cache.tree = tree.complete ? { dirs: tree.dirs, paths } : null;
+  // а неизвестный список, и держать его в кэше значит гадать. Снимок со свежим каталогом
+  // тоже не кэшируется: часы ФС идут шагом, и файл, записанный в том же шаге, штампа не
+  // меняет — кэш отдал бы список без него и после паузы.
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  cache.tree =
+    tree.complete && tree.dirs.every((stamp) => statsSettled(stamp, nowNs))
+      ? { dirs: tree.dirs, paths }
+      : null;
   return paths;
 }
 
@@ -236,13 +263,18 @@ function pathIndex(
   return index;
 }
 
-/** Нормализованный H1 карточки; null — файла нет, он нечитаем или заголовка в нём нет. */
-function titleKeyOf(file: string, relNoExt: string): string | null {
+/**
+ * Нормализованный H1 карточки; null — заголовка нет, undefined — файл не прочитался.
+ * Разница важна: отсутствие заголовка — свойство файла, его можно запомнить, а ошибка
+ * чтения (chmod, занятый файл) — состояние момента, и запоминать её как «заголовка нет»
+ * значит держать в кэше неверный ответ и после возврата прав.
+ */
+function titleKeyOf(file: string, relNoExt: string): string | null | undefined {
   let content: string;
   try {
     content = readFileSync(file, "utf8");
   } catch {
-    return null; // нечитаемый файл: путь и stem уже в индексе, заголовка просто нет
+    return undefined;
   }
   const title = extractTitle(content, relNoExt);
   if (title === null) return null;
@@ -266,6 +298,7 @@ function titleIndexFor(
   for (const rel of [...cache.titles.keys()])
     if (!seen.has(rel)) cache.titles.delete(rel);
   const index: TitleIndex = { unique: new Map(), ambiguous: new Set() };
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
   for (const relNoExt of all) {
     const file = join(vaultDir, `${relNoExt}.md`);
     const stats = statSync(file, { bigint: true, throwIfNoEntry: false });
@@ -274,18 +307,28 @@ function titleIndexFor(
       continue;
     }
     let memo = cache.titles.get(relNoExt);
+    // Попадание — снимок совпал с запомненным, а запоминается только устоявшийся снимок:
+    // проверять свежесть на каждом файле значило бы платить за это на каждом ходу.
     if (
       memo === undefined ||
       memo.mtimeNs !== stats.mtimeNs ||
+      memo.ctimeNs !== stats.ctimeNs ||
       memo.size !== stats.size ||
-      !stampSettled(stats.mtimeNs)
+      memo.ino !== stats.ino
     ) {
+      const key = titleKeyOf(file, relNoExt);
       memo = {
         mtimeNs: stats.mtimeNs,
+        ctimeNs: stats.ctimeNs,
         size: stats.size,
-        key: titleKeyOf(file, relNoExt),
+        ino: stats.ino,
+        key: key ?? null,
       };
-      cache.titles.set(relNoExt, memo);
+      // Снимок свежего файла и ошибку чтения не запоминаем: правка в том же шаге часов ФС
+      // не меняет ни mtime, ни размер, ни inode, а нечитаемый файл может стать читаемым.
+      if (statsSettled(stats, nowNs) && key !== undefined)
+        cache.titles.set(relNoExt, memo);
+      else cache.titles.delete(relNoExt);
     }
     if (memo.key !== null)
       addKey(index.unique, index.ambiguous, memo.key, relNoExt);

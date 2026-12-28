@@ -29,18 +29,21 @@ export interface VaultWalkOptions {
 }
 
 /**
- * Каталог, который прочитал обход, и mtime его записи на момент чтения. Добавление,
- * удаление и переименование файла меняет mtime каталога, поэтому по штампам видно, что
- * список файлов не менялся и обход можно не повторять. Сравнивает штампы тот, кто кэширует.
+ * Каталог, который прочитал обход, и снимок его записи на момент чтения. Добавление,
+ * удаление и переименование файла меняет mtime каталога, chmod и подмена каталога —
+ * ctime и inode: по штампам видно, что список файлов не менялся и обход можно не
+ * повторять. Сравнивает штампы тот, кто кэширует.
  */
 export interface VaultDirStamp {
   readonly path: string;
   readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly ino: bigint;
 }
 
 /**
  * Файлы обхода и штампы всех прочитанных каталогов. `complete` — false, если хотя бы один
- * каталог не прочитался или не отдал свой mtime: по такому обходу нельзя судить, что
+ * каталог не прочитался или не отдал свой штамп: по такому обходу нельзя судить, что
  * список файлов полон, и кэшировать его нельзя.
  */
 export interface VaultTree {
@@ -52,12 +55,16 @@ export interface VaultTree {
 /**
  * Все .md под `dir`, кроме технических каталогов и названных в `skip`: абсолютные пути по
  * алфавиту. Сам `dir` под пропуск не попадает. Нечитаемый каталог пропускается.
+ *
+ * Штампы каталогов этому вызову не нужны, поэтому stat по каталогам не делается: тем, кто
+ * просто читает список (поиск, эмбеддинги, чистка), он стоил бы лишнего прохода на каждый
+ * каталог.
  */
 export function vaultMarkdownFiles(
   dir: string,
   options: VaultWalkOptions = {},
 ): string[] {
-  return [...vaultMarkdownTree(dir, options).files];
+  return [...walkMarkdown(dir, options, false).files];
 }
 
 /** Тот же обход, но со штампами каталогов — для тех, кто держит список файлов у себя. */
@@ -65,13 +72,21 @@ export function vaultMarkdownTree(
   dir: string,
   options: VaultWalkOptions = {},
 ): VaultTree {
+  return walkMarkdown(dir, options, true);
+}
+
+function walkMarkdown(
+  dir: string,
+  options: VaultWalkOptions,
+  withStamps: boolean,
+): VaultTree {
   const skip = new Set([...TECHNICAL_DIRS, ...(options.skip ?? [])]);
   const dirs: VaultDirStamp[] = [];
   let complete = true;
   const walk = (at: string): string[] => {
-    // mtime берём ДО чтения каталога: если файл появится между stat и readdir, штамп
+    // Штамп берём ДО чтения каталога: если файл появится между stat и readdir, штамп
     // останется старым, следующий вызов увидит расхождение и перечитает каталог.
-    const mtimeNs = directoryMtime(at);
+    const stamp = withStamps ? directoryStamp(at) : null;
     let entries;
     try {
       entries = readdirSync(at, { withFileTypes: true });
@@ -80,8 +95,10 @@ export function vaultMarkdownTree(
       options.onUnreadable?.(at, error);
       return [];
     }
-    if (mtimeNs === null) complete = false;
-    else dirs.push({ path: at, mtimeNs });
+    if (withStamps) {
+      if (stamp === null) complete = false;
+      else dirs.push(stamp);
+    }
     return entries
       .flatMap((entry) => {
         const path = join(at, entry.name);
@@ -93,9 +110,15 @@ export function vaultMarkdownTree(
   return { files: walk(dir), dirs, complete };
 }
 
-function directoryMtime(dir: string): bigint | null {
+function directoryStamp(dir: string): VaultDirStamp | null {
   try {
-    return statSync(dir, { bigint: true }).mtimeNs;
+    const stats = statSync(dir, { bigint: true });
+    return {
+      path: dir,
+      mtimeNs: stats.mtimeNs,
+      ctimeNs: stats.ctimeNs,
+      ino: stats.ino,
+    };
   } catch {
     return null;
   }
