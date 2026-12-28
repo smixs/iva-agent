@@ -1129,7 +1129,7 @@ void test("лимит факта: 499 и 500 сохраняются, переп�
   const reject = async (text: string) => {
     const result = await write(text);
     assert.equal(result.ok, false);
-    assert.match(result.error ?? "", /500.*раздели/iu);
+    assert.match(result.error ?? "", /500 единиц UTF-16.*раздели/iu);
   };
   await reject("я".repeat(501));
   assert.equal(existsSync(file), false);

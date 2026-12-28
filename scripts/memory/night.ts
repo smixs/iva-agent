@@ -236,13 +236,20 @@ function writable(card: string): Card | null {
 }
 
 /** Факты в Log без повторов (сравнение без даты и указателя). */
-function withFacts(body: string, rows: readonly string[]): string {
-  const log = cs.sectionRows(body, "Log") ?? [];
+function withFacts(
+  body: string,
+  rows: readonly string[],
+  legacy?: ReadonlySet<string>,
+): string {
+  const stored = cs.sectionRows(body, "Log") ?? [];
+  const log = legacy?.size
+    ? stored.filter((line) => !legacy.has(line))
+    : stored;
   const keys = new Set(log.map(cs.logFactKey));
   const fresh = [...new Set(rows)].filter(
     (row) => !keys.has(cs.logFactKey(row)),
   );
-  return fresh.length
+  return fresh.length || log.length !== stored.length
     ? cs.replaceH2Sections(body, "Log", [...log, ...fresh])
     : body;
 }
@@ -555,19 +562,31 @@ class Day {
   /** Факты и алиасы в Card; неписуемая Card — факты в pending и Alert. */
   facts(answer: DayAnswer): void {
     const date = this.cache.date;
-    // Старый кэш проходит мимо схемы. Сохраняем уже принятый факт целиком.
-    const row = (fact: DayAnswer["facts"][number]) =>
-      `- ${date}: ${cs.sanitizeField(fact.text, fact.text.length)} · [[daily/${date}]] ${this.times.get(fact.src[0])}`;
     const names = [...answer.facts, ...answer.aliases].map((item) => item.card);
     for (const name of new Set(names)) {
-      const rows = answer.facts.filter((f) => f.card === name).map(row);
+      const legacy = new Set<string>();
+      const rows = answer.facts
+        .filter((f) => f.card === name)
+        .map((fact) => {
+          const row = (text: string) =>
+            `- ${date}: ${text} · [[daily/${date}]] ${this.times.get(fact.src[0])}`;
+          const full = cs.sanitizeField(fact.text, fact.text.length);
+          // Старый кэш мог пережить коммит до записи pass.applied. Сравниваем
+          // всю строку с источником, включая замену оборванной пары при записи UTF-8.
+          if (!cs.fitsFactText(full)) {
+            legacy.add(
+              Buffer.from(row(cs.sanitizeField(fact.text))).toString(),
+            );
+          }
+          return row(full);
+        });
       const card = this.cardOf(answer, name);
       const draft = card ? this.draft(card) : null;
       if (!draft) {
         if (card && rows.length) queuePending(this.cache, card, rows);
         continue;
       }
-      draft.body = withFacts(draft.body, rows);
+      draft.body = withFacts(draft.body, rows, legacy);
       const aliases = answer.aliases.filter((item) => item.card === name);
       mergeAliases(
         draft,

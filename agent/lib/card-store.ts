@@ -291,7 +291,7 @@ export function fitsFactText(value: string): boolean {
   return value.length <= FACT_TEXT_LIMIT;
 }
 
-export const FACT_TEXT_HINT = `Факт до ${FACT_TEXT_LIMIT} символов. Раздели длинный текст на отдельные факты, сохрани источник каждого.`;
+export const FACT_TEXT_HINT = `Факт до ${FACT_TEXT_LIMIT} единиц UTF-16. Раздели длинный текст на отдельные факты, сохрани источник каждого.`;
 
 /** Поле Card одной строкой: без фенсов, разделителей frontmatter и заголовков. Один
  * санитайзер на дневной write_card и ночь. */
