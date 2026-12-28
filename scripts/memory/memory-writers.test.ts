@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ import { toInputSchema } from "eve/tools";
 import "../lib/ts-esm-hooks.ts";
 
 const writeCard = (await import("../../agent/tools/write_card.ts")).default;
+const { readCards } = await import("../../agent/tools/write_card.ts");
 const writeFile = (await import("../../agent/tools/write_file.ts")).default;
 const { writeCore } = await import("../../agent/lib/core-write.ts");
 const context = {} as ToolContext;
@@ -1109,4 +1111,52 @@ void test(`write_card status: последовательности операц�
     ),
     { seed: STATUS_SEED, numRuns: 25 },
   );
+});
+
+void test("write_card fact не затирает внешнюю правку при несвежем снимке кэша (#481)", async (t) => {
+  const fx = fixture(t);
+  const file = join(fx.vault, "cards/notes/альфа.md");
+  mkdirSync(join(fx.vault, "cards/notes"), { recursive: true });
+  const stamp = new Date(2026, 11, 20, 12, 0, 0);
+  const doc = (body: string): string =>
+    [
+      "---",
+      'type: "note"',
+      'description: "test"',
+      "---",
+      "# Альфа",
+      "",
+      body,
+      "",
+      "## Log",
+      "",
+      "## Related",
+      "",
+      "## History",
+      "",
+    ].join("\n");
+
+  writeFileSync(file, doc("before"));
+  utimesSync(file, stamp, stamp);
+  readCards(fx.vault); // кэш запоминает разбор «before» вместе со снимком файла
+  // Внешняя правка той же длины и с тем же mtime: снимок файла не отличить от прежнего.
+  writeFileSync(file, doc("edited"));
+  utimesSync(file, stamp, stamp);
+
+  const reply = await writeCard.execute(
+    {
+      operation: "fact",
+      type: "note",
+      title: "Альфа",
+      text: "audit record",
+      source: "test",
+      aliases: [],
+      tags: [],
+    },
+    context,
+  );
+  assert.equal(reply?.ok, true, JSON.stringify(reply));
+  const after = readFileSync(file, "utf8");
+  assert.ok(after.includes("edited"), "внешняя правка цела");
+  assert.ok(after.includes("audit record"), "запись fact легла в Log");
 });
