@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { embedTexts, cosine, hasEmbeddingKey } from "../lib/embeddings.js";
+import { readEmbedVectors } from "../lib/embed-index-read.js";
 import { cardIndex, cardTitle } from "../lib/card-index.js";
 import { resolveVaultDir } from "@iva/vault-dir";
 import { vaultDirErrorText } from "../lib/vault-error.ts";
@@ -280,18 +281,6 @@ function isGraphNodes(value: unknown): value is GraphNodes {
   );
 }
 
-function isVectorIndex(value: unknown): value is Record<string, number[]> {
-  if (!isRecord(value)) return false;
-  return Object.values(value).every(
-    (vector) =>
-      Array.isArray(vector) &&
-      vector.every(
-        (component) =>
-          typeof component === "number" && Number.isFinite(component),
-      ),
-  );
-}
-
 // Читаем ночной adjacency-граф (scripts/memory/graph.ts). ASSISTANT_GRAPH_PATH — override для тестов.
 function loadGraph(): GraphNodes {
   const path =
@@ -343,22 +332,24 @@ function bfsDistances(
 
 // --- Плагин: dense-слой + RRF (только MEMORY_SEARCH_MODE=hybrid) --------------------------
 
-// Персистентный индекс эмбеддингов (сайдкар vault/.index/embeddings.json), строит embed-index.ts.
-function loadEmbedIndex(): Record<string, number[]> | null {
-  try {
-    const raw = readFileSync(
-      join(resolveVaultDir(process.cwd()), ".index", "embeddings.json"),
-      "utf8",
-    );
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return null;
-    return isVectorIndex(parsed.vectors) ? parsed.vectors : null;
-  } catch (error) {
-    console.error(
-      `[memory] не смог прочитать индекс эмбеддингов: ${String(error)}`,
-    );
+// Векторы документов текущей области из персистентного индекса эмбеддингов
+// (сайдкар vault/.index/embeddings.json, строит embed-index.ts). Файл целиком не читаем
+// и не парсим: он бывает 45 МБ (2112×1024), а нужны единицы векторов — подробности и
+// гарантии (отпечаток источника, проверка только прочитанных векторов) в lib/embed-index-read.ts.
+function loadEmbedVectors(docs: Doc[]): Map<string, number[]> | null {
+  const result = readEmbedVectors(
+    join(resolveVaultDir(process.cwd()), ".index", "embeddings.json"),
+    docs.map((doc) => doc.path),
+  );
+  if (!result.ok) {
+    if (result.log) {
+      console.error(
+        `[memory] не смог прочитать индекс эмбеддингов: ${result.error}`,
+      );
+    }
     return null;
   }
+  return result.vectors;
 }
 
 // Dense-ранжирование: эмбеддинг ЗАПРОСА (1 вызов) + косинус к закэшированным векторам карточек.
@@ -368,13 +359,15 @@ async function denseRanked(
   limit: number,
   signal?: AbortSignal,
 ): Promise<string[] | null> {
-  const index = loadEmbedIndex();
+  const index = loadEmbedVectors(docs);
   if (!index) return null;
+  // Ни у одного документа области нет вектора — сравнивать нечего, эмбеддинг запроса не тратим.
+  if (index.size === 0) return null;
   const [qvec] = await embedTexts([query], { signal });
   if (!qvec) return null;
   const scored: Array<{ path: string; s: number }> = [];
   for (const doc of docs) {
-    const v = index[doc.path];
+    const v = index.get(doc.path);
     if (v) scored.push({ path: doc.path, s: cosine(qvec, v) });
   }
   scored.sort((a, b) => b.s - a.s);
