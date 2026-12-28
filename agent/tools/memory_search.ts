@@ -1,7 +1,8 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { readFile, stat } from "node:fs/promises";
-import { readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
@@ -10,7 +11,7 @@ import { cardIndex, cardTitle } from "../lib/card-index.js";
 import { resolveVaultDir } from "@iva/vault-dir";
 import { vaultDirErrorText } from "../lib/vault-error.ts";
 import { isRecord } from "../../packages/guards/index.ts";
-import { vaultMarkdownFiles } from "../../packages/vault-walk/index.ts";
+import { TECHNICAL_DIRS } from "../../packages/vault-walk/index.ts";
 
 // node:sqlite — встроенный модуль (Node 24+). В ESM нет глобального require, поэтому
 // поднимаем его через createRequire; грузим лениво внутри bm25Search (с fallback, если нет).
@@ -40,10 +41,34 @@ interface Doc {
   source: string;
 }
 
-// Разобранная карточка вместе со СНИМКОМ файла, по которому её узнают в следующий раз.
-interface CachedDoc {
+// Снимок файла с диска — то, чем кэш отличает прежнюю версию от нынешней. Времена
+// bigint'ом (наносекунды): числом (double) два mtime с разницей в 1 нс сливаются в одно
+// и то же mtimeMs, и правка внутри одной миллисекунды не видна. Одних mtime+размера
+// мало: правка того же размера с подставленным utimes того же mtime ими не ловится, а
+// ctime так не подставить — его двигает любая запись (и атомарная замена: она ещё и
+// inode меняет). Поэтому сверяем mtime, ctime, inode и размер.
+interface FileStamp {
   mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
   size: bigint;
+}
+
+const stampOf = (stats: FileStamp): FileStamp => ({
+  mtimeNs: stats.mtimeNs,
+  ctimeNs: stats.ctimeNs,
+  ino: stats.ino,
+  size: stats.size,
+});
+
+const sameStamp = (left: FileStamp, right: FileStamp): boolean =>
+  left.mtimeNs === right.mtimeNs &&
+  left.ctimeNs === right.ctimeNs &&
+  left.ino === right.ino &&
+  left.size === right.size;
+
+// Разобранная карточка вместе со СНИМКОМ файла, по которому её узнают в следующий раз.
+interface CachedDoc extends FileStamp {
   doc: Doc;
 }
 
@@ -54,7 +79,117 @@ const docCache = new Map<string, CachedDoc>();
 // Счётчики для тестов: сколько карточек реально прочитано с диска и сколько раз собран
 // FTS-индекс. Больше их никто не читает — это единственный способ отличить попадание в
 // кэш от повторной работы, не меряя время.
-export const cacheStats = { fileReads: 0, indexBuilds: 0 };
+export const cacheStats = {
+  fileReads: 0,
+  indexBuilds: 0,
+  haystackBuilds: 0,
+  graphReads: 0,
+  dirReads: 0,
+  dirHits: 0,
+  fileStats: 0,
+  idfScans: 0,
+};
+
+// --- Обход vault по штампам каталогов ------------------------------------------------
+//
+// Список файлов в каталоге меняется вместе с самим каталогом (создание, удаление,
+// переименование записи двигают ctime и mtime), поэтому каталог, чей СНИМОК (mtime,
+// ctime, inode, размер) не изменился и уже «устоялся», отдаёт свой список без readdir.
+// Содержимое САМОГО файла каталога не двигает (правка на месте), поэтому снимок каждого
+// файла берётся по-прежнему отдельным stat — на нём держится обещание «правка извне
+// видна сразу же» (закреплено тестом «кэш не меняет выдачу»). Экономия здесь — readdir
+// по всем каталогам на каждый вызов плюс обход, который для этого нужен.
+//
+// Снимок каталога — тот же FileStamp и по той же причине: mtime подставляется (utimes в
+// тестах, распаковка архивов, git checkout), и каталог с восстановленным mtime отдавал бы
+// прежний список, не видя добавленного файла. ctime подставить нельзя — любая запись в
+// каталоге его двигает, а rename ещё и inode меняет.
+
+// Шаг файловых часов с запасом (тот же порог, что у проверки ссылок vault): штамп моложе
+// этого порога ничего не доказывает — правка внутри одного шага часов его не меняет,
+// поэтому свежий каталог перечитывается.
+const STEP_GRACE_MS = 50;
+
+// Что лежало в каталоге на момент чтения и каким был снимок самого каталога.
+interface DirMemo {
+  readonly stamp: FileStamp;
+  readonly files: readonly string[];
+  readonly subdirs: readonly string[];
+}
+
+// Ключ — корень vault: у разных vault'ов (тесты, копии) свои каталоги.
+const SCAN_MEMO_LIMIT = 8;
+const scanMemo = new Map<string, Map<string, DirMemo>>();
+
+// Смотрим на ctime: именно он двигается при любой правке каталога, в том числе когда
+// mtime подставлен старый.
+const stampSettled = (stamp: FileStamp): boolean =>
+  Date.now() - Number(stamp.ctimeNs / 1_000_000n) > STEP_GRACE_MS;
+
+function memoFor(root: string): Map<string, DirMemo> {
+  let memo = scanMemo.get(root);
+  if (memo === undefined) {
+    if (scanMemo.size >= SCAN_MEMO_LIMIT) scanMemo.clear();
+    memo = new Map<string, DirMemo>();
+    scanMemo.set(root, memo);
+  }
+  return memo;
+}
+
+// Тот же набор файлов и тот же порядок, что давал vaultMarkdownFiles: .md прямо в
+// каталоге, затем подкаталоги, технические каталоги (.git, .obsidian…) пропускаются.
+function scanMarkdown(
+  dir: string,
+  memo: Map<string, DirMemo>,
+  out: string[],
+): void {
+  let stamp: FileStamp;
+  try {
+    const stats = statSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (stats === undefined || !stats.isDirectory()) {
+      memo.delete(dir);
+      return;
+    }
+    stamp = stampOf(stats);
+  } catch {
+    memo.delete(dir);
+    return;
+  }
+  const cached = memo.get(dir);
+  if (
+    cached !== undefined &&
+    sameStamp(cached.stamp, stamp) &&
+    stampSettled(stamp)
+  ) {
+    cacheStats.dirHits++;
+    for (const file of cached.files) out.push(file);
+    for (const sub of cached.subdirs) scanMarkdown(sub, memo, out);
+    return;
+  }
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    memo.delete(dir);
+    return;
+  }
+  cacheStats.dirReads++;
+  const files: string[] = [];
+  const subdirs: string[] = [];
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (!TECHNICAL_DIRS.has(entry.name)) subdirs.push(join(dir, entry.name));
+    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+      files.push(join(dir, entry.name));
+    }
+  }
+  files.sort();
+  subdirs.sort();
+  // Снимок снят ДО readdir: правка во время чтения даст расхождение на следующем вызове.
+  memo.set(dir, { stamp, files, subdirs });
+  for (const file of files) out.push(file);
+  for (const sub of subdirs) scanMarkdown(sub, memo, out);
+}
 
 export interface LoadedDocs {
   docs: Doc[];
@@ -74,48 +209,61 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
   const roots = scopeDirs
     .map((dir) => resolve(root, dir))
     .filter((abs) => abs === root || abs.startsWith(root + sep));
+  const memo = memoFor(root);
   const files: string[] = [];
   for (const abs of roots) {
     try {
-      if ((await stat(abs)).isDirectory())
-        files.push(...vaultMarkdownFiles(abs));
+      if (!(await stat(abs)).isDirectory()) continue;
     } catch {
-      /* нет такой директории — пропускаем */
+      continue; /* нет такой директории — пропускаем */
     }
+    const found: string[] = [];
+    scanMarkdown(abs, memo, found);
+    // vaultMarkdownFiles сортировал список целиком — держим тот же порядок, он входит
+    // в отпечаток набора файлов.
+    found.sort();
+    files.push(...found);
   }
   // Vault меняется и ИЗВНЕ процесса — ночной Brain пишет карточки, `git pull` подтягивает
   // чужие. Поэтому кэш опирается не на своё знание о записях, а на снимок каждого файла:
-  // mtime (наносекунды — bigint, чтобы две правки в одну миллисекунду не слились) плюс
-  // размер. stat — один syscall без чтения содержимого, он на порядок дешевле readFile
-  // с разбором frontmatter, и перечитывается ровно та карточка, чей снимок разъехался.
+  // mtime, ctime, inode и размер (FileStamp). stat — один syscall без чтения содержимого,
+  // он на порядок дешевле readFile с разбором frontmatter, и перечитывается ровно та
+  // карточка, чей снимок разъехался.
   const docs: Doc[] = [];
   const seen = new Set<string>();
-  const fingerprint = createHash("sha1").update(vault).update("\n");
+  // Снимки ПРИНЯТЫХ документов этого прохода: подпись набора считается только по ним.
+  // Битый или нечитаемый файл в набор не входит — и в подпись тоже, иначе он держал бы
+  // прежнюю запись кэша FTS и правка «валидная → битая» не пересобрала бы индекс.
+  const stamps: Array<{ file: string; stamp: FileStamp }> = [];
+  // Отпечаток набора файлов пересчитывается только когда он мог измениться: если список
+  // файлов тот же (тот же scope, та же длина), ни один снимок не разошёлся с docCache и
+  // ничего не прочитано заново, sha1 по всем файлам считается впустую — на 3482 доках
+  // это 2 мс на каждый поиск.
+  const rootsKey = roots.join("\n");
+  let changed =
+    lastPrint === null ||
+    lastPrint.root !== root ||
+    lastPrint.vault !== vault ||
+    lastPrint.rootsKey !== rootsKey ||
+    lastPrint.count !== files.length;
   for (const file of files) {
-    let stats;
+    let stats: FileStamp;
     try {
-      stats = statSync(file, { bigint: true });
+      cacheStats.fileStats++;
+      stats = stampOf(statSync(file, { bigint: true }));
     } catch {
       continue; // файл исчез между обходом и снимком
     }
     seen.add(file);
-    fingerprint
-      .update(file)
-      .update("\n")
-      .update(String(stats.mtimeNs))
-      .update("\n")
-      .update(String(stats.size))
-      .update("\n");
+    const stamp = stats;
 
     const cached = docCache.get(file);
-    if (
-      cached &&
-      cached.mtimeNs === stats.mtimeNs &&
-      cached.size === stats.size
-    ) {
+    if (cached !== undefined && sameStamp(cached, stamp)) {
       docs.push(cached.doc);
+      stamps.push({ file, stamp });
       continue;
     }
+    changed = true;
 
     let text: string;
     try {
@@ -128,7 +276,11 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
     // Карточку, которую владелец сломал руками, пропускаем поимённо: одна кривая
     // кавычка не имеет права отменить поиск по всем остальным.
     const indexed = cardIndex(text, rel);
-    if (indexed === null) continue;
+    if (indexed === null) {
+      // Прежний разбор этого файла больше не годится: держать его в кэше нельзя.
+      docCache.delete(file);
+      continue;
+    }
     const { fm, meta, body } = indexed;
     const parts = splitHistory(body);
     const doc: Doc = {
@@ -142,17 +294,37 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
       confidence: (fm.confidence || "").toUpperCase(),
       source: fm.source || "",
     };
-    docCache.set(file, { mtimeNs: stats.mtimeNs, size: stats.size, doc });
+    docCache.set(file, { ...stamp, doc });
     docs.push(doc);
+    stamps.push({ file, stamp });
   }
   // Удалённая карточка не должна держать память вечно. Чистим только то, что лежит в
   // просмотренных сейчас каталогах: вызов с узким scope не обязан выбрасывать из кэша
   // карточки, на которые он просто не смотрел.
   for (const file of docCache.keys())
-    if (!seen.has(file) && roots.some((dir) => file.startsWith(dir + sep)))
+    if (!seen.has(file) && roots.some((dir) => file.startsWith(dir + sep))) {
       docCache.delete(file);
+      changed = true;
+    }
 
-  return { docs, signature: fingerprint.digest("hex") };
+  if (!changed && lastPrint !== null)
+    return { docs, signature: lastPrint.signature };
+  const fingerprint = createHash("sha1").update(vault).update("\n");
+  for (const { file, stamp } of stamps)
+    fingerprint
+      .update(file)
+      .update("\n")
+      .update(String(stamp.mtimeNs))
+      .update("\n")
+      .update(String(stamp.ctimeNs))
+      .update("\n")
+      .update(String(stamp.ino))
+      .update("\n")
+      .update(String(stamp.size))
+      .update("\n");
+  const signature = fingerprint.digest("hex");
+  lastPrint = { root, vault, rootsKey, count: files.length, signature };
+  return { docs, signature };
 }
 
 // Раздел «## History» (до следующего «## ») — старые строки карточки. Без history поиск
@@ -293,15 +465,37 @@ function isVectorIndex(value: unknown): value is Record<string, number[]> {
 }
 
 // Читаем ночной adjacency-граф (scripts/memory/graph.ts). ASSISTANT_GRAPH_PATH — override для тестов.
+// Граф — 600 КБ JSON на 901 узел, а читается он на КАЖДЫЙ поиск: parse 1.2 мс плюс
+// валидация всех узлов 2.1 мс. Кэшируем разобранные узлы по СНИМКУ файла: граф пишет
+// ночной Brain чужим процессом, поэтому ключ — снимок с диска, а не наше знание о записи.
+// Неизменный граф стоит одного stat (микросекунды) вместо разбора 600 КБ.
+//
+// Снимок — mtime, размер, inode и ctime. Одних mtime+размера мало: Brain кладёт граф
+// атомарно (временный файл + rename), а размер нового графа часто тот же — тогда mtime
+// может совпасть с прежним (тот же тик часов или подставленный utimes), и кэш отдавал бы
+// узлы прошлой ночи. rename всегда меняет inode, а запись — ctime; их и сверяем.
+type CachedGraph = FileStamp & { nodes: GraphNodes };
+const graphCache = new Map<string, CachedGraph>();
+
 function loadGraph(): GraphNodes {
   const path =
     process.env.ASSISTANT_GRAPH_PATH ||
     join(resolveVaultDir(process.cwd()), ".graph", "vault-graph.json");
   try {
+    const stamp = stampOf(statSync(path, { bigint: true }));
+    const cached = graphCache.get(path);
+    if (cached && sameStamp(cached, stamp)) return cached.nodes;
+    cacheStats.graphReads++;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (!isRecord(parsed)) return {};
-    return isGraphNodes(parsed.nodes) ? parsed.nodes : {};
+    if (!isRecord(parsed) || !isGraphNodes(parsed.nodes)) {
+      // Битый граф не кэшируем: следующий поиск попробует прочитать его заново.
+      graphCache.delete(path);
+      return {};
+    }
+    graphCache.set(path, { ...stamp, nodes: parsed.nodes });
+    return parsed.nodes;
   } catch (error) {
+    graphCache.delete(path);
     console.error(
       `[memory] не смог прочитать граф vault (${path}): ${String(error)}`,
     );
@@ -489,12 +683,32 @@ function bm25Search(
 }
 
 // Текст карточки для подстрочных проверок — тот же, что видит FTS при этом history.
+// normalizeText по title+meta+tags+body(+history) ВСЕХ карточек — 25 мс на 375 доках, и это
+// на каждый поиск: termWeights и coverage ходят по стогу. Ключ кэша — сам объект Doc:
+// loadDocs создаёт новый Doc ровно тогда, когда снимок файла разъехался, поэтому правка
+// карточки сбрасывает стог сама, а WeakMap не держит удалённые карточки.
+const haystackCache = new WeakMap<
+  Doc,
+  { plain?: string; withHistory?: string }
+>();
+
 function haystack(doc: Doc, history: boolean): string {
-  return normalizeText(
+  const entry = haystackCache.get(doc);
+  const hit = history ? entry?.withHistory : entry?.plain;
+  if (hit !== undefined) return hit;
+  cacheStats.haystackBuilds++;
+  const text = normalizeText(
     [doc.title, doc.meta, doc.tags, doc.body, history ? doc.history : ""].join(
       " ",
     ),
   );
+  if (entry) {
+    if (history) entry.withHistory = text;
+    else entry.plain = text;
+  } else {
+    haystackCache.set(doc, history ? { withHistory: text } : { plain: text });
+  }
+  return text;
 }
 
 // Fallback без sqlite: частота токенов, порядок по убыванию (грубо, но ход не падает).
@@ -506,11 +720,14 @@ function naiveSearch(
   const scored: Array<{ path: string; s: number }> = [];
   for (const doc of docs) {
     const hay = haystack(doc, history);
+    const title = normalizeText(doc.title);
     let s = 0;
     for (const t of tokens) {
+      // Совпадение в заголовке не зависит от позиции в стоге — считаем один раз на токен.
+      const inTitle = title.includes(t);
       let idx = hay.indexOf(t);
       while (idx !== -1) {
-        s += normalizeText(doc.title).includes(t) ? 3 : 1;
+        s += inTitle ? 3 : 1;
         idx = hay.indexOf(t, idx + t.length);
       }
     }
@@ -616,34 +833,88 @@ async function mergeDense(
 // на ЛЮБОМ языке — the/с/的/und — редкое → большое). Haystack каждой карточки считается один раз.
 type TermWeights = {
   tokens: string[];
-  hayByPath: Map<string, string>;
   idf: Map<string, number>;
   idfTotal: number;
+  history: boolean;
 };
+
+// df токена (сколько документов корпуса содержат его подстрокой) мемоизируется на корпус:
+// ключ — отпечаток набора файлов из loadDocs (sha1 по mtime+size каждого файла) плюс
+// вариант history (стог с историей другой). Любая правка в vault меняет отпечаток и
+// сбрасывает мемо сама; повторные слова запроса стог заново не сканируют. Первый поиск с
+// новым токеном стоит столько же, сколько раньше: один проход по стогу каждого документа.
+// Мемо — по корпусу, а не одно на модуль: поиск с history и без него идёт по разным
+// стогам, и одна общая ячейка выбивала бы её на каждом чередующемся запросе.
+// Последний посчитанный отпечаток набора файлов и на чём он держится.
+let lastPrint: {
+  root: string;
+  vault: string;
+  rootsKey: string;
+  count: number;
+  signature: string;
+} | null = null;
+
+const dfMemos = new Map<string, Map<string, number>>();
+const DF_MEMO_CORPORA = 8;
+const DF_MEMO_LIMIT = 4096;
+
+function documentFrequencies(
+  tokens: string[],
+  docs: Doc[],
+  history: boolean,
+  signature: string,
+): Map<string, number> {
+  const key = `${signature}\u0000${history ? "1" : "0"}`;
+  let counts = dfMemos.get(key) ?? null;
+  if (counts === null) {
+    if (dfMemos.size >= DF_MEMO_CORPORA) dfMemos.clear();
+    counts = new Map<string, number>();
+    dfMemos.set(key, counts);
+  }
+  if (counts.size + tokens.length > DF_MEMO_LIMIT) counts.clear();
+  const missing = tokens.filter((t) => !counts.has(t));
+  if (missing.length > 0) {
+    cacheStats.idfScans++;
+    const found = missing.map(() => 0);
+    for (const doc of docs) {
+      const hay = haystack(doc, history);
+      let left = missing.length;
+      // Слова запроса проверяются на документе вместе; как только в документе нашлись все
+      // недостающие — остаток стога не смотрим.
+      for (let i = 0; i < missing.length; i++) {
+        if (hay.includes(missing[i])) {
+          found[i]++;
+          if (--left === 0) break;
+        }
+      }
+    }
+    missing.forEach((t, i) => counts.set(t, found[i]));
+  }
+  return counts;
+}
 
 function termWeights(
   tokens: string[],
   docs: Doc[],
   history: boolean,
+  signature: string,
 ): TermWeights {
-  const hayByPath = new Map<string, string>();
-  for (const doc of docs) hayByPath.set(doc.path, haystack(doc, history));
+  const df = documentFrequencies(tokens, docs, history, signature);
   const idf = new Map<string, number>();
   for (const t of tokens) {
-    let dfc = 0;
-    for (const h of hayByPath.values()) if (h.includes(t)) dfc++;
+    const dfc = df.get(t) ?? 0;
     idf.set(t, Math.log((docs.length + 1) / (dfc + 1)) + 1); // сглажённый, >0; редкий термин → вес↑
   }
   const idfTotal = tokens.reduce((s, t) => s + (idf.get(t) ?? 0), 0) || 1;
-  return { tokens, hayByPath, idf, idfTotal };
+  return { tokens, idf, idfTotal, history };
 }
 
 // Coverage: доля ВЕСА (не количества) терминов запроса, покрытых карточкой. Документ, совпавший
 // лишь по одному общему токену («rush»→«Rushana»), покрывает малый вес → уступает тому, кто
 // покрыл редкие, различающие термины. Работает на любом языке без списков — вес даёт корпус.
-function coverage(path: string, weights: TermWeights): number {
+function coverage(doc: Doc, weights: TermWeights): number {
   if (weights.tokens.length === 0) return 1;
-  const hay = weights.hayByPath.get(path) || "";
+  const hay = haystack(doc, weights.history);
   let s = 0;
   for (const t of weights.tokens)
     if (hay.includes(t)) s += weights.idf.get(t) ?? 0;
@@ -684,13 +955,19 @@ function scoreHits(input: {
   tokens: string[];
   topN: number;
   history: boolean;
+  signature: string;
 }): MemoryAnswer {
   const K = 60;
   const graph = loadGraph();
   const anchors = input.ranked.slice(0, 3).map((p) => p.replace(/\.md$/, ""));
   const dist = bfsDistances(graph, anchors, 2);
   const baseScore = baseScores(input.ranked, dist, K);
-  const weights = termWeights(input.tokens, input.docs, input.history);
+  const weights = termWeights(
+    input.tokens,
+    input.docs,
+    input.history,
+    input.signature,
+  );
   const byPath = new Map(input.docs.map((d) => [d.path, d]));
   const scored: Hit[] = [];
   for (const [path, s0] of baseScore) {
@@ -699,7 +976,7 @@ function scoreHits(input: {
     const noext = path.replace(/\.md$/, "");
     const incoming = graph[noext]?.incoming?.length ?? 0;
     // Coverage — сильный множитель (0.3..1.3): покрыл весь смысл запроса → буст, один из многих → штраф.
-    const cov = 0.3 + coverage(doc.path, weights);
+    const cov = 0.3 + coverage(doc, weights);
     let score =
       s0 *
       cov *
@@ -763,6 +1040,7 @@ async function searchMemoryInner(
     tokens: parsed.tokens,
     topN,
     history: past,
+    signature,
   });
 }
 
