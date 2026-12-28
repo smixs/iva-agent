@@ -320,7 +320,9 @@ function convert(md: unknown): string {
       const isFold = (l: string) => l.startsWith(`>${FOLD_MARK}`);
       const foldGroup = isFold(line);
       while (i < lines.length) {
-        const mm = /^>\s?(.*)$/.exec(lines[i]);
+        // A quote line can still contain CR, U+2028 or U+2029 after splitting
+        // on LF. Consume the entire line so the outer loop always advances.
+        const mm = /^>\s?(.*)$/s.exec(lines[i]);
         // Цитата и складка рядом - две отдельные цитаты, иначе складка теряет «expandable».
         if (!mm || isFold(lines[i]) !== foldGroup) break;
         ql.push(mm[1]);
