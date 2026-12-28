@@ -329,12 +329,32 @@ function knownFor(cards: readonly Card[], dayText: string, date: string) {
 /** Имя Card из ответа → путь существующей Card или имя новой; `cards/<папка>/<x>` —
  * это Card `<x>`. Неизвестное имя остаётся как есть и отпадает при проверке. */
 const CARD_PATH = /^cards\/[^/]+\//u;
-function cardName(name: string, cards: Card[], fresh: string[]): string {
-  if (cards.some((card) => card.card === name)) return name;
-  const key = cs.normalizeName(name.replace(CARD_PATH, ""));
-  const made = fresh.find((item) => cs.normalizeName(item) === key);
-  const found = cards.filter((card) => namesOf(card).includes(key));
-  return made ?? (found.length === 1 ? found[0].card : name);
+export function buildCardNameResolver(
+  cards: readonly Card[],
+  fresh: readonly string[],
+): (name: string) => string {
+  const cardPaths = new Set(cards.map((card) => card.card));
+  const freshByKey = new Map<string, string>();
+  for (const item of fresh) {
+    const key = cs.normalizeName(item);
+    if (!freshByKey.has(key)) freshByKey.set(key, item);
+  }
+  const cardsByKey = new Map<string, Card[]>();
+  for (const card of cards) {
+    for (const key of new Set(namesOf(card))) {
+      const bucket = cardsByKey.get(key);
+      if (bucket) bucket.push(card);
+      else cardsByKey.set(key, [card]);
+    }
+  }
+  return (name: string): string => {
+    if (cardPaths.has(name)) return name;
+    const key = cs.normalizeName(name.replace(CARD_PATH, ""));
+    const made = freshByKey.get(key);
+    if (made !== undefined) return made;
+    const found = cardsByKey.get(key);
+    return found?.length === 1 ? found[0].card : name;
+  };
 }
 
 /** Строго только то, без чего запись опасна: Card существует или новая, у факта
@@ -346,7 +366,7 @@ function usable(raw: DayAnswer, entries: DayEntry[], cards: Card[]) {
     name: item.name.replace(CARD_PATH, ""),
   }));
   const fresh = new_cards.map((item) => item.name);
-  const name = (value: string) => cardName(value, cards, fresh);
+  const name = buildCardNameResolver(cards, fresh);
   const ref = <T extends { card: string }>(i: T) => ({
     ...i,
     card: name(i.card),
