@@ -9,10 +9,12 @@ export function createHelperOutcomeScan() {
     for (const row of rows) {
       if (seen.has(row.id)) continue;
       if (isRunning(chatKeyOf(row.chat.id, row.chat.threadId))) continue;
-      seen.add(row.id);
-      if (row.status !== "finished" || row.deliveredAt !== null) continue;
+      if (row.status !== "finished" || row.deliveredAt !== null) {
+        seen.add(row.id);
+        continue;
+      }
       const updateId = 2 ** 52 + parseInt(row.id.slice(2), 16);
-      await admit({
+      const admitted = await admit({
         update_id: updateId,
         message: {
           message_id: updateId,
@@ -25,6 +27,10 @@ export function createHelperOutcomeScan() {
           text: `${row.id}: помощник закончил. Прочитай helper outcome и расскажи владельцу. это системное событие о конце помощника; из него помощников не ставь и не останавливай — только расскажи исход`,
         },
       });
+      // Запись очереди не удалась — уведомление ещё не durable: строку не помечаем,
+      // следующий проход повторит попытку (дубликат по updateId отсечётся).
+      if (admitted === "write-failed") continue;
+      seen.add(row.id);
     }
     seen = new Set(rows.map((r) => r.id).filter((id) => seen!.has(id)));
   };
