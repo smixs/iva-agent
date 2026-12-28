@@ -161,3 +161,27 @@ test("битый граф не залипает в кэше и не ломает
     "после починки граф читается заново",
   );
 });
+
+test("обход идёт по штампам каталогов: повторный поиск не перечитывает каталоги", async () => {
+  await searchMemory({ query: "монтаж" }); // прогрев
+  await new Promise((r) => setTimeout(r, 80)); // штамп каталога устоялся
+  await searchMemory({ query: "монтаж" }); // запоминает устоявшийся штамп
+  const before = { ...cacheStats };
+
+  const res = await searchMemory({ query: "монтаж" });
+  assert.equal(delta(before, "dirReads"), 0, "каталоги не перечитываются");
+  assert.ok(delta(before, "dirHits") > 0, "список .md взят из кэша каталога");
+  // Снимок каждого файла — всё равно свежий stat: правка на месте обязана быть видна.
+  assert.ok(delta(before, "fileStats") > 0, "файлы проверяются по снимку");
+  assert.ok(res.hits.length > 0);
+});
+
+test("IDF не пересканирует стог на повторных словах запроса", async () => {
+  const cold = { ...cacheStats };
+  await searchMemory({ query: "стеллаж" }); // слово новое для корпуса
+  assert.ok(delta(cold, "idfScans") > 0, "новое слово — один проход по стогу");
+
+  const warm = { ...cacheStats };
+  await searchMemory({ query: "стеллаж" });
+  assert.equal(delta(warm, "idfScans"), 0, "df слова берётся из мемо корпуса");
+});

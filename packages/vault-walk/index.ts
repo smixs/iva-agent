@@ -7,7 +7,7 @@ import { join } from "node:path";
 // заходить нельзя (чистке — в archive, индексу ссылок — в attachments и backup), называет его
 // сам. У glob и grep свой, короче (agent/lib/vault-file-search.ts): модель должна уметь
 // прочитать любой файл человека по имени, даже в каталоге с техническим именем.
-const TECHNICAL_DIRS: ReadonlySet<string> = new Set([
+export const TECHNICAL_DIRS: ReadonlySet<string> = new Set([
   ".git",
   ".obsidian",
   ".claude",
