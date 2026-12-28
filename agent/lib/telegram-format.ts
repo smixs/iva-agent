@@ -461,6 +461,8 @@ function matchTagAt(s: string): Tag | null {
 export function sanitizeTelegramHtml(input: unknown): string {
   try {
     const s = String(input);
+    // Only tags, angle brackets and entities require tokenization.
+    if (!s.includes("<") && !s.includes(">") && !s.includes("&")) return s;
     const out = [];
     const stack: Array<{ name: string; html: string }> = [];
     const n = s.length;
@@ -584,8 +586,20 @@ export function sanitizeTelegramHtml(input: unknown): string {
 }
 
 // ── public converter ──────────────────────────────────────────────────────────────
+// Conservative subset of single-line replies left intact by convert() and
+// stripRichButtons() apart from edge whitespace. Route all markup, numbered
+// lists, repeated spaces and internal span markers through the full parser.
+function isPlainReply(text: string): boolean {
+  return (
+    !/[<>&\\#*_`~|[+\t\r\n\u2028\u2029\uE000\uE001-]/.test(text) &&
+    !text.includes("  ") &&
+    !/^\s*\d+\./.test(text)
+  );
+}
+
 export function mdToTelegramHtml(md: unknown): string {
   try {
+    if (typeof md === "string" && isPlainReply(md)) return md.trim();
     return sanitizeTelegramHtml(convert(foldsToQuotes(md)));
   } catch {
     try {
@@ -737,6 +751,8 @@ export function toTelegramHtmlChunks(md: unknown, limit = 4096): string[] {
   try {
     const cap = Math.max(1, limit);
     const srcLimit = Math.min(3500, Math.floor(cap * 0.85));
+    if (typeof md === "string" && md.length <= srcLimit && isPlainReply(md))
+      return [md.trim()];
     const result: string[] = [];
     for (const src of chunkMarkdown(
       foldsToQuotes(stripRichButtons(String(md))),
