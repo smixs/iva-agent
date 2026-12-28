@@ -202,30 +202,248 @@ export function parseTraceLine(raw: string, index = 0): TraceLine | null {
 }
 
 /** Every day file of the journal, oldest first. Retention caps the folder at 30 files. */
-function readTraceLines(dir: string): TraceLine[] {
-  let names: string[];
+function listTraceDayFiles(dir: string): string[] {
   try {
-    names = readdirSync(dir)
+    return readdirSync(dir)
       .filter((name) => DAY_FILE.test(name))
       .sort();
   } catch {
     return [];
   }
+}
+
+/** Parse one day file into trace lines, or empty when unreadable. */
+function readDayFileLines(
+  dir: string,
+  name: string,
+  startIndex: number,
+): { readonly lines: TraceLine[]; readonly nextIndex: number } {
+  let text: string;
+  try {
+    text = readFileSync(join(dir, name), "utf8");
+  } catch {
+    return { lines: [], nextIndex: startIndex };
+  }
+  const lines: TraceLine[] = [];
+  let index = startIndex;
+  for (const raw of text.split("\n")) {
+    const parsed = parseTraceLine(raw, index++);
+    if (parsed) lines.push(parsed);
+  }
+  return { lines, nextIndex: index };
+}
+
+/** Every day file of the journal, oldest first. Retention caps the folder at 30 files. */
+function readTraceLines(dir: string): TraceLine[] {
+  const names = listTraceDayFiles(dir);
   const lines: TraceLine[] = [];
   let index = 0;
   for (const name of names) {
+    const day = readDayFileLines(dir, name, index);
+    for (const line of day.lines) lines.push(line);
+    index = day.nextIndex;
+  }
+  return lines;
+}
+
+/**
+ * Raw-text literals that must appear in a day file containing `selector`, or `null` when
+ * JSON escaping could alter the literal representation and full parsing is required.
+ */
+function selectorNeedles(selector: string): string[] | null {
+  const ref = parseTurnRef(selector);
+  const parts = ref ? [ref.session, ref.turn] : [selector];
+  for (const part of parts) {
+    if (!part) return null;
+    if (JSON.stringify(part).slice(1, -1) !== part) return null;
+  }
+  return parts;
+}
+
+/** Whether a day's raw text contains every required literal. */
+function textHasAll(text: string, needles: readonly string[]): boolean {
+  for (const needle of needles) {
+    if (!text.includes(needle)) return false;
+  }
+  return true;
+}
+
+/** Whether a neighbor day's raw text might hold lines belonging to `turn` across midnight. */
+function neighborMayHoldTurn(text: string, turn: StitchedTurn): boolean {
+  if (turn.updateKey && text.includes(turn.updateKey)) return true;
+  if (turn.session && turn.turnId) {
+    if (text.includes(turn.session) && text.includes(turn.turnId)) return true;
+  } else if (turn.turnId && text.includes(turn.turnId)) {
+    return true;
+  }
+  if (!turn.turnId && turn.key && !turn.key.includes("\0") && text.includes(turn.key))
+    return true;
+  return false;
+}
+
+/**
+ * Load only the day files needed by `iva trace show [selector]`, scanning newest-first.
+ *
+ * - Without a selector (list of last `limit` turns): walks backwards until at least `limit`
+ *   stitched turns are collected, plus one extra preceding day only if the oldest turn in
+ *   the window may cross midnight into that day.
+ * - With `last`: walks backwards until a model turn is found (or the start is reached),
+ *   pulling in the preceding day only if that turn's identifiers appear there.
+ * - With a specific selector: skips `JSON.parse` on days whose raw text does not contain
+ *   the selector literals; on a hit, pulls in ±1 neighbor days only when they mention the
+ *   matched turn's identifiers.
+ */
+export function loadTraceForShow(
+  dir: string,
+  selector?: string,
+  limit = TURN_LIST_LIMIT,
+): { readonly turns: StitchedTurn[]; readonly selected?: StitchedTurn } {
+  const names = listTraceDayFiles(dir);
+  if (names.length === 0) return { turns: [] };
+
+  const rawCache = new Map<number, string>();
+  const getDayText = (dayIdx: number): string => {
+    const cached = rawCache.get(dayIdx);
+    if (cached !== undefined) return cached;
     let text: string;
     try {
-      text = readFileSync(join(dir, name), "utf8");
+      text = readFileSync(join(dir, names[dayIdx]), "utf8");
     } catch {
-      continue; // an unreadable day is one day missing, not a failed command
+      text = "";
     }
+    rawCache.set(dayIdx, text);
+    return text;
+  };
+
+  const parsedCache = new Map<number, TraceLine[]>();
+  const getDayLines = (dayIdx: number): TraceLine[] => {
+    const cached = parsedCache.get(dayIdx);
+    if (cached) return cached;
+    const text = getDayText(dayIdx);
+    const lines: TraceLine[] = [];
+    // Day index * 1e7 preserves monotonic cross-day ordering while allowing out-of-order parsing.
+    let index = dayIdx * 10_000_000;
     for (const raw of text.split("\n")) {
       const parsed = parseTraceLine(raw, index++);
       if (parsed) lines.push(parsed);
     }
+    parsedCache.set(dayIdx, lines);
+    return lines;
+  };
+
+  const stitchRange = (fromIdx: number, toIdx: number): StitchedTurn[] => {
+    const windowLines: TraceLine[] = [];
+    for (let i = fromIdx; i <= toIdx; i += 1) {
+      for (const line of getDayLines(i)) windowLines.push(line);
+    }
+    return stitchTurns(windowLines);
+  };
+
+  if (!selector) {
+    let start = names.length - 1;
+    let turns: StitchedTurn[] = [];
+    while (start >= 0) {
+      turns = stitchRange(start, names.length - 1);
+      if (turns.length >= limit) {
+        if (start > 0) {
+          const prevText = getDayText(start - 1);
+          const tail = turns.slice(-limit);
+          if (tail.some((t) => neighborMayHoldTurn(prevText, t))) {
+            turns = stitchRange(start - 1, names.length - 1);
+          }
+        }
+        return { turns };
+      }
+      start -= 1;
+    }
+    return { turns };
   }
-  return lines;
+
+  if (selector === "last") {
+    let start = names.length - 1;
+    let turns: StitchedTurn[] = [];
+    while (start >= 0) {
+      turns = stitchRange(start, names.length - 1);
+      const selected = selectTurn(turns, "last");
+      if (selected && modelTurn(selected)) {
+        if (start > 0 && neighborMayHoldTurn(getDayText(start - 1), selected)) {
+          turns = stitchRange(start - 1, names.length - 1);
+          return { turns, selected: selectTurn(turns, "last") };
+        }
+        return { turns, selected };
+      }
+      start -= 1;
+    }
+    return { turns, selected: selectTurn(turns, "last") };
+  }
+
+  const needles = selectorNeedles(selector);
+  if (needles === null) {
+    const turns = stitchTurns(readTraceLines(dir));
+    return { turns, selected: selectTurn(turns, selector) };
+  }
+
+  const ref = parseTurnRef(selector);
+  let fallbackMatch: { readonly turns: StitchedTurn[]; readonly selected: StitchedTurn } | null = null;
+  let fallbackPriority = 99;
+
+  for (let i = names.length - 1; i >= 0; i -= 1) {
+    const text = getDayText(i);
+    if (!textHasAll(text, needles)) continue;
+    let from = i;
+    let to = i;
+    let windowTurns = stitchRange(from, to);
+    let match = selectTurn(windowTurns, selector);
+    if (match) {
+      const needPrev = i > 0 && neighborMayHoldTurn(getDayText(i - 1), match);
+      const needNext = i + 1 < names.length && neighborMayHoldTurn(getDayText(i + 1), match);
+      if (needPrev || needNext) {
+        from = needPrev ? i - 1 : i;
+        to = needNext ? i + 1 : i;
+        windowTurns = stitchRange(from, to);
+        match = selectTurn(windowTurns, selector);
+      }
+    } else if (i > 0 || i + 1 < names.length) {
+      // Cross-day bind where e.g. updateKey is in day i and turn lines are in day i+1.
+      const prevHas = i > 0 && needles.some((n) => getDayText(i - 1).includes(n));
+      const nextHas = i + 1 < names.length && needles.some((n) => getDayText(i + 1).includes(n));
+      if (prevHas || nextHas) {
+        from = prevHas ? i - 1 : i;
+        to = nextHas ? i + 1 : i;
+        windowTurns = stitchRange(from, to);
+        match = selectTurn(windowTurns, selector);
+      }
+    }
+    if (!match) continue;
+    const priority = ref
+      ? 0
+      : match.turnId === selector
+        ? 0
+        : match.updateKey === selector
+          ? 1
+          : match.key === selector
+            ? 2
+            : 3;
+    if (
+      priority === 0 ||
+      (priority === 1 && selector.startsWith("tg:")) ||
+      (priority === 3 && !selector.startsWith("turn_") && !selector.startsWith("tg:"))
+    ) {
+      return { turns: windowTurns, selected: match };
+    }
+    if (priority < fallbackPriority) {
+      fallbackPriority = priority;
+      fallbackMatch = { turns: windowTurns, selected: match };
+    }
+  }
+
+  if (fallbackMatch) return fallbackMatch;
+  // Rare edge case: selector was not found in any day; preserve empty-journal vs not-found distinction.
+  for (let i = names.length - 1; i >= 0; i -= 1) {
+    const dayLines = getDayLines(i);
+    if (dayLines.length > 0) return { turns: stitchTurns(dayLines) };
+  }
+  return { turns: [] };
 }
 
 // --- Stitching ---
@@ -1144,12 +1362,12 @@ ${C.b}iva trace${C.x} — ${translate("read the turn journal", "читать ж�
     const env = readEnv();
     const timeZone = resolveTimeZone(env.ASSISTANT_TIMEZONE);
     const dir = trace.traceDir(dataDirAbs(env));
-    const turns = stitchTurns(readTraceLines(dir));
+    const selector = argv.find((value) => !value.startsWith("--"));
+    const { turns, selected } = loadTraceForShow(dir, selector);
     if (turns.length === 0) {
       log(translate(`the journal is empty: ${dir}`, `журнал пуст: ${dir}`));
       return;
     }
-    const selector = argv.find((value) => !value.startsWith("--"));
     if (!selector) {
       // `--json` on the list would silently print the human table instead of JSON, and a
       // pipe that gets prose where it asked for lines fails somewhere far from here.
@@ -1166,7 +1384,7 @@ ${C.b}iva trace${C.x} — ${translate("read the turn journal", "читать ж�
       for (const line of formatTurnList(turns, { timeZone })) log(line);
       return;
     }
-    const turn = selectTurn(turns, selector);
+    const turn = selected;
     if (!turn)
       throw new Error(
         `no turn ${selector} in the journal — list them: iva trace show`,
