@@ -54,7 +54,12 @@ const docCache = new Map<string, CachedDoc>();
 // Счётчики для тестов: сколько карточек реально прочитано с диска и сколько раз собран
 // FTS-индекс. Больше их никто не читает — это единственный способ отличить попадание в
 // кэш от повторной работы, не меряя время.
-export const cacheStats = { fileReads: 0, indexBuilds: 0 };
+export const cacheStats = {
+  fileReads: 0,
+  indexBuilds: 0,
+  haystackBuilds: 0,
+  graphReads: 0,
+};
 
 export interface LoadedDocs {
   docs: Doc[];
@@ -293,15 +298,65 @@ function isVectorIndex(value: unknown): value is Record<string, number[]> {
 }
 
 // Читаем ночной adjacency-граф (scripts/memory/graph.ts). ASSISTANT_GRAPH_PATH — override для тестов.
+// Граф — 600 КБ JSON на 901 узел, а читается он на КАЖДЫЙ поиск: parse 1.2 мс плюс
+// валидация всех узлов 2.1 мс. Кэшируем разобранные узлы по СНИМКУ файла: граф пишет
+// ночной Brain чужим процессом, поэтому ключ — снимок с диска, а не наше знание о записи.
+// Неизменный граф стоит одного stat (микросекунды) вместо разбора 600 КБ.
+//
+// Снимок — mtime, размер, inode и ctime. Одних mtime+размера мало: Brain кладёт граф
+// атомарно (временный файл + rename), а размер нового графа часто тот же — тогда mtime
+// может совпасть с прежним (тот же тик часов или подставленный utimes), и кэш отдавал бы
+// узлы прошлой ночи. rename всегда меняет inode, а запись — ctime; их и сверяем.
+type CachedGraph = {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
+  size: bigint;
+  nodes: GraphNodes;
+};
+const graphCache = new Map<string, CachedGraph>();
+
+// Тот же снимок, что в кэше графа: снят с диска до чтения файла.
+const graphStamp = (stats: {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
+  size: bigint;
+}): Omit<CachedGraph, "nodes"> => ({
+  mtimeNs: stats.mtimeNs,
+  ctimeNs: stats.ctimeNs,
+  ino: stats.ino,
+  size: stats.size,
+});
+
+const sameStamp = (
+  left: Omit<CachedGraph, "nodes">,
+  right: Omit<CachedGraph, "nodes">,
+): boolean =>
+  left.mtimeNs === right.mtimeNs &&
+  left.ctimeNs === right.ctimeNs &&
+  left.ino === right.ino &&
+  left.size === right.size;
+
 function loadGraph(): GraphNodes {
   const path =
     process.env.ASSISTANT_GRAPH_PATH ||
     join(resolveVaultDir(process.cwd()), ".graph", "vault-graph.json");
   try {
+    const stamp = graphStamp(statSync(path, { bigint: true }));
+    const cached = graphCache.get(path);
+    if (cached && sameStamp(cached, stamp)) return cached.nodes;
+    cacheStats.graphReads++;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (!isRecord(parsed)) return {};
-    return isGraphNodes(parsed.nodes) ? parsed.nodes : {};
+    if (!isRecord(parsed) || !isGraphNodes(parsed.nodes)) {
+      // Битый граф не кэшируем: следующий поиск попробует прочитать его заново.
+      graphCache.delete(path);
+      return {};
+    }
+    graphCache.set(path, { ...stamp, nodes: parsed.nodes });
+    return parsed.nodes;
   } catch (error) {
+    graphCache.delete(path);
     console.error(
       `[memory] не смог прочитать граф vault (${path}): ${String(error)}`,
     );
@@ -489,12 +544,32 @@ function bm25Search(
 }
 
 // Текст карточки для подстрочных проверок — тот же, что видит FTS при этом history.
+// normalizeText по title+meta+tags+body(+history) ВСЕХ карточек — 25 мс на 375 доках, и это
+// на каждый поиск: termWeights и coverage ходят по стогу. Ключ кэша — сам объект Doc:
+// loadDocs создаёт новый Doc ровно тогда, когда снимок файла разъехался, поэтому правка
+// карточки сбрасывает стог сама, а WeakMap не держит удалённые карточки.
+const haystackCache = new WeakMap<
+  Doc,
+  { plain?: string; withHistory?: string }
+>();
+
 function haystack(doc: Doc, history: boolean): string {
-  return normalizeText(
+  const entry = haystackCache.get(doc);
+  const hit = history ? entry?.withHistory : entry?.plain;
+  if (hit !== undefined) return hit;
+  cacheStats.haystackBuilds++;
+  const text = normalizeText(
     [doc.title, doc.meta, doc.tags, doc.body, history ? doc.history : ""].join(
       " ",
     ),
   );
+  if (entry) {
+    if (history) entry.withHistory = text;
+    else entry.plain = text;
+  } else {
+    haystackCache.set(doc, history ? { withHistory: text } : { plain: text });
+  }
+  return text;
 }
 
 // Fallback без sqlite: частота токенов, порядок по убыванию (грубо, но ход не падает).
@@ -506,11 +581,14 @@ function naiveSearch(
   const scored: Array<{ path: string; s: number }> = [];
   for (const doc of docs) {
     const hay = haystack(doc, history);
+    const title = normalizeText(doc.title);
     let s = 0;
     for (const t of tokens) {
+      // Совпадение в заголовке не зависит от позиции в стоге — считаем один раз на токен.
+      const inTitle = title.includes(t);
       let idx = hay.indexOf(t);
       while (idx !== -1) {
-        s += normalizeText(doc.title).includes(t) ? 3 : 1;
+        s += inTitle ? 3 : 1;
         idx = hay.indexOf(t, idx + t.length);
       }
     }
