@@ -15,6 +15,7 @@
 // скиллов сразу (eve ловит его и пропускает резолвер целиком). Битая запись пропускается
 // одной строкой в лог, остальные скиллы отдаются.
 import type { Dirent } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { dataDir } from "./data-dir.ts";
@@ -324,6 +325,97 @@ export async function readCustomSkills(
 let damagedStateReported = false;
 const reportedDiagnostics = new Set<string>();
 
+// Кэш разобранных живых скиллов на жизнь процесса. Ход читает скиллы на каждом
+// `turn.started`, а на диске владельца это тысячи соседних файлов пакетов (замер:
+// 2336 файлов, 25.5 МБ, ~0.4 с на ход — больше половины подготовки хода). Ключ
+// кэша — отпечаток дерева (список записей + путь, mtime и ctime в нс, размер и inode
+// каждого файла): правка любого файла, chmod, подмена файла с сохранённым mtime,
+// новый или удалённый скилл меняют отпечаток, и следующий ход читает диск заново.
+// Цена попадания — readdir + stat на файл, без чтения тел.
+type LiveSkillsCache = {
+  readonly stamp: string;
+  readonly skills: Record<string, CustomSkill>;
+};
+let liveCache: LiveSkillsCache | null = null;
+
+/**
+ * Порог «файл уже устоялся». Часы файловой системы идут шагом (на Linux — единицы
+ * миллисекунд), поэтому правка в том же шаге не меняет ни mtime, ни ctime, ни размер:
+ * свежая запись ничего не доказывает. Отпечаток с таким файлом не публикуется, и
+ * следующий ход читает диск заново. 50 мс — на два порядка больше шага часов.
+ */
+const STEP_GRACE_NS = 50_000_000n;
+
+/** Запись файла старше порога — её mtime и ctime можно считать доказательством. */
+function stampSettled(stampNs: bigint, nowNs: bigint): boolean {
+  return nowNs - stampNs > STEP_GRACE_NS;
+}
+
+/**
+ * Отпечаток деревьев: по строке на запись (относительный путь, mtime и ctime в
+ * наносекундах, размер, inode), плюс отдельная метка на сам корень. stat идёт за
+ * симлинком — цель симлинка меняется, отпечаток тоже.
+ *
+ * `null` — отпечаток ничего не доказывает и кэшировать по нему нельзя: дерево
+ * прочитано не полностью (EACCES подкаталога — правка соседнего файла осталась бы
+ * невидимой) или в нём есть только что записанный файл. Никогда не кидает: на горячем
+ * пути хода исключение стоило бы всех динамических скиллов сразу.
+ *
+ * Уступает событийному циклу каждые 128 записей: один синхронный проход по 2000
+ * файлов держал таймеры и heartbeat до 26 мс.
+ */
+async function skillsStamp(roots: readonly string[]): Promise<string | null> {
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  const lines: string[] = [];
+  let seen = 0;
+  for (const root of roots) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(root, { recursive: true, withFileTypes: true });
+    } catch (error) {
+      // Нет каталога — это состояние дерева, его и запоминаем. Любая другая ошибка
+      // (EACCES подкаталога, ELOOP, EIO) — дерево прочитано не полностью.
+      if (code(error) !== "ENOENT") return null;
+      lines.push(`${root}\tENOENT`);
+      continue;
+    }
+    lines.push(`${root}\tDIR`);
+    const rows: string[] = [];
+    for (const entry of entries) {
+      seen += 1;
+      if (seen % 128 === 0) await new Promise<void>((done) => setImmediate(done));
+      // Каталог сам по себе в отпечаток не идёт: появление, удаление и переименование
+      // записи и так меняет список ниже, а правка содержимого меняет mtime файла.
+      if (entry.isDirectory()) continue;
+      const absolute = join(entry.parentPath, entry.name);
+      try {
+        const target = statSync(absolute, {
+          bigint: true,
+          throwIfNoEntry: false,
+        });
+        if (target === undefined) {
+          rows.push(`${relative(root, absolute)}\tENOENT`);
+          continue;
+        }
+        if (
+          !stampSettled(target.mtimeNs, nowNs) ||
+          !stampSettled(target.ctimeNs, nowNs)
+        )
+          return null;
+        rows.push(
+          `${relative(root, absolute)}\t${target.mtimeNs}\t${target.ctimeNs}\t${target.size}\t${target.ino}`,
+        );
+      } catch (error) {
+        if (code(error) !== "ENOENT") return null;
+        rows.push(`${relative(root, absolute)}\tENOENT`);
+      }
+    }
+    rows.sort();
+    lines.push(...rows);
+  }
+  return lines.join("\n");
+}
+
 /**
  * Все скиллы, которые агент видит с диска на этом ходу: свой Custom layer плюс
  * `skills/` ВКЛЮЧЁННЫХ плагинов (ADR-0009). Сборка и рестарт не нужны — поставил
@@ -348,16 +440,27 @@ export async function readLiveSkills(
   log: (line: string) => void = console.error,
 ): Promise<Record<string, CustomSkill>> {
   const data = dataDir();
-  const own = await readCustomSkills(customSkillsDir(), log);
   const { state, damaged } = await readPluginsStateSafe(data);
   if (damaged && !damagedStateReported) {
     damagedStateReported = true;
     log(`[skills] plugins are not loaded: ${damaged.message}`);
   }
+  const plugins = enabledPlugins(state);
+
+  // Отпечаток дерева скиллов: если он тот же, что на прошлом ходу, содержимое
+  // файлов не читается вовсе — отдаётся разобранный результат прошлого хода.
+  const stamp = await skillsStamp([
+    customSkillsDir(),
+    ...plugins.map((plugin) => join(pluginRoot(data, plugin.name), "skills")),
+  ]);
+  if (stamp !== null && liveCache !== null && liveCache.stamp === stamp)
+    return liveCache.skills;
+
+  const own = await readCustomSkills(customSkillsDir(), log);
 
   const skills: Record<string, CustomSkill> = { ...own };
   const owner = new Map<string, string>();
-  for (const plugin of enabledPlugins(state)) {
+  for (const plugin of plugins) {
     const root = pluginRoot(data, plugin.name);
     const listing = await listPluginSkills(root);
     for (const line of listing.diagnostics) {
@@ -392,5 +495,6 @@ export async function readLiveSkills(
       if (skill) skills[ref.name] = skill;
     }
   }
+  liveCache = stamp === null ? null : { stamp, skills };
   return skills;
 }
