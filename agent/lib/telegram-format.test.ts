@@ -269,3 +269,19 @@ await test("a quote line right before a fold does not swallow it", () => {
     "<blockquote expandable>тело</blockquote>\n\n<blockquote>цитата</blockquote>",
   ]);
 });
+
+await test("plain Telegram replies keep sanitizer whitespace and chunk semantics", () => {
+  const text = " В отчёте 27 пунктов. 📝 ";
+  assert.equal(sanitizeTelegramHtml(text), text);
+  assert.equal(mdToTelegramHtml(text), text.trim());
+  assert.deepEqual(toTelegramHtmlChunks(text), [text.trim()]);
+  assert.deepEqual(toTelegramHtmlChunks("abcdefghij", 6), ["abcde", "fghij"]);
+  assert.deepEqual(toTelegramHtmlChunks("уже  готово"), ["уже готово"]);
+  assert.equal(mdToTelegramHtml("уже  готово"), "уже  готово");
+  assert.deepEqual(toTelegramHtmlChunks("42.\u00a0готово"), ["42. готово"]);
+  assert.deepEqual(toTelegramHtmlChunks("готово\uE0001\uE001"), ["готово1"]);
+  assert.deepEqual(toTelegramHtmlChunks("a & b < c > d"), [
+    "a &amp; b &lt; c &gt; d",
+  ]);
+  assert.deepEqual(toTelegramHtmlChunks("+ x\n+ y"), ["• x\n• y"]);
+});
