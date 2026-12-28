@@ -12,6 +12,7 @@ import { parseVersionName } from "../lib/version-store.ts";
 import { resolveUv } from "../lib/userbot-deps.ts";
 import { serviceManager } from "../lib/service-manager.ts";
 import { runLaunchd } from "../lib/launchd.ts";
+import { cliPalette } from "./help.mjs";
 
 type CaptureOptions = Omit<SpawnSyncOptions, "encoding"> & {
   readonly encoding?: BufferEncoding;
@@ -85,18 +86,7 @@ export function createCliRuntime(root: string) {
 
   const DEFAULT_PORT = "8723";
 
-  const C: RuntimeColors =
-    process.env.NO_COLOR || process.env.TERM === "dumb"
-      ? { g: "", y: "", r: "", c: "", b: "", d: "", x: "" }
-      : {
-          g: "\x1b[32m",
-          y: "\x1b[33m",
-          r: "\x1b[31m",
-          c: "\x1b[36m",
-          b: "\x1b[1m",
-          d: "\x1b[2m",
-          x: "\x1b[0m",
-        };
+  const C: RuntimeColors = cliPalette(process.env);
   const ok = (message: string): void => console.log(`${C.g}✓${C.x} ${message}`);
   const warn = (message: string): void =>
     console.log(`${C.y}!${C.x} ${message}`);
