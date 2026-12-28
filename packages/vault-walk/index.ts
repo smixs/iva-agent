@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 // Один обход «все .md vault» для поиска, индекса ссылок, эмбеддингов и чистки. Технические
@@ -29,21 +29,75 @@ export interface VaultWalkOptions {
 }
 
 /**
+ * Каталог, который прочитал обход, и снимок его записи на момент чтения. Добавление,
+ * удаление и переименование файла меняет mtime каталога, chmod и подмена каталога —
+ * ctime и inode: по штампам видно, что список файлов не менялся и обход можно не
+ * повторять. Сравнивает штампы тот, кто кэширует.
+ */
+export interface VaultDirStamp {
+  readonly path: string;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly ino: bigint;
+}
+
+/**
+ * Файлы обхода и штампы всех прочитанных каталогов. `complete` — false, если хотя бы один
+ * каталог не прочитался или не отдал свой штамп: по такому обходу нельзя судить, что
+ * список файлов полон, и кэшировать его нельзя.
+ */
+export interface VaultTree {
+  readonly files: readonly string[];
+  readonly dirs: readonly VaultDirStamp[];
+  readonly complete: boolean;
+}
+
+/**
  * Все .md под `dir`, кроме технических каталогов и названных в `skip`: абсолютные пути по
  * алфавиту. Сам `dir` под пропуск не попадает. Нечитаемый каталог пропускается.
+ *
+ * Штампы каталогов этому вызову не нужны, поэтому stat по каталогам не делается: тем, кто
+ * просто читает список (поиск, эмбеддинги, чистка), он стоил бы лишнего прохода на каждый
+ * каталог.
  */
 export function vaultMarkdownFiles(
   dir: string,
   options: VaultWalkOptions = {},
 ): string[] {
+  return [...walkMarkdown(dir, options, false).files];
+}
+
+/** Тот же обход, но со штампами каталогов — для тех, кто держит список файлов у себя. */
+export function vaultMarkdownTree(
+  dir: string,
+  options: VaultWalkOptions = {},
+): VaultTree {
+  return walkMarkdown(dir, options, true);
+}
+
+function walkMarkdown(
+  dir: string,
+  options: VaultWalkOptions,
+  withStamps: boolean,
+): VaultTree {
   const skip = new Set([...TECHNICAL_DIRS, ...(options.skip ?? [])]);
+  const dirs: VaultDirStamp[] = [];
+  let complete = true;
   const walk = (at: string): string[] => {
+    // Штамп берём ДО чтения каталога: если файл появится между stat и readdir, штамп
+    // останется старым, следующий вызов увидит расхождение и перечитает каталог.
+    const stamp = withStamps ? directoryStamp(at) : null;
     let entries;
     try {
       entries = readdirSync(at, { withFileTypes: true });
     } catch (error) {
+      complete = false;
       options.onUnreadable?.(at, error);
       return [];
+    }
+    if (withStamps) {
+      if (stamp === null) complete = false;
+      else dirs.push(stamp);
     }
     return entries
       .flatMap((entry) => {
@@ -53,5 +107,19 @@ export function vaultMarkdownFiles(
       })
       .sort();
   };
-  return walk(dir);
+  return { files: walk(dir), dirs, complete };
+}
+
+function directoryStamp(dir: string): VaultDirStamp | null {
+  try {
+    const stats = statSync(dir, { bigint: true });
+    return {
+      path: dir,
+      mtimeNs: stats.mtimeNs,
+      ctimeNs: stats.ctimeNs,
+      ino: stats.ino,
+    };
+  } catch {
+    return null;
+  }
 }
