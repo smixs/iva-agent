@@ -216,13 +216,14 @@ function poster(
     sleep: Sleep;
     beforeAttempt?: TelegramSendOptions["beforeAttempt"];
     onAcknowledged?: TelegramSendOptions["onAcknowledged"];
-    stopOnUnknown?: boolean;
   },
 ): SendPost {
   let stopError = "";
+  let triedRich = false;
   const attempt: SendPost = async (method, body) => {
     if (stopError)
       return { ok: false, error: stopError, retryPlain: false, stop: true };
+    if (method === "sendRichMessage") triedRich = true;
     const ack = await post(
       bot,
       method,
@@ -238,7 +239,7 @@ function poster(
     if (
       ack.ok
         ? options.onAcknowledged && ack.messageId === undefined
-        : ack.outcomeUnknown && (options.onAcknowledged || options.stopOnUnknown)
+        : ack.outcomeUnknown && (options.onAcknowledged || triedRich)
     ) {
       stopError = ack.ok ? "missing message_id" : ack.error;
       return { ok: false, error: stopError, retryPlain: false, outcomeUnknown: true };
@@ -257,7 +258,7 @@ function poster(
       }
     }
     // Keep the existing HTML-only cron contract (including opt-in transient retry)
-    // when neither a rich path nor a durable receipt was requested.
+    // when no rich send was attempted and no durable receipt was requested.
     return !ack.ok && ack.outcomeUnknown ? { ...ack, outcomeUnknown: false } : ack;
   };
   return (method, body) =>
@@ -368,7 +369,6 @@ export async function sendTelegramHtml(
     sleep,
     beforeAttempt,
     onAcknowledged,
-    stopOnUnknown: rich,
   });
   const transport = messageTransport(
     chat,
@@ -465,7 +465,7 @@ export async function sendTelegramRich(
   }: TelegramRichOptions = {},
 ): Promise<{ ok: boolean; fellBack: boolean; error: string }> {
   await loadOutboundPluginMounts();
-  const sendPost = poster(bot, retryTransient, { fetchImpl, sleep, stopOnUnknown: true });
+  const sendPost = poster(bot, retryTransient, { fetchImpl, sleep });
   const extra: TelegramRequest = {
     ...(silent ? { disable_notification: true } : {}),
     ...(threadId ? { message_thread_id: threadId } : {}),

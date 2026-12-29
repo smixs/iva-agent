@@ -881,6 +881,26 @@ void test("a rich schedule never retries an uncertain write or falls back to HTM
   assert.deepEqual(calls, ["sendRichMessage"]);
 });
 
+void test("a rich schedule stops when HTML loses its receipt after rich was refused", async () => {
+  const { sendTelegramHtml } = await import("./telegram-send.ts");
+  const calls: CapturedRequest[] = [];
+  const ack = await sendTelegramHtml("fixture", "owner", '<tg-emoji emoji-id="123">💡</tg-emoji>', {
+    rich: true,
+    retryTransient: true,
+    sleep: () => assert.fail("unknown delivery must not wait to retry"),
+    fetchImpl: async (url, options) => {
+      calls.push(captureRequest(url, options));
+      return calls.length === 1
+        ? new Response("Bad Request: bad rich markup", { status: 400 })
+        : new Response("gateway timed out waiting for Telegram", { status: 504 });
+    },
+  });
+  assert.equal(ack.ok, false);
+  assert.match(ack.error, /delivery outcome unknown: 504/u);
+  assert.deepEqual(calls.map(({ url }) => url.split("/").at(-1)), ["sendRichMessage", "sendMessage"]);
+  assert.equal(calls[1].body.text, "💡");
+});
+
 void test("I5 UNKNOWN Watch send never retries or falls back before a durable receipt", async () => {
   const { sendTelegramHtml } = await import("./telegram-send.ts");
   for (const mode of ["network", "body", "missing-id", "503", "408"] as const) {
