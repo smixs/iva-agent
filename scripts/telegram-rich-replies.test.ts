@@ -444,6 +444,60 @@ void test("канал: ECONNREFUSED для rich, HTML и plain будит аге
   assert.match(wake.done ?? "", /not delivered/u);
 });
 
+void test("канал: частичный отказ доставки будит агента один раз без ошибки в чат", async (t) => {
+  const calls: WiringCall[] = [];
+  t.after(
+    installBotApiDouble(calls, () => (calls.length > 1 ? "refused" : undefined)),
+  );
+  t.mock.method(console, "error", () => {});
+  const { adapter, contextStorage, ctx, context } = await replyContext(
+    "79",
+    "partially-refused",
+  );
+  const first = "Первая часть. ".repeat(200).trimEnd();
+  const second = "Вторая часть. ".repeat(200).trimEnd();
+  const before = listAgentWakes(dataDir).length;
+
+  await contextStorage.run(ctx, () =>
+    adapter["message.completed"](
+      {
+        finishReason: "stop",
+        message: `${first}\n\n${second}`,
+        sequence: 1,
+        stepIndex: 0,
+        turnId: "turn_partial",
+      },
+      context,
+    ),
+  );
+
+  assert.deepEqual(
+    calls.map(({ method, body }) => {
+      const { parse_mode, text } = body as SentBody;
+      return [method, parse_mode, text];
+    }),
+    [
+      ["sendMessage", "HTML", first],
+      ["sendMessage", "HTML", second],
+      ["sendMessage", undefined, second],
+    ],
+  );
+  const wakes = listAgentWakes(dataDir);
+  assert.equal(
+    wakes.length,
+    before + 1,
+    "частичный отказ должен разбудить агента ровно один раз",
+  );
+  const wake = wakes.find((row) =>
+    row.where.includes("partially-refused, turn turn_partial"),
+  );
+  assert.ok(wake);
+  assert.equal(wake.source, "outbox");
+  assert.match(wake.reason, /plain.*ECONNREFUSED/u);
+  assert.doesNotMatch(wake.reason, /delivery outcome unknown/u);
+  assert.match(wake.done ?? "", /1 message\(s\) confirmed.*only partially delivered/u);
+});
+
 // Telegram на проводе: callback_data длиннее 64 байт UTF-8 роняет всё rich-сообщение
 // ответом 400 BUTTON_DATA_INVALID (c1, 06.10.2026).
 function installStrictBotApi(calls: WiringCall[]): () => void {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # OutboundText.tla: плагин идёт до outbound-Gate, сбой откатывает отправку к исходному
-# тексту. Оба мутанта из механизма обязаны ломать свои инварианты.
+# тексту. Мутанты порядка и доставки обязаны ломать свои инварианты.
 set -u
 cd "$(dirname "$0")" || exit 2
 . ./tlc-result.sh || exit 2
@@ -19,7 +19,7 @@ check() {
   "$TLC" -workers 1 -deadlock -metadir "$META/$cfg.states" -config "$cfg.cfg" OutboundText.tla >"$log" 2>&1
   code=$?
   if tlc_expect "$log" "$code" "$cfg.cfg" "$expect" ""; then
-    if [ "$got" = none ]; then echo "OK $cfg: no error"; else echo "OK $cfg: $got violated (expected)"; fi
+    if [ "$got" = none ]; then echo "OK $cfg: no error (rc=$code)"; else echo "OK $cfg: $got violated (expected, rc=$code)"; fi
   else
     echo "FAIL $cfg: exit $code, got '${got:-error}', expected '$expect'"
     cat "$log"
@@ -29,4 +29,7 @@ check() {
 check OutboundText none
 check OutboundText-rollback-loses FailureRollback
 check OutboundText-gate-before-plugin GateAfterPlugin
+check OutboundText-blind-retry NoDuplicate
+check OutboundText-silent-unknown NoSilentLoss
+check OutboundText-silent-refusal NoSilentLoss
 exit "$failed"

@@ -934,23 +934,23 @@ export function createTelegramChannel(
                 ),
             );
             if (!result.ok) {
-              if (result.outcomeUnknown || result.delivered === 0) {
-                const chatKey = chatKeyOf(
-                  tg.chatId,
-                  tg.messageThreadId,
-                  colleagueId,
-                );
-                wakeAgent({
-                  key: `outbox:${chatKey}`,
-                  source: "outbox",
-                  where: `Telegram reply in chat ${chatKey}, session ${ctx.session.id}, turn ${data.turnId}`,
-                  reason: result.error,
-                  step: "sending the final reply to Telegram",
-                  done: result.outcomeUnknown
-                    ? `${result.delivered} message(s) confirmed. Telegram may already show the reply. Do not resend it unless you can verify that it did not arrive.`
-                    : "The reply was not delivered to Telegram.",
-                });
-              }
+              const chatKey = chatKeyOf(
+                tg.chatId,
+                tg.messageThreadId,
+                colleagueId,
+              );
+              wakeAgent({
+                key: `outbox:${chatKey}`,
+                source: "outbox",
+                where: `Telegram reply in chat ${chatKey}, session ${ctx.session.id}, turn ${data.turnId}`,
+                reason: result.error,
+                step: "sending the final reply to Telegram",
+                done: result.outcomeUnknown
+                  ? `${result.delivered} message(s) confirmed. Telegram may already show the reply. Do not resend it unless you can verify that it did not arrive.`
+                  : result.delivered === 0
+                    ? "The reply was not delivered to Telegram."
+                    : `${result.delivered} message(s) confirmed. The reply was only partially delivered to Telegram. Do not resend the entire reply.`,
+              });
               return;
             }
             recordDelivery(true);

@@ -2,12 +2,13 @@
 \* Доверенная обработка исходящего текста (ADR-0037): обработчик плагина идёт ДО
 \* outbound-Gate, а сбой или зависание откатывает отправку к исходному тексту.
 \* Модель намеренно маленькая: не содержимое, а порядок событий
-\* plugin -> gate -> transport -> wake (если квитанция потеряна, W2181).
+\* plugin -> gate -> transport -> wake (при потере квитанции или окончательном отказе).
 \* Один кусок ответа: rich -> HTML -> plain возможен только при известном отказе.
 EXTENDS Naturals
 
 CONSTANT Mode
-ASSUME Mode \in {"fixed", "rollback-loses", "gate-before-plugin", "blind-retry", "silent-unknown"}
+ASSUME Mode \in {"fixed", "rollback-loses", "gate-before-plugin", "blind-retry",
+                  "silent-unknown", "silent-refusal"}
 
 None == "none"
 Original == "original"
@@ -71,7 +72,6 @@ Send == /\ gateInput # None
 
 Fallback == CASE route = "rich" -> "html"
               [] route = "html" -> "plain"
-              [] OTHER -> "done"
 
 Confirmed == /\ route \in Paths
              /\ route' = "done"
@@ -80,7 +80,9 @@ Confirmed == /\ route \in Paths
              /\ UNCHANGED <<beforeDelivery, wakeLogged>>
 
 Refused == /\ route \in Paths
-           /\ route' = Fallback
+           /\ route' = CASE route # "plain" -> Fallback
+                        [] Mode = "silent-refusal" -> "done"
+                        [] OTHER -> "wake"
            /\ outcome' = "refused"
            /\ UNCHANGED <<beforeDelivery, copies, wakeLogged>>
 
@@ -116,6 +118,6 @@ NoLostText == sent # Lost
 GateSeesTransform == plugin = "ok" /\ gateInput # None => gateInput = Transformed
 
 NoDuplicate == copies <= 1
-NoSilentLoss == route = "done" /\ outcome = "unknown" => wakeLogged
-UnknownWakes == (route = "wake") ~> wakeLogged
+NoSilentLoss == route = "done" /\ outcome \in {"unknown", "refused"} => wakeLogged
+PendingWakeLogged == (route = "wake") ~> wakeLogged
 ====
