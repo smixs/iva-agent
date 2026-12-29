@@ -4326,6 +4326,7 @@ for (const scenario of [
   "short-first",
   "long-first",
   "previous-pass",
+  "deferred",
   "unpaired-surrogate",
 ] as const) {
   void test(`replay Log: ${scenario}`, async (t) => {
@@ -4347,10 +4348,16 @@ for (const scenario of [
         line === "## Log" ? [line, "", saved] : [line],
       ),
     );
+    const original = read(file);
+    if (scenario === "deferred") {
+      writeFileSync(file, original + "\n## Log\n");
+      commit(fx.vault);
+    }
     const from = scenario === "previous-pass" ? 1 : 0;
     const answers = {
       "short-first": [factAnswer(short), factAnswer(long, "e2")],
       "long-first": [factAnswer(long), factAnswer(short, "e2")],
+      deferred: [factAnswer(long)],
       "previous-pass": [factAnswer(long, "e2")],
       "unpaired-surrogate": [factAnswer(malformed)],
     };
@@ -4368,12 +4375,32 @@ for (const scenario of [
         pass: { from, upto: 2, created: {}, b: {}, a: answers[scenario] },
       }),
     );
+    const snapshot = read(path);
     fx.model.replies = [B()];
     const result = await night(fx);
     assert.equal(result.code, 0, result.stderr);
+    const notice = /possible truncated fact/u;
+    if (scenario === "deferred") {
+      assert.doesNotMatch(result.stderr, notice);
+      assert.deepEqual(logRows(read(file)), [saved]);
+      assert.equal(JSON.parse(read(path)).pass, undefined);
+      writeFileSync(file, original);
+      commit(fx.vault);
+      const repaired = await night(fx, null);
+      assert.equal(repaired.code, 0, repaired.stderr);
+      assert.match(repaired.stderr, notice);
+    }
+    const rows = logRows(read(file));
     assert.deepEqual(
-      logRows(read(file)).sort(),
+      [...rows].sort(),
       unicode ? [saved] : [saved, row(long)].sort(),
     );
+    // Повторяем именно сохранённый ответ, а не уже закрытый день.
+    writeFileSync(path, snapshot);
+    fx.model.replies = [B()];
+    const replay = await night(fx);
+    assert.equal(replay.code, 0, replay.stderr);
+    assert.deepEqual(logRows(read(file)), rows);
+    assert.doesNotMatch(replay.stderr, notice);
   });
 }

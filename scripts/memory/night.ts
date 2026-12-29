@@ -134,6 +134,8 @@ interface DayCache {
   core: Candidate[];
   /** Факты неписуемых Card: дописываются, когда Card поправили. */
   pending?: Record<string, string[]>;
+  /** Полная строка → возможная обрезанная версия. Переживает закрытие прохода. */
+  pendingLegacy?: Record<string, Record<string, string>>;
   pass?: Pass;
   /** Хеш последней выжимки, записанной ночью; сохраняется и после закрытия дня. */
   writtenSummaryHash?: string;
@@ -236,23 +238,42 @@ function writable(card: string): Card | null {
 }
 
 /** Факты в Log без повторов (сравнение без даты и указателя). */
-function withFacts(body: string, rows: readonly string[]): string {
+function withFacts(
+  body: string,
+  rows: readonly string[],
+  card: string,
+  legacy?: Readonly<Record<string, string>>,
+): string {
   const log = cs.sectionRows(body, "Log") ?? [];
   const keys = new Set(log.map(cs.logFactKey));
   const fresh = [...new Set(rows)].filter(
     (row) => !keys.has(cs.logFactKey(row)),
   );
+  if (legacy && fresh.some((row) => legacy[row] && log.includes(legacy[row]))) {
+    jobs.push(
+      `${card}: possible truncated fact from an older version; kept both rows for review`,
+    );
+  }
   return fresh.length
     ? cs.replaceH2Sections(body, "Log", [...log, ...fresh])
     : body;
 }
 
 // ── Отложенные факты неписуемых Card живут в кэше дня ────────────────────────────
-function queuePending(cache: DayCache, card: string, rows: readonly string[]) {
+function queuePending(
+  cache: DayCache,
+  card: string,
+  rows: readonly string[],
+  legacy: Record<string, string>,
+) {
   cache.pending = {
     ...cache.pending,
     [card]: [...(cache.pending?.[card] ?? []), ...rows],
   };
+  if (Object.keys(legacy).length) {
+    cache.pendingLegacy ??= {};
+    cache.pendingLegacy[card] = { ...cache.pendingLegacy[card], ...legacy };
+  }
   writeCache(cache);
   alerts.push([
     `Fix Card ${card}: frontmatter, code block or Log; facts are waiting`,
@@ -278,7 +299,7 @@ async function applyCachePending(cache: DayCache): Promise<void> {
     const next = fm.renderCardDocument(
       found.parsed,
       found.fields,
-      withFacts(found.body, rows),
+      withFacts(found.body, rows, card, cache.pendingLegacy?.[card]),
     );
     if (readIf(found.file) !== found.raw) {
       deferred.add(cache.date);
@@ -289,6 +310,7 @@ async function applyCachePending(cache: DayCache): Promise<void> {
     if (!(await commit(`${card}: pending facts`, [found.file])))
       throw new Error(`${card}: отложенные факты не закоммичены`);
     delete cache.pending![card];
+    delete cache.pendingLegacy?.[card];
     writeCache(cache);
   }
 }
@@ -557,7 +579,7 @@ class Day {
     const date = this.cache.date;
     const names = [...answer.facts, ...answer.aliases].map((item) => item.card);
     for (const name of new Set(names)) {
-      const legacy = new Set<string>();
+      const legacy: Record<string, string> = {};
       const rows = answer.facts
         .filter((f) => f.card === name)
         .map((fact) => {
@@ -566,30 +588,21 @@ class Day {
           const full = cs.sanitizeField(fact.text, fact.text.length);
           // Старый кэш не хранит идентификатор строки. Даже совпадение времени
           // и текста не доказывает, что короткий факт можно удалить.
+          const serialized = Buffer.from(row(full)).toString();
           if (!cs.fitsFactText(full)) {
-            legacy.add(
-              Buffer.from(row(cs.sanitizeField(fact.text))).toString(),
-            );
+            legacy[serialized] = Buffer.from(
+              row(cs.sanitizeField(fact.text)),
+            ).toString();
           }
-          return Buffer.from(row(full)).toString();
+          return serialized;
         });
       const card = this.cardOf(answer, name);
       const draft = card ? this.draft(card) : null;
       if (!draft) {
-        if (card && rows.length) queuePending(this.cache, card, rows);
+        if (card && rows.length) queuePending(this.cache, card, rows, legacy);
         continue;
       }
-      const next = withFacts(draft.body, rows);
-      if (
-        legacy.size &&
-        next !== draft.body &&
-        cs.sectionRows(draft.body, "Log")?.some((line) => legacy.has(line))
-      ) {
-        jobs.push(
-          `${card}: possible truncated fact from an older version; kept both rows for review`,
-        );
-      }
-      draft.body = next;
+      draft.body = withFacts(draft.body, rows, card!, legacy);
       const aliases = answer.aliases.filter((item) => item.card === name);
       mergeAliases(
         draft,
