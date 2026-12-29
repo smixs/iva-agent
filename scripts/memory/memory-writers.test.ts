@@ -1110,3 +1110,43 @@ void test(`write_card status: последовательности операц�
     { seed: STATUS_SEED, numRuns: 25 },
   );
 });
+
+void test("лимит факта: 499 и 500 сохраняются, переполнение не меняет Card", async (t) => {
+  const { vault } = fixture(t);
+  const file = join(vault, "cards/projects/аврора.md");
+  const write = async (text: string) =>
+    (await writeCard.execute(
+      {
+        operation: "fact",
+        type: "project",
+        title: "Аврора",
+        text,
+        tags: [],
+        aliases: [],
+      },
+      context,
+    )) as { ok: boolean; error?: string };
+  const reject = async (text: string) => {
+    const result = await write(text);
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? "", /500 единиц UTF-16.*раздели/iu);
+  };
+  await reject("я".repeat(501));
+  assert.equal(existsSync(file), false);
+  for (const n of [499, 500]) {
+    const text = "я".repeat(n - 1) + "!";
+    assert.equal((await write(text)).ok, true);
+    assert.ok(readFileSync(file, "utf8").includes(text + " · "));
+  }
+  const before = readFileSync(file, "utf8");
+  await reject("а".repeat(2000));
+  await reject("б".repeat(499) + "🚀");
+  await fc.assert(
+    fc.asyncProperty(
+      fc.integer({ min: 501, max: 3000 }),
+      async (n) => await reject("в".repeat(n)),
+    ),
+    { numRuns: 24 },
+  );
+  assert.equal(readFileSync(file, "utf8"), before);
+});

@@ -4252,3 +4252,155 @@ globalThis.fetch = async (url, init) => {
   assert.deepEqual(calls[0].args, calls[1].args);
   assert.equal(fx.model.prompts.length, 0);
 });
+
+const factAnswer = (text: string, id = "e1") =>
+  A({
+    points: [],
+    facts: [
+      {
+        card: "cards/projects/аврора",
+        text,
+        src: [id],
+        quote: "Уточнить срок",
+      },
+    ],
+  });
+
+void test("лимит факта: ночь запрашивает исправление до записи в Log", async (t) => {
+  const fx = await fixture(t);
+  day(fx, "## 10:00 [text]\nУточнить срок\n");
+  const file = card(fx, "cards/projects/аврора", aurora);
+  const accepted = "б".repeat(499) + "!";
+  fx.model.replies = [factAnswer("а".repeat(501)), factAnswer(accepted), B()];
+  const result = await night(fx);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(fx.model.prompts[1], /500 единиц UTF-16.*раздели/iu);
+  assert.ok(read(file).includes(accepted + " · "));
+  assert.ok(!read(file).includes("а".repeat(500)));
+});
+
+for (const committed of [false, true]) {
+  void test(`лимит факта: повтор из старого кэша, запись до сбоя: ${committed}`, async (t) => {
+    const fx = await fixture(t);
+    day(fx, "## 10:00 [text]\nУточнить срок\n");
+    const file = card(fx, "cards/projects/аврора", aurora);
+    const before = read(file);
+    const text = "я".repeat(499) + "🚀";
+    const long = factAnswer(text);
+    fx.model.replies = [long, long];
+    const failed = await night(fx);
+    assert.equal(failed.code, 1, failed.stderr);
+    assert.equal(read(file), before);
+    assert.equal(fx.model.prompts.length, 2);
+    const legacy = `- ${DATE}: ${text.slice(0, 500)} · [[daily/${DATE}]] 10:00`;
+    const other = legacy.replace("10:00", "11:00");
+    if (committed) {
+      // До обновления процесс записал Log, но не успел сохранить pass.applied.
+      writeFileSync(
+        file,
+        before.replace("## Log", `## Log\n\n${legacy}\n${other}`),
+      );
+      commit(fx.vault, "legacy truncated fact");
+    }
+    const path = join(fx.data, "memory/night", DATE + ".json");
+    const state = JSON.parse(read(path)) as { pass: Record<string, unknown> };
+    state.pass.a = [long];
+    delete state.pass.progress;
+    writeFileSync(path, JSON.stringify(state));
+    fx.model.replies = [B()];
+    const resumed = await night(fx);
+    assert.equal(resumed.code, 0, resumed.stderr);
+    const full = `- ${DATE}: ${text} · [[daily/${DATE}]] 10:00`;
+    const storedOther = Buffer.from(other).toString();
+    if (committed) assert.match(resumed.stderr, /possible truncated fact/u);
+    assert.deepEqual(
+      logRows(read(file)).sort(),
+      committed
+        ? [full, Buffer.from(legacy).toString(), storedOther].sort()
+        : [full],
+    );
+  });
+}
+
+for (const scenario of [
+  "short-first",
+  "long-first",
+  "previous-pass",
+  "deferred",
+  "unpaired-surrogate",
+] as const) {
+  void test(`replay Log: ${scenario}`, async (t) => {
+    const { parseDay, prefixHash } = await import("./night-input.ts");
+    const fx = await fixture(t);
+    const raw = "## 10:00 [text]\nУточнить срок\n".repeat(2);
+    day(fx, raw);
+    const short = "я".repeat(500);
+    const long = short + " хвост";
+    const malformed = "тест\ud800";
+    const row = (text: string) =>
+      `- ${DATE}: ${text} · [[daily/${DATE}]] 10:00`;
+    const unicode = scenario === "unpaired-surrogate";
+    const saved = row(unicode ? "тест\ufffd" : short);
+    const file = card(
+      fx,
+      "cards/projects/аврора",
+      aurora.flatMap((line) =>
+        line === "## Log" ? [line, "", saved] : [line],
+      ),
+    );
+    const original = read(file);
+    if (scenario === "deferred") {
+      writeFileSync(file, original + "\n## Log\n");
+      commit(fx.vault);
+    }
+    const from = scenario === "previous-pass" ? 1 : 0;
+    const answers = {
+      "short-first": [factAnswer(short), factAnswer(long, "e2")],
+      "long-first": [factAnswer(long), factAnswer(short, "e2")],
+      deferred: [factAnswer(long)],
+      "previous-pass": [factAnswer(long, "e2")],
+      "unpaired-surrogate": [factAnswer(malformed)],
+    };
+    const path = join(fx.data, "memory/night", DATE + ".json");
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(
+      path,
+      JSON.stringify({
+        v: 1,
+        date: DATE,
+        through: from,
+        prefixHash: prefixHash(parseDay(raw), from),
+        touched: [],
+        core: [],
+        pass: { from, upto: 2, created: {}, b: {}, a: answers[scenario] },
+      }),
+    );
+    const snapshot = read(path);
+    fx.model.replies = [B()];
+    const result = await night(fx);
+    assert.equal(result.code, 0, result.stderr);
+    const notice = /possible truncated fact/u;
+    if (scenario === "deferred") {
+      assert.doesNotMatch(result.stderr, notice);
+      assert.deepEqual(logRows(read(file)), [saved]);
+      assert.equal(JSON.parse(read(path)).pass, undefined);
+      writeFileSync(file, original);
+      commit(fx.vault);
+      const repaired = await night(fx, null);
+      assert.equal(repaired.code, 0, repaired.stderr);
+      assert.match(repaired.stderr, notice);
+    }
+    const rows = logRows(read(file));
+    assert.deepEqual(
+      [...rows].sort(),
+      unicode ? [saved] : [saved, row(long)].sort(),
+    );
+    // Повторяем именно сохранённый ответ, а не уже закрытый день.
+    writeFileSync(path, snapshot);
+    fx.model.replies = [B()];
+    const replay = await night(fx);
+    assert.equal(replay.code, 0, replay.stderr);
+    assert.deepEqual(logRows(read(file)), rows);
+    assert.doesNotMatch(replay.stderr, notice);
+  });
+}

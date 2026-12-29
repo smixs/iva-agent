@@ -77,7 +77,12 @@ const dayAnswer = z.object({
   points: list(z.object({ text, src })),
   new_cards: list(newCard),
   facts: list(
-    z.object({ card: text, text, src, quote: z.string().default("") }),
+    z.object({
+      card: text,
+      text: text.refine(cs.fitsFactText, cs.FACT_TEXT_HINT),
+      src,
+      quote: z.string().default(""),
+    }),
   ),
   aliases: list(z.object({ card: text, alias: text, src })),
   links: list(z.object({ a: text, b: text, src })),
@@ -129,6 +134,8 @@ interface DayCache {
   core: Candidate[];
   /** Факты неписуемых Card: дописываются, когда Card поправили. */
   pending?: Record<string, string[]>;
+  /** Полная строка → возможная обрезанная версия. Переживает закрытие прохода. */
+  pendingLegacy?: Record<string, Record<string, string>>;
   pass?: Pass;
   /** Хеш последней выжимки, записанной ночью; сохраняется и после закрытия дня. */
   writtenSummaryHash?: string;
@@ -231,23 +238,42 @@ function writable(card: string): Card | null {
 }
 
 /** Факты в Log без повторов (сравнение без даты и указателя). */
-function withFacts(body: string, rows: readonly string[]): string {
+function withFacts(
+  body: string,
+  rows: readonly string[],
+  card: string,
+  legacy?: Readonly<Record<string, string>>,
+): string {
   const log = cs.sectionRows(body, "Log") ?? [];
   const keys = new Set(log.map(cs.logFactKey));
   const fresh = [...new Set(rows)].filter(
     (row) => !keys.has(cs.logFactKey(row)),
   );
+  if (legacy && fresh.some((row) => legacy[row] && log.includes(legacy[row]))) {
+    jobs.push(
+      `${card}: possible truncated fact from an older version; kept both rows for review`,
+    );
+  }
   return fresh.length
     ? cs.replaceH2Sections(body, "Log", [...log, ...fresh])
     : body;
 }
 
 // ── Отложенные факты неписуемых Card живут в кэше дня ────────────────────────────
-function queuePending(cache: DayCache, card: string, rows: readonly string[]) {
+function queuePending(
+  cache: DayCache,
+  card: string,
+  rows: readonly string[],
+  legacy: Record<string, string>,
+) {
   cache.pending = {
     ...cache.pending,
     [card]: [...(cache.pending?.[card] ?? []), ...rows],
   };
+  if (Object.keys(legacy).length) {
+    cache.pendingLegacy ??= {};
+    cache.pendingLegacy[card] = { ...cache.pendingLegacy[card], ...legacy };
+  }
   writeCache(cache);
   alerts.push([
     `Fix Card ${card}: frontmatter, code block or Log; facts are waiting`,
@@ -273,7 +299,7 @@ async function applyCachePending(cache: DayCache): Promise<void> {
     const next = fm.renderCardDocument(
       found.parsed,
       found.fields,
-      withFacts(found.body, rows),
+      withFacts(found.body, rows, card, cache.pendingLegacy?.[card]),
     );
     if (readIf(found.file) !== found.raw) {
       deferred.add(cache.date);
@@ -284,6 +310,7 @@ async function applyCachePending(cache: DayCache): Promise<void> {
     if (!(await commit(`${card}: pending facts`, [found.file])))
       throw new Error(`${card}: отложенные факты не закоммичены`);
     delete cache.pending![card];
+    delete cache.pendingLegacy?.[card];
     writeCache(cache);
   }
 }
@@ -550,18 +577,32 @@ class Day {
   /** Факты и алиасы в Card; неписуемая Card — факты в pending и Alert. */
   facts(answer: DayAnswer): void {
     const date = this.cache.date;
-    const row = (fact: DayAnswer["facts"][number]) =>
-      `- ${date}: ${cs.sanitizeField(fact.text)} · [[daily/${date}]] ${this.times.get(fact.src[0])}`;
     const names = [...answer.facts, ...answer.aliases].map((item) => item.card);
     for (const name of new Set(names)) {
-      const rows = answer.facts.filter((f) => f.card === name).map(row);
+      const legacy: Record<string, string> = {};
+      const rows = answer.facts
+        .filter((f) => f.card === name)
+        .map((fact) => {
+          const row = (text: string) =>
+            `- ${date}: ${text} · [[daily/${date}]] ${this.times.get(fact.src[0])}`;
+          const full = cs.sanitizeField(fact.text, fact.text.length);
+          // Старый кэш не хранит идентификатор строки. Даже совпадение времени
+          // и текста не доказывает, что короткий факт можно удалить.
+          const serialized = Buffer.from(row(full)).toString();
+          if (!cs.fitsFactText(full)) {
+            legacy[serialized] = Buffer.from(
+              row(cs.sanitizeField(fact.text)),
+            ).toString();
+          }
+          return serialized;
+        });
       const card = this.cardOf(answer, name);
       const draft = card ? this.draft(card) : null;
       if (!draft) {
-        if (card && rows.length) queuePending(this.cache, card, rows);
+        if (card && rows.length) queuePending(this.cache, card, rows, legacy);
         continue;
       }
-      draft.body = withFacts(draft.body, rows);
+      draft.body = withFacts(draft.body, rows, card!, legacy);
       const aliases = answer.aliases.filter((item) => item.card === name);
       mergeAliases(
         draft,
