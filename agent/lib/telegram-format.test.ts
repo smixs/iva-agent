@@ -25,6 +25,9 @@ for (const [name, input, expected] of [
   ["closed", `before ${emojiTag}💡</tg-emoji> after`, "before 💡 after"],
   ["unclosed", `before ${emojiTag}💡 after`, "before 💡 after"],
   ["truncated opening", 'before <tg-emoji emoji-id="123 after', "before ✨ after"],
+  ["cut at <tg-e", "a <tg-e", "a ✨"],
+  ["cut at <tg-", "a <tg-", "a ✨"],
+  ["cut at </tg-", "a 💡</tg-", "a 💡"],
   ["across source chunks", `${boundaryPrefix}${emojiTag}💡</tg-emoji>Z`, `${boundaryPrefix}💡Z`],
 ]) {
   await test(`tg-emoji ${name}: HTML shows an ordinary emoji`, () => {
@@ -34,6 +37,28 @@ for (const [name, input, expected] of [
     assert.equal(toTelegramHtmlChunks(input, 64).map(htmlToPlain).join(""), expected);
   });
 }
+
+for (const lang of ["c++", "c#", "objective-c", "shell-session"]) {
+  const literal = `${emojiTag}💡</tg-emoji>`;
+  const input = `\`\`\`${lang}\n${literal}\n\`\`\`\nпосле ${literal} конец`;
+  await test(`tg-emoji after ${lang} fence: HTML keeps only the code literal`, () => {
+    assert.deepEqual(toTelegramHtmlChunks(input), [
+      `<pre><code class="language-${lang}">${escHtml(literal)}</code></pre>\nпосле 💡 конец`,
+    ]);
+  });
+  await test(`tg-emoji after ${lang} fence: plain keeps only the code literal`, () => {
+    assert.deepEqual(toTelegramHtmlChunks(input).map(htmlToPlain), [
+      `${literal}\nпосле 💡 конец`,
+    ]);
+  });
+}
+
+await test("tg-emoji short prefixes only match at the end of the reply", () => {
+  const input = "a < b, x <t, <tg-e text, <tg-\nnext";
+  const chunks = toTelegramHtmlChunks(input);
+  assert.deepEqual(chunks, [escHtml(input)]);
+  assert.deepEqual(chunks.map(htmlToPlain), [input]);
+});
 
 await test("tg-emoji damage does not consume adjacent prose or comparisons", () => {
   assert.equal(mdToTelegramHtml('x <tg-emoji emoji-id="123 after 2 > 1'), "x ✨ after 2 &gt; 1");

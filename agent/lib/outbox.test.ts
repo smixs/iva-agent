@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import fc from "fast-check";
+import { freePort } from "../../scripts/lib/eve-app.ts";
 import {
   htmlToPlain,
   richQuoteLine,
@@ -319,8 +320,8 @@ for (const scenario of ["rich-refused", "rich-http-400", "rich-reset", "html-res
       const requestUrl = new URL(url as string);
       const method = requestUrl.pathname.split("/").at(-1)!;
       calls.push({ method, body: JSON.parse(init?.body as string) as Record<string, unknown> });
-      // Port 0 on loopback has no listener; this exercises real pre-connect refusal.
-      if (scenario === "rich-refused" && calls.length === 1) requestUrl.port = "0";
+      // Use a closed port: connecting to port 0 returns EADDRNOTAVAIL on macOS.
+      if (scenario === "rich-refused" && calls.length === 1) requestUrl.port = String(await freePort());
       try {
         return await fetch(requestUrl, init);
       } catch (error) {

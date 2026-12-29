@@ -145,6 +145,8 @@ const FOLD_MARK = "\u0001";
 const CODE_MARK = "\u0004";
 const FENCE_OPEN = "\u0002";
 const FENCE_CLOSE = "\u0003";
+// Same language alphabet as the HTML whitelist and CODE_OR_EMOJI_TAG.
+const FENCE_START = /^```([\w+#.-]*)\s*$/;
 const FENCE_REF = new RegExp(`${FENCE_OPEN}(\\d+)${FENCE_CLOSE}`, "g");
 const DETAILS_TAG_RE = /<\/?details\b[^>]*>/gi;
 
@@ -166,7 +168,7 @@ function foldToQuote(rawBody: string): string {
     if (inCode) {
       if (/^```\s*$/.test(l)) inCode = false;
       else lines.push(`${CODE_MARK}${l}`);
-    } else if (/^```\w*\s*$/.test(l)) inCode = true;
+    } else if (FENCE_START.test(l)) inCode = true;
     else
       lines.push(
         l
@@ -209,7 +211,7 @@ export function foldsToQuotes(md: unknown): string {
           masked.push(`${FENCE_OPEN}${fences.length - 1}${FENCE_CLOSE}`);
           fence = null;
         }
-      } else if (/^```\w*\s*$/.test(line)) fence = [line];
+      } else if (FENCE_START.test(line)) fence = [line];
       else masked.push(line);
     }
     if (fence) {
@@ -271,7 +273,7 @@ function convert(md: unknown): string {
   while (i < lines.length) {
     const line = lines[i];
     // fenced code, optionally with language → <pre><code class="language-x">
-    const fence = /^```(\w*)\s*$/.exec(line);
+    const fence = FENCE_START.exec(line);
     if (fence) {
       const lang = fence[1];
       const body = [];
@@ -587,8 +589,9 @@ export function sanitizeTelegramHtml(input: unknown): string {
 // Custom emoji outside code are decoration, not prose. Downgrade before chopping
 // the Markdown: a split inside emoji-id would make the tail unrecognizable.
 // Incomplete attributes consume only the tag syntax, never the following prose.
+// The ambiguous <tg- and <tg-e count only at EOF, not at a line break ($ with m).
 const CODE_OR_EMOJI_TAG =
-  /^```\w*[^\S\n]*\n[\s\S]*?(?:^```[^\S\n]*$|(?![\s\S]))|\\[\\*_#|`[\]()~$&]|`[^`\r\n]+`|(?:<|&lt;)(\/?)tg-em(?:o(?:j(?:i)?)?)?(?=\s|\/?>|&gt;|$)/gimu;
+  /^```[\w+#.-]*[^\S\n]*\n[\s\S]*?(?:^```[^\S\n]*$|(?![\s\S]))|\\[\\*_#|`[\]()~$&]|`[^`\r\n]+`|(?:<|&lt;)(\/?)tg-(?:em(?:o(?:j(?:i)?)?)?(?=\s|\/?>|&gt;|$)|e?\s*(?![\s\S]))/gimu;
 const EMOJI_TAG_END =
   /(?:\s+[a-z][\w:-]*\s*=\s*(?:"[^"<>\r\n]*"|'[^'<>\r\n]*'|&quot;\d+&quot;|\d+))*\s*\/?(?:>|&gt;)/iy;
 const TRUNCATED_EMOJI_ATTRIBUTE =
@@ -596,7 +599,7 @@ const TRUNCATED_EMOJI_ATTRIBUTE =
 const EMOJI_BODY = /[ \t]*(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3)/uy;
 
 function downgradeCustomEmoji(text: string): string {
-  if (!/tg-em/i.test(text)) return text;
+  if (!/tg-/i.test(text)) return text;
   let cursor = 0;
   let result = "";
   for (const token of text.matchAll(CODE_OR_EMOJI_TAG)) {

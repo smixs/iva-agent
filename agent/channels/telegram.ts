@@ -934,7 +934,7 @@ export function createTelegramChannel(
                 ),
             );
             if (!result.ok) {
-              if (result.outcomeUnknown) {
+              if (result.outcomeUnknown || result.delivered === 0) {
                 const chatKey = chatKeyOf(
                   tg.chatId,
                   tg.messageThreadId,
@@ -946,7 +946,9 @@ export function createTelegramChannel(
                   where: `Telegram reply in chat ${chatKey}, session ${ctx.session.id}, turn ${data.turnId}`,
                   reason: result.error,
                   step: "sending the final reply to Telegram",
-                  done: `${result.delivered} message(s) confirmed. Telegram may already show the reply. Do not resend it unless you can verify that it did not arrive.`,
+                  done: result.outcomeUnknown
+                    ? `${result.delivered} message(s) confirmed. Telegram may already show the reply. Do not resend it unless you can verify that it did not arrive.`
+                    : "The reply was not delivered to Telegram.",
                 });
               }
               return;
