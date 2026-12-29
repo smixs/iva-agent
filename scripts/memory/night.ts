@@ -236,20 +236,13 @@ function writable(card: string): Card | null {
 }
 
 /** Факты в Log без повторов (сравнение без даты и указателя). */
-function withFacts(
-  body: string,
-  rows: readonly string[],
-  legacy?: ReadonlySet<string>,
-): string {
-  const stored = cs.sectionRows(body, "Log") ?? [];
-  const log = legacy?.size
-    ? stored.filter((line) => !legacy.has(line))
-    : stored;
+function withFacts(body: string, rows: readonly string[]): string {
+  const log = cs.sectionRows(body, "Log") ?? [];
   const keys = new Set(log.map(cs.logFactKey));
   const fresh = [...new Set(rows)].filter(
     (row) => !keys.has(cs.logFactKey(row)),
   );
-  return fresh.length || log.length !== stored.length
+  return fresh.length
     ? cs.replaceH2Sections(body, "Log", [...log, ...fresh])
     : body;
 }
@@ -571,14 +564,14 @@ class Day {
           const row = (text: string) =>
             `- ${date}: ${text} · [[daily/${date}]] ${this.times.get(fact.src[0])}`;
           const full = cs.sanitizeField(fact.text, fact.text.length);
-          // Старый кэш мог пережить коммит до записи pass.applied. Сравниваем
-          // всю строку с источником, включая замену оборванной пары при записи UTF-8.
+          // Старый кэш не хранит идентификатор строки. Даже совпадение времени
+          // и текста не доказывает, что короткий факт можно удалить.
           if (!cs.fitsFactText(full)) {
             legacy.add(
               Buffer.from(row(cs.sanitizeField(fact.text))).toString(),
             );
           }
-          return row(full);
+          return Buffer.from(row(full)).toString();
         });
       const card = this.cardOf(answer, name);
       const draft = card ? this.draft(card) : null;
@@ -586,7 +579,17 @@ class Day {
         if (card && rows.length) queuePending(this.cache, card, rows);
         continue;
       }
-      draft.body = withFacts(draft.body, rows, legacy);
+      const next = withFacts(draft.body, rows);
+      if (
+        legacy.size &&
+        next !== draft.body &&
+        cs.sectionRows(draft.body, "Log")?.some((line) => legacy.has(line))
+      ) {
+        jobs.push(
+          `${card}: possible truncated fact from an older version; kept both rows for review`,
+        );
+      }
+      draft.body = next;
       const aliases = answer.aliases.filter((item) => item.card === name);
       mergeAliases(
         draft,

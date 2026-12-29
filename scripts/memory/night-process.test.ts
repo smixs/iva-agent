@@ -4253,14 +4253,14 @@ globalThis.fetch = async (url, init) => {
   assert.equal(fx.model.prompts.length, 0);
 });
 
-const factAnswer = (text: string) =>
+const factAnswer = (text: string, id = "e1") =>
   A({
     points: [],
     facts: [
       {
         card: "cards/projects/аврора",
         text,
-        src: ["e1"],
+        src: [id],
         quote: "Уточнить срок",
       },
     ],
@@ -4312,9 +4312,68 @@ for (const committed of [false, true]) {
     assert.equal(resumed.code, 0, resumed.stderr);
     const full = `- ${DATE}: ${text} · [[daily/${DATE}]] 10:00`;
     const storedOther = Buffer.from(other).toString();
+    if (committed) assert.match(resumed.stderr, /possible truncated fact/u);
     assert.deepEqual(
       logRows(read(file)).sort(),
-      committed ? [full, storedOther].sort() : [full],
+      committed
+        ? [full, Buffer.from(legacy).toString(), storedOther].sort()
+        : [full],
+    );
+  });
+}
+
+for (const scenario of [
+  "short-first",
+  "long-first",
+  "previous-pass",
+  "unpaired-surrogate",
+] as const) {
+  void test(`replay Log: ${scenario}`, async (t) => {
+    const { parseDay, prefixHash } = await import("./night-input.ts");
+    const fx = await fixture(t);
+    const raw = "## 10:00 [text]\nУточнить срок\n".repeat(2);
+    day(fx, raw);
+    const short = "я".repeat(500);
+    const long = short + " хвост";
+    const malformed = "тест\ud800";
+    const row = (text: string) =>
+      `- ${DATE}: ${text} · [[daily/${DATE}]] 10:00`;
+    const unicode = scenario === "unpaired-surrogate";
+    const saved = row(unicode ? "тест\ufffd" : short);
+    const file = card(
+      fx,
+      "cards/projects/аврора",
+      aurora.flatMap((line) =>
+        line === "## Log" ? [line, "", saved] : [line],
+      ),
+    );
+    const from = scenario === "previous-pass" ? 1 : 0;
+    const answers = {
+      "short-first": [factAnswer(short), factAnswer(long, "e2")],
+      "long-first": [factAnswer(long), factAnswer(short, "e2")],
+      "previous-pass": [factAnswer(long, "e2")],
+      "unpaired-surrogate": [factAnswer(malformed)],
+    };
+    const path = join(fx.data, "memory/night", DATE + ".json");
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(
+      path,
+      JSON.stringify({
+        v: 1,
+        date: DATE,
+        through: from,
+        prefixHash: prefixHash(parseDay(raw), from),
+        touched: [],
+        core: [],
+        pass: { from, upto: 2, created: {}, b: {}, a: answers[scenario] },
+      }),
+    );
+    fx.model.replies = [B()];
+    const result = await night(fx);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(
+      logRows(read(file)).sort(),
+      unicode ? [saved] : [saved, row(long)].sort(),
     );
   });
 }
