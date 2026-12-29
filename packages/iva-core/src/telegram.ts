@@ -510,6 +510,16 @@ function toMessageResult(body: unknown): TelegramMessageResult {
   };
 }
 
+/** HTTP refusal, as opposed to a fetch failure that may have lost only the response. */
+export class TelegramSendRejected extends Error {
+  readonly status: number;
+
+  constructor(status: number, body: unknown) {
+    super(`Telegram sendMessage failed with HTTP ${status}: ${JSON.stringify(body)}`);
+    this.status = status;
+  }
+}
+
 export async function sendTelegramMessage(
   input: TelegramApiOptions & { readonly body: TelegramMessageBody; readonly chatId: number | string },
 ): Promise<TelegramMessageResult> {
@@ -521,7 +531,7 @@ export async function sendTelegramMessage(
     body: { ...(input.body as unknown as JsonObject), chat_id: input.chatId },
   });
   if (!response.ok) {
-    throw new Error(`Telegram sendMessage failed with HTTP ${response.status}: ${JSON.stringify(response.body)}`);
+    throw new TelegramSendRejected(response.status, response.body);
   }
   return toMessageResult(response.body);
 }

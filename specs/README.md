@@ -12,6 +12,12 @@ record (`ChatRecord`), the status message of a long turn (`ProgressMessage`), th
 private chat (`ResetEpoch`), the run of a schedule (`JobRun`), the law that no error reaches the user (`NoErrorToUser`), and Antigravity ACP lifecycle,
 auto-compaction and durable rotation across restarts (`AcpSessionLifecycle`, `AcpCompactionRotation`). Run them from a temporary directory because TLC writes state files beside the model. Every `*-check.sh` takes `tlc` from `PATH`, and `~/.local/bin/tlc` otherwise; `TLC=` names another path, `TLC_TIMEOUT` and `JAVA_TOOL_OPTIONS` set the time and the heap.
 
+## OutboundText
+
+`OutboundText.tla` checks that the trusted transform (or its rollback to the original) runs before the outbound Gate. It models one piece of a Telegram reply: rich → HTML → plain can progress only on a confirmed refusal. If the receipt is lost, Telegram may have created either zero or one copy. The sender stops and records an Agent wake instead of guessing. `NoDuplicate` bounds actual copies; `NoSilentLoss` requires a wake record at termination with an unknown outcome; `UnknownWakes` requires a pending wake to reach that record under fairness of the wake step. The record models a handoff to the Agent wake queue, not proof of arrival or an automatic re-send.
+
+Run `tlc -config OutboundText.cfg OutboundText.tla` in a temporary copy of `specs/`. The `OutboundText-blind-retry.cfg` mutant violates `NoDuplicate`; `OutboundText-silent-unknown.cfg` violates `NoSilentLoss`. The earlier plugin mutants still exercise `GateAfterPlugin` and `FailureRollback`. The real channel transport and Outbox are exercised by the loopback fetch tests in `agent/lib/outbox.test.ts`.
+
 ## FileLock
 
 `FileLock.tla` models the directory lock, owner token, heartbeat, stale takeover, crashes and bounded event-loop delay. The configurations vary process count, stale interval, deadline and synchronous holders:

@@ -864,6 +864,23 @@ void test("Watch receipt failure stops fallback and exposes delivery failure", a
   assert.match(ack.error, /receipt not durable/);
 });
 
+void test("a rich schedule never retries an uncertain write or falls back to HTML", async () => {
+  const { sendTelegramHtml } = await import("./telegram-send.ts");
+  const calls: string[] = [];
+  const ack = await sendTelegramHtml("fixture", "owner", '<tg-emoji emoji-id="123">💡</tg-emoji>', {
+    rich: true,
+    retryTransient: true,
+    sleep: () => assert.fail("unknown delivery must not wait to retry"),
+    fetchImpl: async (url, options) => {
+      calls.push(captureRequest(url, options).url.split("/").at(-1) ?? "");
+      return new Response("gateway timed out waiting for Telegram", { status: 504 });
+    },
+  });
+  assert.equal(ack.ok, false);
+  assert.match(ack.error, /delivery outcome unknown: 504/u);
+  assert.deepEqual(calls, ["sendRichMessage"]);
+});
+
 void test("I5 UNKNOWN Watch send never retries or falls back before a durable receipt", async () => {
   const { sendTelegramHtml } = await import("./telegram-send.ts");
   for (const mode of ["network", "body", "missing-id", "503", "408"] as const) {

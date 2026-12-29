@@ -1,4 +1,7 @@
+import "../../scripts/lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +14,7 @@ import {
 } from "./telegram-format.ts";
 import {
   noticeSender,
+  postStatusThroughOutbox,
   redactNotice,
   sendThroughOutbox,
   type OutboxAck,
@@ -235,6 +239,131 @@ await test("разметка экранируется, а plain-фолбэк е�
   assert.ok(!plain.text.includes("&lt;"));
   assert.ok(!plain.text.includes("&amp;"));
 });
+
+const openEmoji = '<tg-emoji emoji-id="1234567890">';
+const boundaryPrefix = "x".repeat(50);
+for (const [name, input, expected] of [
+  ["closed", `before ${openEmoji}💡</tg-emoji> after`, "before 💡 after"],
+  ["unclosed", `before ${openEmoji}💡 after`, "before 💡 after"],
+  ["truncated opening", 'before <tg-emoji emoji-id="123 after', "before ✨ after"],
+  ["across source chunks", `${boundaryPrefix}${openEmoji}💡</tg-emoji>Z`, `${boundaryPrefix}💡Z`],
+]) {
+  for (const mode of ["html", "plain"] as const) {
+    await test(`outbox tg-emoji ${name}: ${mode} after rich rejection`, async () => {
+      const { sent, transport } = stub({
+        rich: () => ({ ok: false, error: "400: rich rejected", retryPlain: false }),
+        html: () => mode === "html" ? { ok: true } : { ok: false, error: "400: entities", retryPlain: true },
+      });
+      const result = await sendThroughOutbox(input, transport, { alwaysRich: true, limit: 64 });
+      assert.equal(result.ok, true);
+      assert.deepEqual(sent[0], { kind: "rich", text: input });
+      assert.equal(sent.filter((entry) => entry.kind === mode).map((entry) => entry.text).join(""), expected);
+    });
+  }
+}
+
+await test("tg-emoji also degrades for status without a rich attempt", async () => {
+  const sent: Sent[] = [];
+  const ack = await postStatusThroughOutbox(`before ${openEmoji}💡 after`, {
+    send(text, kind) {
+      sent.push({ kind, text });
+      return Promise.resolve(kind === "html"
+        ? { ok: false, status: 400, description: "Bad Request: can't parse entities" }
+        : { ok: true, status: 200, result: { message_id: 6 } });
+    },
+    edit: () => assert.fail("not editing"),
+    remove: () => assert.fail("not removing"),
+  });
+  assert.deepEqual(ack, { kind: "ok", messageId: 6 });
+  assert.deepEqual(sent, [
+    { kind: "html", text: "before 💡 after" },
+    { kind: "plain", text: "before 💡 after" },
+  ]);
+});
+
+// Sample, 2026-12-29, Node v24.24.0 fetch to this HTTP server on 127.0.0.1:
+// after the server reads the full POST and resets the socket, fetch throws
+// TypeError("fetch failed"), cause Error("read ECONNRESET"), code ECONNRESET.
+// Some Undici versions report UND_ERR_SOCKET on the same lost-response path.
+for (const scenario of ["rich-refused", "rich-http-400", "rich-reset", "html-reset", "html-http-400"] as const) {
+  await test(`outbox network ${scenario}: actual channel transport`, { timeout: 8_000 }, async (t) => {
+    const logged = captureErrors(t);
+    const { outboxTransport } = await import("../channels/telegram.ts");
+    const { callTelegramApi, sendTelegramMessage } = await import("eve/channels/telegram");
+    const calls: { method: string; body: Record<string, unknown> }[] = [];
+    const received: string[] = [];
+    const socketErrors: string[] = [];
+    const server = createServer((req, res) => {
+      req.resume();
+      req.once("end", () => {
+        const method = req.url!.split("/").at(-1)!;
+        received.push(method);
+        if (scenario.endsWith("reset") && received.length === 1) {
+          req.socket.resetAndDestroy();
+        } else if (scenario.endsWith("http-400") && received.length === 1) {
+          res.writeHead(400).end('{"ok":false,"error_code":400,"description":"Bad Request: bad rich markup"}');
+        } else {
+          res.writeHead(200).end('{"ok":true,"result":{"message_id":1}}');
+        }
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await new Promise<void>((resolve, reject) => {
+      server.once("listening", resolve);
+      server.once("error", reject);
+    });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const apiBaseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const credentials = { botToken: "local-test-only" };
+    const fetchImpl: typeof fetch = async (url, init) => {
+      const requestUrl = new URL(url as string);
+      const method = requestUrl.pathname.split("/").at(-1)!;
+      calls.push({ method, body: JSON.parse(init?.body as string) as Record<string, unknown> });
+      // Port 0 on loopback has no listener; this exercises real pre-connect refusal.
+      if (scenario === "rich-refused" && calls.length === 1) requestUrl.port = "0";
+      try {
+        return await fetch(requestUrl, init);
+      } catch (error) {
+        socketErrors.push((error as { cause: { code: string } }).cause.code);
+        throw error;
+      }
+    };
+    const chatId = "1";
+    const transport = outboxTransport({
+      chatId,
+      messageThreadId: undefined,
+      request: (method, body) => callTelegramApi({ apiBaseUrl, botToken: credentials.botToken, fetch: fetchImpl, method, body: body as Parameters<typeof callTelegramApi>[0]["body"] }),
+      post: (body) => sendTelegramMessage({ apiBaseUrl, credentials, fetch: fetchImpl, chatId, body: typeof body === "string" ? { text: body } : body }),
+    }, scenario.startsWith("html") ? "never" : "auto", false, credentials.botToken);
+    const reply = `before ${openEmoji}💡</tg-emoji> after`;
+    const result = await sendThroughOutbox(reply, transport);
+    if (scenario.endsWith("reset")) {
+      const method = scenario === "rich-reset" ? "sendRichMessage" : "sendMessage";
+      assert.match(socketErrors.join(","), /^(ECONNRESET|UND_ERR_SOCKET)$/);
+      assert.deepEqual(calls.map((call) => call.method), [method], "an unknown outcome must not send a second copy");
+      assert.deepEqual(received, [method]);
+      assert.equal(result.ok, false);
+      assert.equal(result.outcomeUnknown, true);
+      assert.match(result.error, /delivery outcome unknown/);
+      assert.match(logged.join("\n"), /delivery outcome unknown:.*(?:ECONNRESET|UND_ERR_SOCKET)/);
+    } else if (scenario === "html-http-400") {
+      assert.deepEqual(socketErrors, []);
+      assert.deepEqual(received, ["sendMessage", "sendMessage"]);
+      assert.equal(result.ok, true);
+      assert.equal(result.fellBack, true);
+      assert.equal(calls[0].body.parse_mode, "HTML");
+      assert.equal(calls[1].body.parse_mode, undefined);
+      assert.equal(calls[1].body.text, "before 💡 after");
+    } else {
+      assert.deepEqual(socketErrors, scenario === "rich-refused" ? ["ECONNREFUSED"] : []);
+      assert.deepEqual(calls.map((call) => call.method), ["sendRichMessage", "sendMessage"]);
+      assert.deepEqual(received, scenario === "rich-refused" ? ["sendMessage"] : ["sendRichMessage", "sendMessage"]);
+      assert.equal(result.ok, true);
+      assert.equal(calls[1].body.parse_mode, "HTML");
+      assert.equal(calls[1].body.text, "before 💡 after");
+    }
+  });
+}
 
 const LONG_MESSAGE = Array.from(
   { length: 400 },

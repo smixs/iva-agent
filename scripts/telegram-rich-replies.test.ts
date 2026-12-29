@@ -9,10 +9,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import type {
-  TelegramApiResponse,
-  TelegramHandle,
+import {
+  TelegramSendRejected,
+  type TelegramApiResponse,
+  type TelegramHandle,
 } from "eve/channels/telegram";
+import { listAgentWakes } from "../agent/lib/agent-wake.ts";
 import { sendThroughOutbox } from "../agent/lib/outbox.ts";
 import { richRepliesMode } from "../agent/lib/telegram-rich-replies.ts";
 
@@ -78,7 +80,7 @@ type WiringAdapter = {
 type WiringCall = { readonly method: string; readonly body: unknown };
 
 // Двойник Bot API: все вызовы канала видны по имени метода, ответы успешны.
-function installBotApiDouble(calls: WiringCall[]): () => void {
+function installBotApiDouble(calls: WiringCall[], loseResponse = () => false): () => void {
   const original = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     // eslint-disable-next-line @typescript-eslint/no-base-to-string -- preserve the original mock's exact String coercion.
@@ -92,6 +94,9 @@ function installBotApiDouble(calls: WiringCall[]): () => void {
             String(init.body),
           )
         : undefined,
+    });
+    if (loseResponse()) throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
     });
     return Response.json({
       ok: true,
@@ -254,7 +259,7 @@ void test("тихий режим сохраняется на rich, HTML и plain
       const result = await fallback.tg.post(body);
       if (first) {
         first = false;
-        throw new Error("HTML rejected");
+        throw new TelegramSendRejected(400, { description: "Bad Request: can't parse entities" });
       }
       return result;
     },
@@ -272,9 +277,10 @@ void test("тихий режим сохраняется на rich, HTML и plain
   );
 });
 
-void test("канал отдаёт режим в транспорт: при auto таблица уходит rich-сообщением", async (t) => {
+void test("канал: rich в режиме auto, а неизвестная доставка будит агента без сообщения в чат", async (t) => {
   const calls: WiringCall[] = [];
-  t.after(installBotApiDouble(calls));
+  let loseResponse = false;
+  t.after(installBotApiDouble(calls, () => loseResponse));
 
   const channel = (await loadChannel()).default;
   const adapter = (channel as unknown as { adapter: WiringAdapter }).adapter;
@@ -379,6 +385,22 @@ void test("канал отдаёт режим в транспорт: при auto
     );
     assert.doesNotMatch(JSON.stringify(sent?.body), /iva:silent|Проверяю/u);
   }
+
+  const beforeReset = calls.length;
+  loseResponse = true;
+  t.mock.method(console, "error", () => {});
+  await contextStorage.run(ctx, () =>
+    adapter["message.completed"](
+      { finishReason: "stop", message: TABLE, sequence: 3, stepIndex: 0, turnId: "turn_reset" },
+      context,
+    ),
+  );
+  assert.deepEqual(calls.slice(beforeReset).map((call) => call.method), ["sendRichMessage"]);
+  const wakes = listAgentWakes(dataDir).filter((row) => row.source === "outbox");
+  assert.equal(wakes.length, 1);
+  assert.match(wakes[0].where, /rich-replies-wiring, turn turn_reset/u);
+  assert.match(wakes[0].reason, /delivery outcome unknown:.*ECONNRESET/u);
+  assert.match(wakes[0].done ?? "", /Do not resend/u);
 });
 
 // Telegram на проводе: callback_data длиннее 64 байт UTF-8 роняет всё rich-сообщение

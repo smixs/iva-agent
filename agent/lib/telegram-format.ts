@@ -584,12 +584,52 @@ export function sanitizeTelegramHtml(input: unknown): string {
 }
 
 // ── public converter ──────────────────────────────────────────────────────────────
+// Custom emoji outside code are decoration, not prose. Downgrade before chopping
+// the Markdown: a split inside emoji-id would make the tail unrecognizable.
+// Incomplete attributes consume only the tag syntax, never the following prose.
+const CODE_OR_EMOJI_TAG =
+  /^```\w*[^\S\n]*\n[\s\S]*?(?:^```[^\S\n]*$|(?![\s\S]))|\\[\\*_#|`[\]()~$&]|`[^`\r\n]+`|(?:<|&lt;)(\/?)tg-em(?:o(?:j(?:i)?)?)?(?=\s|\/?>|&gt;|$)/gimu;
+const EMOJI_TAG_END =
+  /(?:\s+[a-z][\w:-]*\s*=\s*(?:"[^"<>\r\n]*"|'[^'<>\r\n]*'|&quot;\d+&quot;|\d+))*\s*\/?(?:>|&gt;)/iy;
+const TRUNCATED_EMOJI_ATTRIBUTE =
+  /[ \t]+([a-z-]+)(?:[ \t]*=[ \t]*(?:"|'|&quot;)?\d*(?:"|'|&quot;)?)?/iy;
+const EMOJI_BODY = /[ \t]*(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3)/uy;
+
+function downgradeCustomEmoji(text: string): string {
+  if (!/tg-em/i.test(text)) return text;
+  let cursor = 0;
+  let result = "";
+  for (const token of text.matchAll(CODE_OR_EMOJI_TAG)) {
+    if (token[1] === undefined || token.index < cursor) continue; // literal code
+    const start = token.index + token[0].length;
+    EMOJI_TAG_END.lastIndex = TRUNCATED_EMOJI_ATTRIBUTE.lastIndex = start;
+    let tail = EMOJI_TAG_END.exec(text)?.[0];
+    if (tail === undefined && !token[1]) {
+      const attr = TRUNCATED_EMOJI_ATTRIBUTE.exec(text);
+      if (attr && "emoji-id".startsWith(attr[1].toLowerCase())) {
+        EMOJI_TAG_END.lastIndex = start + attr[0].length;
+        tail = attr[0] + (EMOJI_TAG_END.exec(text)?.[0] ?? "");
+      }
+    }
+    result += text.slice(cursor, token.index);
+    cursor = start + (tail?.length ?? 0);
+    EMOJI_BODY.lastIndex = cursor;
+    if (!token[1] && !EMOJI_BODY.test(text)) result += "✨";
+  }
+  return result + text.slice(cursor);
+}
+
+const renderTelegramHtml = (source: string): string =>
+  sanitizeTelegramHtml(convert(source));
+
 export function mdToTelegramHtml(md: unknown): string {
+  let fallback = "";
   try {
-    return sanitizeTelegramHtml(convert(foldsToQuotes(md)));
+    fallback = downgradeCustomEmoji(String(md));
+    return renderTelegramHtml(foldsToQuotes(fallback));
   } catch {
     try {
-      return escHtml(md);
+      return escHtml(fallback);
     } catch (error) {
       console.error(
         `[telegram] md→HTML не удался, и запасное экранирование тоже: ${String(error)}`,
@@ -676,8 +716,9 @@ function htmlAtoms(s: string): string[] {
         continue;
       }
     }
-    atoms.push(s[i]);
-    i++;
+    const width = (s.codePointAt(i) ?? 0) > 0xffff ? 2 : 1;
+    atoms.push(s.slice(i, i + width));
+    i += width;
   }
   return atoms;
 }
@@ -734,15 +775,17 @@ export function stripRichButtons(md: string): string {
 }
 
 export function toTelegramHtmlChunks(md: unknown, limit = 4096): string[] {
+  let fallback = "";
   try {
+    fallback = downgradeCustomEmoji(String(md));
     const cap = Math.max(1, limit);
     const srcLimit = Math.min(3500, Math.floor(cap * 0.85));
     const result: string[] = [];
     for (const src of chunkMarkdown(
-      foldsToQuotes(stripRichButtons(String(md))),
+      foldsToQuotes(stripRichButtons(fallback)),
       srcLimit,
     )) {
-      const html = mdToTelegramHtml(src);
+      const html = renderTelegramHtml(src);
       if (html.length <= cap) {
         // Кусок, из которого ничего не отрендерилось (пустой забор, пробелы),
         // не отправляем: пустое сообщение в чате - шум.
@@ -752,7 +795,7 @@ export function toTelegramHtmlChunks(md: unknown, limit = 4096): string[] {
     return result.length ? result : [""];
   } catch {
     try {
-      return [escHtml(md)];
+      return [escHtml(fallback)];
     } catch (error) {
       console.error(
         `[telegram] нарезка ответа не удалась, текст потерян: ${String(error)}`,

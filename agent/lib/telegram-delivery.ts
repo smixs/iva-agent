@@ -1,5 +1,28 @@
 import { NONE_MARKER, SILENT_MARKER, turnMarker } from "eve/core/turn-outcome";
 
+// A 4xx refusal is definitive, except a timeout. A 5xx or an unexpected response
+// may come from an intermediary after Telegram took the write.
+export function telegramSendStatusUnknown(status: number): boolean {
+  return status < 400 || status >= 500 || status === 408;
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || !error || !("code" in error)) return;
+  const { code } = error;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : undefined;
+}
+
+export function telegramSendNetworkCode(error: unknown): string | undefined {
+  return errorCode(error instanceof Error ? error.cause : undefined) ?? errorCode(error);
+}
+
+export function telegramSendDidNotConnect(code: string | undefined): boolean {
+  // Only evidence of failure before a connection is safe. ECONNRESET, generic
+  // timeouts/aborts and UND_ERR_SOCKET may all arrive after sending the body.
+  return code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "EAI_AGAIN" ||
+    code === "UND_ERR_CONNECT_TIMEOUT";
+}
+
 /** Extract the delivery choice from a model reply before it reaches the Outbox. */
 export function parseTelegramDelivery(
   message: string,

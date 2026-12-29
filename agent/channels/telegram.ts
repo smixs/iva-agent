@@ -6,6 +6,7 @@ import {
 import { randomInt, randomUUID } from "node:crypto";
 import {
   telegramChannel,
+  TelegramSendRejected,
   type TelegramApiOptions,
   type TelegramChannel,
   type TelegramChannelState,
@@ -55,6 +56,9 @@ import { hasRichButtons } from "../lib/telegram-format.js";
 import {
   parseTelegramDelivery,
   parseTelegramQuiet,
+  telegramSendDidNotConnect,
+  telegramSendNetworkCode,
+  telegramSendStatusUnknown,
 } from "../lib/telegram-delivery.js";
 import {
   TELEGRAM_RICH_REPLIES,
@@ -87,6 +91,7 @@ import {
   retireProgressMessage,
 } from "../lib/telegram-draft.ts";
 import { notifyTelegramFailure } from "../lib/telegram-failure-notice.js";
+import { wakeAgent } from "../lib/agent-wake.ts";
 import { rememberTurnQuestion, turnQuestion } from "../lib/turn-question.js";
 // Состояние «идёт ли ход» — per-chat файлы data/run-status.d с мостом telegram-poll.mjs:
 // мост по ним буферизует входящие, канал хранит sessionId/turnId для отмены.
@@ -145,8 +150,8 @@ import {
  * records delivery failures, and preserves the requested quiet-delivery mode.
  */
 // Что и в каком виде отдавать, решает шов (agent/lib/outbox.ts).
-// stop канал не выставляет намеренно: ответ в диалоге короткий, и упавший кусок
-// не повод молчать остальными. Обрыв хвоста — про ночные отчёты, не про разговор.
+// Канал не обрывает хвост при подтверждённом отказе одного HTML-чанка.
+// Неизвестный исход, напротив, останавливает весь ответ в Outbox.
 // При TELEGRAM_RICH_REPLIES=never ключа sendRich в транспорте нет вовсе, и шов
 // (agent/lib/outbox.ts) сам уходит HTML-путём.
 export function outboxTransport(
@@ -155,6 +160,23 @@ export function outboxTransport(
   silent = false,
   botToken?: string,
 ): OutboxTransport {
+  const failedSend = (method: string, err: unknown, html = false): OutboxAck => {
+    const status = err instanceof TelegramSendRejected ? err.status : undefined;
+    const code = telegramSendNetworkCode(err);
+    const unsent = telegramSendDidNotConnect(code);
+    const outcomeUnknown =
+      status === undefined ? !unsent : telegramSendStatusUnknown(status);
+    const error = `${method}: ${String(err)}${code ? ` (${code})` : ""}`;
+    console.error(
+      `[telegram] ${outcomeUnknown ? "delivery outcome unknown: " : ""}${error}`,
+    );
+    return {
+      ok: false,
+      error,
+      retryPlain: html && (status === 400 || unsent),
+      outcomeUnknown,
+    };
+  };
   const transport: OutboxTransport = {
     async sendHtml(html) {
       try {
@@ -168,29 +190,21 @@ export function outboxTransport(
         } as TelegramMessageBody & { parse_mode: "HTML" });
         return { ok: true };
       } catch (err) {
-        console.error(
-          "[telegram] HTML отвергнут, шлю plain:",
-          err,
-          "| HTML:",
-          html.slice(0, 300),
-        );
-        return { ok: false, error: String(err), retryPlain: true };
+        return failedSend("sendMessage (HTML)", err, true);
       }
     },
     async sendPlain(text) {
       try {
         await tg.post(silent ? { text, disable_notification: true } : text);
         return { ok: true };
-      } catch (e2) {
-        console.error("[telegram] plain-фолбэк тоже упал:", e2);
-        return { ok: false, error: String(e2), retryPlain: false };
+      } catch (err) {
+        return failedSend("sendMessage (plain)", err);
       }
     },
   };
   // Rich message (sendRichMessage, Bot API 10.1): таблицы/таск-листы/<details>/формулы/
-  // кнопки рендерятся нативно — HTML-путь так не умеет. Любая ошибка (старый Bot API,
-  // парс, лимит 32768, RICH_MESSAGE_*) уводит шов в HTML-путь, то есть в поведение до
-  // rich. request() = raw Bot API call, транспорт JSON, поэтому rich_message шлём объектом.
+  // кнопки рендерятся нативно — HTML-путь так не умеет. Только отказ Telegram
+  // или доказанный сбой до соединения разрешают фолбэк, без повторной rich-отправки.
   const sendRich = async (markdown: string): Promise<OutboxAck> => {
     try {
       const res = await tg.request("sendRichMessage", {
@@ -202,21 +216,16 @@ export function outboxTransport(
         ...(silent ? { disable_notification: true } : {}),
       });
       if (res.ok) return { ok: true };
-      console.error(
-        "[telegram] sendRichMessage отвергнут, фолбэк HTML:",
-        res.status,
-        JSON.stringify(res.body).slice(0, 300),
-      );
       const reason = (res.body as { description?: unknown } | null)
         ?.description;
-      return {
-        ok: false,
-        error: `sendRichMessage ${res.status}${typeof reason === "string" ? `: ${reason}` : ""}`,
-        retryPlain: false,
-      };
+      const error = `sendRichMessage ${res.status}${typeof reason === "string" ? `: ${reason}` : ""}`;
+      const outcomeUnknown = telegramSendStatusUnknown(res.status);
+      console.error(
+        `[telegram] ${outcomeUnknown ? "delivery outcome unknown: " : ""}${error}`,
+      );
+      return { ok: false, error, retryPlain: false, outcomeUnknown };
     } catch (err) {
-      console.error("[telegram] sendRichMessage упал, фолбэк HTML:", err);
-      return { ok: false, error: String(err), retryPlain: false };
+      return failedSend("sendRichMessage", err);
     }
   };
   // TELEGRAM_RICH_REPLIES=never держит таблицы и прочее на HTML-пути, но кнопка живёт
@@ -924,7 +933,24 @@ export function createTelegramChannel(
                   ),
                 ),
             );
-            if (!result.ok) return;
+            if (!result.ok) {
+              if (result.outcomeUnknown) {
+                const chatKey = chatKeyOf(
+                  tg.chatId,
+                  tg.messageThreadId,
+                  colleagueId,
+                );
+                wakeAgent({
+                  key: `outbox:${chatKey}`,
+                  source: "outbox",
+                  where: `Telegram reply in chat ${chatKey}, session ${ctx.session.id}, turn ${data.turnId}`,
+                  reason: result.error,
+                  step: "sending the final reply to Telegram",
+                  done: `${result.delivered} message(s) confirmed. Telegram may already show the reply. Do not resend it unless you can verify that it did not arrive.`,
+                });
+              }
+              return;
+            }
             recordDelivery(true);
             noteHelperReply(
               { sessionId: ctx.session.id, turnId: data.turnId },

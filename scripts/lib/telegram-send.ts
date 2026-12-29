@@ -11,8 +11,8 @@
 //     ненулевым кодом, а оставшиеся чанки Telegram не получает;
 //   • retryTransient=true даёт каждому HTML/plain-вызову до трёх попыток при сети,
 //     5xx, 408, 425 и 429; по умолчанию повторов нет;
-//     Watch с onAcknowledged останавливается при UNKNOWN (сеть/5xx/408/нет ID),
-//     до durable receipt повторять неопределённую отправку запрещено;
+//     Rich-отправка и Watch с onAcknowledged останавливаются при неизвестном
+//     исходе (обрыв после соединения/5xx/408; для Watch также отсутствие ID);
 //   • beforeAttempt (по умолчанию нет) спрашивается перед каждой попыткой, повторы после паузы
 //     тоже: false — попытки нет, отправка кончается отказом без повтора;
 //   • пустой отчёт — тоже ok=false: слать нечего, и молчать об этом нельзя;
@@ -26,7 +26,12 @@ import {
   type OutboxTransport,
 } from "../../agent/lib/outbox.ts";
 import { traceOutbox, type TraceScope } from "../../agent/lib/trace.ts";
-import { parseTelegramDelivery } from "../../agent/lib/telegram-delivery.ts";
+import {
+  parseTelegramDelivery,
+  telegramSendDidNotConnect,
+  telegramSendNetworkCode,
+  telegramSendStatusUnknown,
+} from "../../agent/lib/telegram-delivery.ts";
 import { rememberBackgroundMessage } from "../../agent/lib/telegram-background.ts";
 import { botIdFromToken } from "../../packages/telegram-bots/index.ts";
 import { TELEGRAM_WIDGETS } from "../../agent/lib/telegram-widget.ts";
@@ -42,7 +47,6 @@ type PostAck = OutboxAck & {
   readonly messageId?: number;
   readonly retryable?: boolean;
   readonly retryAfterMs?: number;
-  readonly outcomeUnknown?: boolean;
   /** beforeAttempt said no: no request was made. */
   readonly withdrawn?: boolean;
   /** HTTP status of a refusal; absent for network errors. */
@@ -171,19 +175,21 @@ async function post(
       status: res.status,
       retryPlain: res.status === 400,
       retryable: classifyDeliverStatus(res.status) === "retry",
-      outcomeUnknown: res.status >= 500 || res.status === 408,
+      outcomeUnknown: telegramSendStatusUnknown(res.status),
       ...(res.status === 429
         ? { retryAfterMs: telegramRetryAfterMs(text) }
         : {}),
     };
   } catch (e) {
+    const withdrawn = e instanceof AttemptWithdrawn;
+    const code = telegramSendNetworkCode(e);
     return {
       ok: false,
-      error: errorMessage(e),
+      error: errorMessage(e) + (code ? ` (${code})` : ""),
       retryPlain: false,
-      retryable: !(e instanceof AttemptWithdrawn),
-      outcomeUnknown: !(e instanceof AttemptWithdrawn),
-      ...(e instanceof AttemptWithdrawn ? { withdrawn: true } : {}),
+      retryable: !withdrawn,
+      outcomeUnknown: !withdrawn && !telegramSendDidNotConnect(code),
+      ...(withdrawn ? { withdrawn: true } : {}),
     };
   }
 }
@@ -210,6 +216,7 @@ function poster(
     sleep: Sleep;
     beforeAttempt?: TelegramSendOptions["beforeAttempt"];
     onAcknowledged?: TelegramSendOptions["onAcknowledged"];
+    stopOnUnknown?: boolean;
   },
 ): SendPost {
   let stopError = "";
@@ -229,11 +236,12 @@ function poster(
       return { ok: false, error: stopError, retryPlain: false, stop: true };
     }
     if (
-      options.onAcknowledged &&
-      (ack.ok ? ack.messageId === undefined : ack.outcomeUnknown)
+      ack.ok
+        ? options.onAcknowledged && ack.messageId === undefined
+        : ack.outcomeUnknown && (options.onAcknowledged || options.stopOnUnknown)
     ) {
-      stopError = `delivery outcome unknown: ${ack.ok ? "missing message_id" : ack.error}`;
-      return { ok: false, error: stopError, retryPlain: false, stop: true };
+      stopError = ack.ok ? "missing message_id" : ack.error;
+      return { ok: false, error: stopError, retryPlain: false, outcomeUnknown: true };
     }
     if (ack.ok && ack.messageId !== undefined && options.onAcknowledged) {
       try {
@@ -248,7 +256,9 @@ function poster(
         };
       }
     }
-    return ack;
+    // Keep the existing HTML-only cron contract (including opt-in transient retry)
+    // when neither a rich path nor a durable receipt was requested.
+    return !ack.ok && ack.outcomeUnknown ? { ...ack, outcomeUnknown: false } : ack;
   };
   return (method, body) =>
     retryTransient
@@ -358,6 +368,7 @@ export async function sendTelegramHtml(
     sleep,
     beforeAttempt,
     onAcknowledged,
+    stopOnUnknown: rich,
   });
   const transport = messageTransport(
     chat,
@@ -454,7 +465,7 @@ export async function sendTelegramRich(
   }: TelegramRichOptions = {},
 ): Promise<{ ok: boolean; fellBack: boolean; error: string }> {
   await loadOutboundPluginMounts();
-  const sendPost = poster(bot, retryTransient, { fetchImpl, sleep });
+  const sendPost = poster(bot, retryTransient, { fetchImpl, sleep, stopOnUnknown: true });
   const extra: TelegramRequest = {
     ...(silent ? { disable_notification: true } : {}),
     ...(threadId ? { message_thread_id: threadId } : {}),
@@ -479,7 +490,9 @@ export async function sendTelegramRich(
       if (!ack.ok) {
         refusal = ack.error;
         console.error(
-          "[telegram] sendRichMessage отвергнут, пост не отправлен:",
+          ack.outcomeUnknown
+            ? "[telegram] sendRichMessage: delivery outcome unknown:"
+            : "[telegram] sendRichMessage отвергнут, пост не отправлен:",
           ack.error.slice(0, 300),
         );
       }
