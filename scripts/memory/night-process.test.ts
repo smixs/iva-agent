@@ -45,6 +45,8 @@ import {
   wakeTexts,
 } from "../fixtures/night-process-harness.ts";
 
+export type NightProcessEntry = typeof import("../memory/night.ts");
+
 void test("обычный день: A и B, Card, выжимка, отметка, коммиты; повтор ночи ничего не зовёт и не меняет", async (t) => {
   const fx = await fixture(t);
   const raw =
