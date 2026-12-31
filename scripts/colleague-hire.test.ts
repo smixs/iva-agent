@@ -45,6 +45,7 @@ import {
   COLLEAGUE_AVATAR_SIZE,
   convertPngToJpeg640,
   jpegDimensions,
+  type ColleagueAvatarDeps,
 } from "./lib/colleague-avatar.ts";
 import { parseEnvText } from "./lib/env-file.ts";
 import {
@@ -1507,11 +1508,22 @@ test("возврат 4: concurrent avatar reconciliation shares one in-flight up
     const avatarGate = new Promise<void>((resolve) => {
       releaseAvatar = resolve;
     });
-    // Ждём не времени, а самого вызова applyAvatarImpl: загрузка началась.
+    // Ждём не время, а сам вызов applyAvatarImpl: загрузка началась.
     let markUploadStarted!: () => void;
     const uploadStarted = new Promise<void>((resolve) => {
       markUploadStarted = resolve;
     });
+    // Вторая сверка дошла до вызова applyColleagueAvatarOnce: прочитала .env и
+    // готовит аргументы загрузки. Это точка, где без общей загрузки она начала
+    // бы собственную: в общей загрузке она упирается в тот же avatarGate и
+    // закончится только после releaseAvatar(). Наблюдение только читает
+    // значение: результат вызова не меняется.
+    let avatarDepsReads = 0;
+    let secondOnceStart!: () => void;
+    const secondArrived = new Promise<void>((resolve) => {
+      secondOnceStart = resolve;
+    });
+    const avatarDeps: ColleagueAvatarDeps = {};
     const deps = {
       settingsFile: localSettings,
       envPath: localEnvPath,
@@ -1522,6 +1534,11 @@ test("возврат 4: concurrent avatar reconciliation shares one in-flight up
         markUploadStarted();
         return avatarGate.then(() => successfulAvatar);
       },
+      get avatarDeps() {
+        avatarDepsReads += 1;
+        if (avatarDepsReads === 2) secondOnceStart();
+        return avatarDeps;
+      },
       logImpl: () => {},
     };
 
@@ -1529,32 +1546,18 @@ test("возврат 4: concurrent avatar reconciliation shares one in-flight up
     // Первая сверка уже в загрузке и держит её (avatarGate не завершён).
     await uploadStarted;
     const second = reconcilePendingColleagueAvatars(deps);
-    // Вторая сверка стартовала при идущей загрузке. Ждём событие, а не
-    // время: в общей загрузке она упирается в тот же avatarGate, и её
-    // единственный исход — после releaseAvatar(); без общей загрузки она
-    // дойдёт до applyAvatarImpl и вызовет его второй раз. Шаг очереди
-    // событий (setImmediate) наступает после всех её микрошагов, поэтому к
-    // проверке она уже прошла свои await.
-    let secondSettled = false;
-    void second.then(
-      () => {
-        secondSettled = true;
-      },
-      () => {
-        secondSettled = true;
-      },
-    );
     try {
-      for (
-        let step = 0;
-        step < 50 && !secondSettled && avatarCalls === 1;
-        step += 1
-      ) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      // Ждём не число оборотов очереди событий, а готовность второй сверки:
+      // чтение .env — файловая операция, и когда оно завершится, от скорости
+      // машины не зависит.
+      await secondArrived;
+      // Без общей загрузки applyAvatarImpl второй сверки вызывается на
+      // микрошаге (Promise.resolve().then в applyColleagueAvatarOnce); даём
+      // микрошагам пройти, чтобы этот вызов успел случиться до проверки.
+      for (let spin = 0; spin < 8; spin += 1) await Promise.resolve();
       assert.equal(avatarCalls, 1);
     } finally {
-      // Снимаем загрузку и ждём обе сверки и при упавшей проверке: папка
+      // Снимаем загрузку и ждём обе сверки даже при упавшей проверке: папка
       // удаляется только после них.
       releaseAvatar();
       await Promise.all([first, second]);
