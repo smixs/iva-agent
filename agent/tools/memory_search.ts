@@ -34,10 +34,12 @@ const READ_CONCURRENCY = 32;
 const READ_BATCH_BYTES = 512 * 1024;
 
 // В V8 slice длинной строки может остаться видом на неё: маленький body в кэше тогда
-// удерживает весь исходный файл. Поэтому усечённый кусок копируем через Buffer —
-// после разбора сырой текст карточки действительно освобождается.
+// удерживает весь исходный файл. Поэтому усечённый кусок копируем через JSON —
+// после разбора сырой текст карточки действительно освобождается. UTF-8 roundtrip
+// здесь нельзя: slice может обрезать surrogate pair, и Buffer заменил бы одиночный
+// surrogate на U+FFFD, а JSON roundtrip сохраняет строку кодовая единица в кодовую.
 const flatString = (value: string): string =>
-  Buffer.from(value, "utf8").toString("utf8");
+  JSON.parse(JSON.stringify(value)) as string;
 
 interface Doc {
   // КОНТРАКТ ПУТЕЙ: vault-relative, без ведущего "./" — ровно в таком виде путь уезжает

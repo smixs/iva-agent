@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
+import { cardIndex } from "../agent/lib/card-index.ts";
 
 const VAULT = mkdtempSync(join(tmpdir(), "iva-memsearch-cache-"));
 process.env.ASSISTANT_VAULT_DIR = VAULT;
@@ -406,4 +407,32 @@ test("сломанная карточка в середине пачки про�
     "соседи сломанной карточки по пачке на месте",
   );
   assert.equal(cold.cacheStats.fileReads, 40);
+});
+
+// Усечение body до 8000 кодовых единиц может разрезать surrogate pair посередине.
+// Освобождение исходной строки не должно проходить через UTF-8 roundtrip: он заменил бы
+// одиночный surrogate на U+FFFD и незаметно изменил текст карточки в выдаче.
+test("усечение на границе surrogate pair сохраняет текст без замены", async () => {
+  mkdirSync(join(VAULT, "unicode-cut"), { recursive: true });
+  const marker = "MARKER";
+  const probe = card("Юникод", marker);
+  const prefixLength = cardIndex(probe, "unicode-cut/unicode.md")!.body.indexOf(
+    marker,
+  );
+  const filler = "а".repeat(7999 - prefixLength);
+  const raw = card("Юникод", `${filler}😀`);
+  writeFileSync(join(VAULT, "unicode-cut", "unicode.md"), raw);
+
+  const cold = await freshMemorySearch("unicode-cut");
+  const { docs } = await cold.loadDocs(["unicode-cut"]);
+  const expected = cold
+    .splitHistory(cardIndex(raw, "unicode-cut/unicode.md")!.body)
+    .body.slice(0, 8000);
+  assert.equal(
+    expected.charCodeAt(7999),
+    0xd83d,
+    "проверка действительно режет surrogate pair",
+  );
+  assert.equal(docs.length, 1);
+  assert.equal(docs[0].body, expected);
 });
