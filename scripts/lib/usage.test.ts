@@ -134,6 +134,52 @@ void test("windowed summaries still sum inputs across turns", () => {
   assert.equal(agg.totals.turns, 2);
 });
 
+// Отчёт — один проход по логу, и цена его линейна строкам, а не квадратична: календарь
+// и пояс разбираются один раз на отчёт, а не на каждую строку (R504-cost-1: на журнале
+// из 4096 шагов сводка создавала Intl.DateTimeFormat 16 388 раз вместо двух).
+void test("windowed summarize does not create a calendar per log row", () => {
+  const now = Date.parse("2026-06-15T12:00:00Z");
+  const rows = (count: number): UsageRecord[] =>
+    Array.from({ length: count }, (_, index) =>
+      step({
+        ts: new Date(now - index * 60_000).toISOString(),
+        turnId: `turn_${index >> 2}`,
+      }),
+    );
+  const created = (
+    window: "today" | "month",
+    entries: UsageRecord[],
+  ): number => {
+    const original = Intl.DateTimeFormat;
+    let count = 0;
+    Intl.DateTimeFormat = new Proxy(original, {
+      construct(target, args) {
+        count += 1;
+        return Reflect.construct(target, args) as Intl.DateTimeFormat;
+      },
+    });
+    try {
+      summarize(entries, { window, now, tz: "Asia/Tashkent" });
+    } finally {
+      Intl.DateTimeFormat = original;
+    }
+    return count;
+  };
+  for (const window of ["today", "month"] as const) {
+    const small = created(window, rows(8));
+    const large = created(window, rows(4096));
+    assert.equal(
+      large,
+      small,
+      `${window}: число созданий календаря не растёт с числом строк (${small} → ${large})`,
+    );
+    assert.ok(
+      large <= 4,
+      `${window}: на 4096 строках созданий не больше 4, а не ${large}`,
+    );
+  }
+});
+
 // by-model/by-source считают по всему логу, а лог подрезается по размеру: «total» без
 // даты читался бы как «за всё время». Отчёт обязан назвать, с какой записи он считает.
 void test("lifetime windows report the date they actually count from", () => {
