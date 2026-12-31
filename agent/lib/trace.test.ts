@@ -10,6 +10,8 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -162,6 +164,57 @@ void test("тумблер captureContent читается из settings.json Р�
     messageChars: 5,
     message: "текст",
   });
+});
+
+void test("событие без содержимого не читает настройки, с содержимым — читает каждый раз", (t) => {
+  const dir = world();
+  const settings = join(dir, "settings.json");
+  writeFileSync(settings, JSON.stringify({ captureContent: true }));
+
+  // Чтение файла наблюдаем по atime: отматываем её на три дня назад (при atime
+  // старше mtime даже relatime обновляет её при первом чтении), а после события
+  // смотрим, стала ли она снова сегодняшней.
+  const DAY = 24 * 3600 * 1000;
+  const ancient = new Date(Date.now() - 3 * DAY);
+  const readTouched = (fn: () => void): boolean => {
+    utimesSync(settings, ancient, new Date());
+    fn();
+    return statSync(settings).atimeMs > ancient.getTime() + DAY;
+  };
+  // Калибровка: на файловой системе с noatime сам механизм проверки не работает —
+  // честно пропускаем тест, а не выдаём ложный результат в обе стороны.
+  if (!readTouched(() => readFileSync(settings))) {
+    t.skip("файловая система не обновляет atime при чтении");
+    return;
+  }
+
+  // Пустой объект и отсутствие поля — одно и то же: скрывать нечего, поэтому
+  // и тумблер содержимого такому событию не нужен.
+  assert.equal(
+    readTouched(() =>
+      trace.appendTrace(
+        { kind: "eve", name: "turn.started", content: {} },
+        { dir, now: AT },
+      )
+    ),
+    false,
+  );
+  assert.equal(
+    readTouched(() =>
+      trace.appendTrace({ kind: "eve", name: "turn.completed" }, { dir, now: AT })
+    ),
+    false,
+  );
+
+  // У события с содержимым решение принимается заново на каждом событии:
+  // переключение captureContent действует со следующего события, а не с перезапуска.
+  const withContent = () =>
+    trace.appendTrace(
+      { kind: "eve", name: "message.completed", content: { text: "hi" } },
+      { dir, now: AT },
+    );
+  assert.equal(readTouched(withContent), true);
+  assert.equal(readTouched(withContent), true);
 });
 
 void test("журнал не создаёт каталог данных там, где его нет", () => {

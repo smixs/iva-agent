@@ -268,9 +268,13 @@ export function traceLine(
   options: TraceOptions = {},
 ): string {
   const now = options.now ?? new Date();
-  const capture =
-    options.captureContent ?? captureContentEnabled(options.dir ?? dataDir());
   const content = input.content ?? {};
+  // Событию без содержимого тумблер не нужен: скрывать нечего, поэтому и settings.json
+  // оно не читает. Содержимое есть — решение принимается заново на каждом событии,
+  // чтобы переключение captureContent действовало сразу, без перезапуска.
+  const capture =
+    Object.keys(content).length > 0 &&
+    (options.captureContent ?? captureContentEnabled(options.dir ?? dataDir()));
   const sizes: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(content)) {
     if (typeof value === "string") sizes[`${key}Chars`] = value.length;
