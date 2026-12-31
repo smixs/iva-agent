@@ -66,8 +66,16 @@ interface FsSpy {
   prefix: string;
   vanish: string | null;
 }
-const fsSpy = (await import(fsSpyUrl)).spy as FsSpy;
+const fsSpy = ((await import(fsSpyUrl)) as { spy: FsSpy }).spy;
 fsSpy.prefix = VAULT;
+
+// Свежий экземпляр memory_search с пустыми кэшами (query-параметр даёт новую запись
+// в реестре модулей). Спецификатор собран строкой — иначе TypeScript ищет модуль
+// с вопросительным знаком в имени и не находит.
+const freshMemorySearch = (tag: string) =>
+  import(
+    `../agent/tools/memory_search.ts?tag=${tag}`
+  ) as Promise<typeof import("../agent/tools/memory_search.ts")>;
 
 const card = (name: string, body: string): string =>
   `---\ntype: contact\nname: ${name}\nstatus: active\n---\n\n# ${name}\n\n${body}\n`;
@@ -310,9 +318,7 @@ test("чтение идёт пачками: больше одной за раз 
       join(VAULT, "bulk", `bulk-${String(i).padStart(2, "0")}.md`),
       card(`Партия ${i}`, `оптовая партия номер ${i}`),
     );
-  const cold = (await import(
-    "../agent/tools/memory_search.ts?bulk"
-  )) as typeof import("../agent/tools/memory_search.ts");
+  const cold = await freshMemorySearch("bulk");
   fsSpy.peak = 0;
   const { docs } = await cold.loadDocs(["bulk"]);
   assert.equal(docs.length, 40);
@@ -334,9 +340,7 @@ test("исчезнувший между снимком и чтением фай�
       join(VAULT, "race", `race-${String(i).padStart(2, "0")}.md`),
       card(`Гонка ${i}`, `полотенце номер ${i}`),
     );
-  const cold = (await import(
-    "../agent/tools/memory_search.ts?race"
-  )) as typeof import("../agent/tools/memory_search.ts");
+  const cold = await freshMemorySearch("race");
   fsSpy.vanish = join(VAULT, "race", "race-20.md");
   const { docs } = await cold.loadDocs(["race"]);
   assert.equal(fsSpy.vanish, null, "удаление перед чтением сработало");
@@ -366,9 +370,7 @@ test("сломанная карточка в середине пачки про�
     join(VAULT, "fragile", "fragile-20.md"),
     '---\nname: "незакрытая кавычка\n---\n\n# Битая\n\nхрустальная ваза\n',
   );
-  const cold = (await import(
-    "../agent/tools/memory_search.ts?fragile"
-  )) as typeof import("../agent/tools/memory_search.ts");
+  const cold = await freshMemorySearch("fragile");
   const { docs } = await cold.loadDocs(["fragile"]);
   const paths = docs.map((doc) => doc.path);
   assert.equal(paths.includes("fragile/fragile-20.md"), false);
