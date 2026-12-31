@@ -24,6 +24,9 @@ const nodeRequire = createRequire(import.meta.url);
 
 const DEFAULT_DIRS = ["cards", "summaries", "weekly", "monthly", "yearly"];
 const MAX_SNIPPET = 240;
+// Сколько карточек читается с диска одновременно при первом поиске. Больше — не
+// быстрее (упор в диск), но ближе к пределу открытых файлов процесса.
+const READ_CONCURRENCY = 32;
 
 interface Doc {
   // КОНТРАКТ ПУТЕЙ: vault-relative, без ведущего "./" — ровно в таком виде путь уезжает
@@ -91,6 +94,17 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
   const docs: Doc[] = [];
   const seen = new Set<string>();
   const fingerprint = createHash("sha1").update(vault).update("\n");
+  // Первый проход — только снимки и сверка с кэшем, без чтения. Порядок entries
+  // повторяет порядок файлов: от него зависят и docs, и отпечаток индекса, поэтому
+  // собираем результат строго по нему, а не по порядку завершения чтений.
+  interface Entry {
+    file: string;
+    mtimeNs: bigint;
+    size: bigint;
+    hit: Doc | null; // разобранная карточка из кэша; null — снимок разъехался, надо читать
+    text: string | null; // прочитанное содержимое; null — не читали или файл не прочитался
+  }
+  const entries: Entry[] = [];
   for (const file of files) {
     let stats;
     try {
@@ -108,26 +122,60 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
       .update("\n");
 
     const cached = docCache.get(file);
-    if (
-      cached &&
-      cached.mtimeNs === stats.mtimeNs &&
-      cached.size === stats.size
-    ) {
-      docs.push(cached.doc);
+    entries.push({
+      file,
+      mtimeNs: stats.mtimeNs,
+      size: stats.size,
+      hit:
+        cached &&
+        cached.mtimeNs === stats.mtimeNs &&
+        cached.size === stats.size
+          ? cached.doc
+          : null,
+      text: null,
+    });
+  }
+
+  // Промахи читаем пачками с постоянным пределом одновременно открытых чтений: на
+  // тысячах карточек ожидание каждого readFile по одному съедало заметную часть
+  // первого ответа, а открыть все разом нельзя — упрёмся в предел открытых файлов
+  // и память. Рабочие разбирают общую очередь, поэтому одновременно идёт не больше
+  // READ_CONCURRENCY чтений. Файл, который исчез или не читается, пропускается один —
+  // остальные карточки его пачки остаются.
+  const misses = entries.filter((entry) => entry.hit === null);
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(READ_CONCURRENCY, misses.length) }, async () => {
+      while (cursor < misses.length) {
+        const entry = misses[cursor++];
+        try {
+          entry.text = await readFile(entry.file, "utf8");
+        } catch {
+          /* файл исчез между снимком и чтением — пропускаем его одного */
+        }
+      }
+    }),
+  );
+
+  for (const entry of entries) {
+    if (entry.hit !== null) {
+      docs.push(entry.hit);
       continue;
     }
-
-    let text: string;
-    try {
-      text = await readFile(file, "utf8");
-    } catch {
+    if (entry.text === null) continue;
+    // Файл может встретиться в обходе дважды (перекрывающиеся scope): первый дубликат
+    // уже прочитан и разобран выше — берём из кэша, как делало последовательное чтение,
+    // а не считаем вторым чтением.
+    const fresh = docCache.get(entry.file);
+    if (fresh && fresh.mtimeNs === entry.mtimeNs && fresh.size === entry.size) {
+      docs.push(fresh.doc);
       continue;
     }
     cacheStats.fileReads++;
-    const rel = relative(vault, file).split(sep).join("/");
+    const rel = relative(vault, entry.file).split(sep).join("/");
     // Карточку, которую владелец сломал руками, пропускаем поимённо: одна кривая
     // кавычка не имеет права отменить поиск по всем остальным.
-    const indexed = cardIndex(text, rel);
+    const indexed = cardIndex(entry.text, rel);
     if (indexed === null) continue;
     const { fm, meta, body } = indexed;
     const parts = splitHistory(body);
@@ -142,7 +190,7 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
       confidence: (fm.confidence || "").toUpperCase(),
       source: fm.source || "",
     };
-    docCache.set(file, { mtimeNs: stats.mtimeNs, size: stats.size, doc });
+    docCache.set(entry.file, { mtimeNs: entry.mtimeNs, size: entry.size, doc });
     docs.push(doc);
   }
   // Удалённая карточка не должна держать память вечно. Чистим только то, что лежит в
