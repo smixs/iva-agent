@@ -272,19 +272,21 @@ function pendingInputSample(sessionId: string): ReturnType<SessionManager["creat
   const scratch = mkdtempSync(join(tmpdir(), "iva-session-format-"));
   const record = new SessionManager(scratch).create({ channelKind: "telegram" });
   rmSync(scratch, { recursive: true, force: true });
-  record.id = sessionId;
-  record.pendingInputs = [{
-    requestId: "req-1",
-    batchId: "batch-1",
-    turnId: "turn_0",
-    stepIndex: 0,
-    callId: "call-1",
-    toolName: "ask_question",
-    prompt: "continue?",
-    input: {},
-    createdAt: "2026-08-01T00:00:00.000Z",
-  }];
-  return record;
+  return {
+    ...record,
+    id: sessionId,
+    pendingInputs: [{
+      requestId: "req-1",
+      batchId: "batch-1",
+      turnId: "turn_0",
+      stepIndex: 0,
+      callId: "call-1",
+      toolName: "ask_question",
+      prompt: "continue?",
+      input: {},
+      createdAt: "2026-08-01T00:00:00.000Z",
+    }],
+  };
 }
 
 test("SessionFormat: session file has no indentation; old and new files are read both ways", () => {
