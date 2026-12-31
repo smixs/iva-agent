@@ -10,11 +10,73 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { registerHooks } from "node:module";
+import { pathToFileURL } from "node:url";
+import { cardIndex } from "../agent/lib/card-index.ts";
 
 const VAULT = mkdtempSync(join(tmpdir(), "iva-memsearch-cache-"));
 process.env.ASSISTANT_VAULT_DIR = VAULT;
 mkdirSync(join(VAULT, "cards"), { recursive: true });
 process.on("exit", () => rmSync(VAULT, { recursive: true, force: true }));
+
+// Счётчик одновременно открытых чтений карточек. memory_search читает файлы через
+// `node:fs/promises`; подменяем спецификатор хуком на сгенерированную обёртку, которая
+// прозрачно проксирует весь модуль, а readFile под vault дополнительно считает в полёте.
+// При последовательном чтении (по одной карточке) пик равен 1 — тест пачек на такой
+// версии красный. Здесь же ручка vanish: обёртка удаляет файл прямо перед его чтением,
+// воспроизводя гонку «снимок уже взят, а файл исчез».
+const fsSpyDir = mkdtempSync(join(tmpdir(), "iva-fsspy-"));
+process.on("exit", () => rmSync(fsSpyDir, { recursive: true, force: true }));
+const fsSpyFile = join(fsSpyDir, "fs-promises-spy.mjs");
+const fsPromiseKeys = Object.keys(await import("node:fs/promises")).filter(
+  (key) => key !== "readFile" && key !== "default",
+);
+writeFileSync(
+  fsSpyFile,
+  `import realFs from "node:fs";
+const real = realFs.promises;
+export const spy = { active: 0, peak: 0, prefix: "\\0", vanish: null };
+export function readFile(path, ...rest) {
+  if (typeof path !== "string" || !path.startsWith(spy.prefix))
+    return real.readFile(path, ...rest);
+  if (spy.vanish === path) {
+    spy.vanish = null;
+    realFs.unlinkSync(path);
+  }
+  spy.active += 1;
+  if (spy.active > spy.peak) spy.peak = spy.active;
+  return real.readFile(path, ...rest).finally(() => {
+    spy.active -= 1;
+  });
+}
+export const { ${fsPromiseKeys.join(", ")} } = real;
+export default real;
+`,
+);
+const fsSpyUrl = pathToFileURL(fsSpyFile).href;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "node:fs/promises" || specifier === "fs/promises")
+      return { url: fsSpyUrl, format: "module", shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
+interface FsSpy {
+  active: number;
+  peak: number;
+  prefix: string;
+  vanish: string | null;
+}
+const fsSpy = ((await import(fsSpyUrl)) as { spy: FsSpy }).spy;
+fsSpy.prefix = VAULT;
+
+// Свежий экземпляр memory_search с пустыми кэшами (query-параметр даёт новую запись
+// в реестре модулей). Спецификатор собран строкой — иначе TypeScript ищет модуль
+// с вопросительным знаком в имени и не находит.
+const freshMemorySearch = (tag: string) =>
+  import(
+    `../agent/tools/memory_search.ts?tag=${tag}`
+  ) as Promise<typeof import("../agent/tools/memory_search.ts")>;
 
 const card = (name: string, body: string): string =>
   `---\ntype: contact\nname: ${name}\nstatus: active\n---\n\n# ${name}\n\n${body}\n`;
@@ -245,4 +307,132 @@ test("узкий scope не выбрасывает из кэша карточк�
   await searchMemory({ query: "монтаж", scope: ["cards"] });
   assert.equal(cacheStats.fileReads - repeat.fileReads, 0);
   assert.equal(cacheStats.indexBuilds - repeat.indexBuilds, 0);
+});
+
+// Первый поиск читает карточки пачками: рабочие стартуют синхронно, поэтому при 40
+// промахах и пределе 32 пик одновременно открытых чтений — ровно 32. Чтение по одной
+// карточке даёт пик 1, открытие всех разом — 40: обе версии здесь красные.
+test("чтение идёт пачками: больше одной за раз и не больше предела", async () => {
+  mkdirSync(join(VAULT, "bulk"), { recursive: true });
+  for (let i = 0; i < 40; i++)
+    writeFileSync(
+      join(VAULT, "bulk", `bulk-${String(i).padStart(2, "0")}.md`),
+      card(`Партия ${i}`, `оптовая партия номер ${i}`),
+    );
+  const cold = await freshMemorySearch("bulk");
+  fsSpy.peak = 0;
+  const { docs } = await cold.loadDocs(["bulk"]);
+  assert.equal(docs.length, 40);
+  assert.equal(fsSpy.active, 0, "после поиска висячих чтений не осталось");
+  assert.equal(
+    fsSpy.peak,
+    32,
+    "пик одновременных чтений — предел пачки (1 — чтение по одной, 40 — все разом)",
+  );
+});
+
+// Одновременные чтения ограничены не только числом файлов, но и их суммарным размером:
+// иначе пачка из 32 крупных карточек держит в памяти десятки мегабайт сырого текста,
+// который ещё не успел разобраться и освободиться. На карточках больше байтового
+// бюджета пачки параллельного чтения нет — зато мелкие карточки выше по-прежнему
+// читаются по 32 за раз.
+test("крупные карточки не читаются всей пачкой: предел по байтам", async () => {
+  mkdirSync(join(VAULT, "large-batch"), { recursive: true });
+  const largeBody = `крупная карточка ${"x".repeat(360 * 1024)}`;
+  for (let i = 0; i < 40; i++)
+    writeFileSync(
+      join(VAULT, "large-batch", `large-${String(i).padStart(2, "0")}.md`),
+      card(`Крупная ${i}`, largeBody),
+    );
+  const cold = await freshMemorySearch("large-batch");
+  fsSpy.peak = 0;
+  const { docs } = await cold.loadDocs(["large-batch"]);
+  assert.equal(docs.length, 40);
+  assert.equal(fsSpy.active, 0, "после поиска висячих чтений не осталось");
+  assert.equal(
+    fsSpy.peak,
+    1,
+    "карточка больше байтового бюджета пачки читается без параллельных соседей",
+  );
+});
+
+// Файл исчез между снимком и чтением: пропускается он один, остальные карточки пачки
+// остаются в выдаче. Гонку воспроизводит обёртка — удаляет файл прямо перед чтением,
+// когда снимки всех файлов уже сняты.
+test("исчезнувший между снимком и чтением файл пропускается один, пачка остаётся", async () => {
+  mkdirSync(join(VAULT, "race"), { recursive: true });
+  for (let i = 0; i < 40; i++)
+    writeFileSync(
+      join(VAULT, "race", `race-${String(i).padStart(2, "0")}.md`),
+      card(`Гонка ${i}`, `полотенце номер ${i}`),
+    );
+  const cold = await freshMemorySearch("race");
+  fsSpy.vanish = join(VAULT, "race", "race-20.md");
+  const { docs } = await cold.loadDocs(["race"]);
+  assert.equal(fsSpy.vanish, null, "удаление перед чтением сработало");
+  const paths = docs.map((doc) => doc.path);
+  assert.equal(paths.includes("race/race-20.md"), false);
+  assert.equal(docs.length, 39);
+  assert.ok(
+    paths.includes("race/race-19.md") && paths.includes("race/race-21.md"),
+    "соседи исчезнувшей карточки по пачке на месте",
+  );
+  // Считаются только реально прочитанные: неудачное чтение в fileReads не идёт,
+  // как и при последовательном чтении.
+  assert.equal(cold.cacheStats.fileReads, 39);
+});
+
+// Сломанную карточку (кривая кавычка в frontmatter) пропускаем поимённо даже в середине
+// пачки: соседи остаются в выдаче. Прочитана она была — поэтому в fileReads идёт,
+// как и при последовательном чтении.
+test("сломанная карточка в середине пачки пропускается одна", async () => {
+  mkdirSync(join(VAULT, "fragile"), { recursive: true });
+  for (let i = 0; i < 40; i++)
+    writeFileSync(
+      join(VAULT, "fragile", `fragile-${String(i).padStart(2, "0")}.md`),
+      card(`Хрусталь ${i}`, `хрустальная ваза номер ${i}`),
+    );
+  writeFileSync(
+    join(VAULT, "fragile", "fragile-20.md"),
+    '---\nname: "незакрытая кавычка\n---\n\n# Битая\n\nхрустальная ваза\n',
+  );
+  const cold = await freshMemorySearch("fragile");
+  const { docs } = await cold.loadDocs(["fragile"]);
+  const paths = docs.map((doc) => doc.path);
+  assert.equal(paths.includes("fragile/fragile-20.md"), false);
+  assert.equal(docs.length, 39);
+  assert.ok(
+    paths.includes("fragile/fragile-19.md") &&
+      paths.includes("fragile/fragile-21.md"),
+    "соседи сломанной карточки по пачке на месте",
+  );
+  assert.equal(cold.cacheStats.fileReads, 40);
+});
+
+// Усечение body до 8000 кодовых единиц может разрезать surrogate pair посередине.
+// Освобождение исходной строки не должно проходить через UTF-8 roundtrip: он заменил бы
+// одиночный surrogate на U+FFFD и незаметно изменил текст карточки в выдаче.
+test("усечение на границе surrogate pair сохраняет текст без замены", async () => {
+  mkdirSync(join(VAULT, "unicode-cut"), { recursive: true });
+  const marker = "MARKER";
+  const probe = card("Юникод", marker);
+  const prefixLength = cardIndex(probe, "unicode-cut/unicode.md")!.body.indexOf(
+    marker,
+  );
+  const filler = "а".repeat(7999 - prefixLength);
+  const raw = card("Юникод", `${filler}😀`);
+  writeFileSync(join(VAULT, "unicode-cut", "unicode.md"), raw);
+
+  const cold = await freshMemorySearch("unicode-cut");
+  const { docs } = await cold.loadDocs(["unicode-cut"]);
+  const expected = cold
+    .splitHistory(cardIndex(raw, "unicode-cut/unicode.md")!.body)
+    .body.slice(0, 8000);
+  assert.equal(
+    expected.charCodeAt(7999),
+    0xd83d,
+    "проверка действительно режет surrogate pair",
+  );
+  assert.equal(docs.length, 1);
+  assert.equal(docs[0].body, expected);
 });
