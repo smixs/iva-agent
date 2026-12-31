@@ -194,6 +194,14 @@ function writeDiskToolsCache(
   }
 }
 
+function sameHeaders(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
+  );
+}
+
 export function createMcpConnectionClient(
   name: string,
   definition: McpConnectionDefinition,
@@ -203,6 +211,21 @@ export function createMcpConnectionClient(
   let cachedTools: McpToolMetadata[] | null = null;
   let cachedAt = 0;
   let nextId = 1;
+  /**
+   * The one `tools/list` reply in flight: concurrent readers of the same session, URL and actual
+   * headers share it; a changed key, another client, a changed URL or a lost session get their
+   * own request, and `tools/call` never joins. It lives only until the reply settles, so a failed
+   * request leaves nothing behind and the next reader starts a fresh one. The reply carries the
+   * moment its request started, and the 30 s cache is dated from that moment rather than from
+   * the answer, so a reader that joined mid-request gets no more staleness than the original
+   * reader did.
+   */
+  let listing: {
+    readonly current: McpSession;
+    readonly url: string;
+    readonly headers: Record<string, string>;
+    readonly reply: Promise<{ readonly result: unknown; readonly startedAt: number }>;
+  } | null = null;
   let session: Promise<McpSession> | null = null;
   let lastFailure: { readonly text: string; readonly at: number } | null = null;
   let warnedUnconfigured: string | null = null;
@@ -265,9 +288,10 @@ export function createMcpConnectionClient(
     method: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
-  ): Promise<unknown> {
+  ): Promise<{ readonly result: unknown; readonly startedAt: number }> {
     const headers = await buildHeaders();
-    const send = async (current: McpSession): Promise<unknown> => {
+    const postRequest = async (current: McpSession): Promise<{ readonly result: unknown; readonly startedAt: number }> => {
+      const startedAt = Date.now();
       const id = nextId++;
       const reply = await post(
         url,
@@ -275,7 +299,27 @@ export function createMcpConnectionClient(
         { ...headers, ...sessionHeaders(current) },
         signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       );
-      return readResult(reply.text, id, method);
+      return { result: readResult(reply.text, id, method), startedAt };
+    };
+    const send = async (current: McpSession): Promise<{ readonly result: unknown; readonly startedAt: number }> => {
+      if (method !== "tools/list") return postRequest(current);
+      const active = listing;
+      if (
+        active &&
+        active.current === current &&
+        active.url === url &&
+        sameHeaders(active.headers, headers)
+      ) {
+        return active.reply;
+      }
+      const pending = postRequest(current);
+      const entry = { current, url, headers, reply: pending };
+      listing = entry;
+      try {
+        return await pending;
+      } finally {
+        if (listing === entry) listing = null;
+      }
     };
     const opening = openSession(url, headers);
     const current = await opening;
@@ -325,7 +369,8 @@ export function createMcpConnectionClient(
           inputSchema?: Record<string, unknown>;
           annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown };
         };
-        const res = (await request(url, "tools/list", {})) as { tools?: ListedTool[] };
+        const { result, startedAt } = await request(url, "tools/list", {});
+        const res = result as { tools?: ListedTool[] };
         const tools = (res?.tools ?? [])
           .filter((t): t is ListedTool & { name: string } =>
             typeof t.name === "string" && t.name.length > 0,
@@ -342,7 +387,9 @@ export function createMcpConnectionClient(
             };
           });
         cachedTools = tools;
-        cachedAt = Date.now();
+        // Dated from the start of the shared request, not from its reply: a reader that joined
+        // mid-request keeps the same 30 s window as the first reader would have had.
+        cachedAt = startedAt;
         lastFailure = null;
         if (cacheFile) writeDiskToolsCache(cacheFile, name, url, tools);
         return tools;
@@ -361,7 +408,7 @@ export function createMcpConnectionClient(
       if (!definition.url) throw new Error(`MCP connection ${name} has no URL`);
       const unconfigured = await definition.unconfiguredReason?.();
       if (unconfigured) throw new Error(`MCP connection "${name}": ${unconfigured}`);
-      return request(definition.url, "tools/call", { name: toolName, arguments: args }, signal);
+      return (await request(definition.url, "tools/call", { name: toolName, arguments: args }, signal)).result;
     },
   };
 }
