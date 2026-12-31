@@ -102,7 +102,7 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
     mtimeNs: bigint;
     size: bigint;
     hit: Doc | null; // разобранная карточка из кэша; null — снимок разъехался, надо читать
-    text: string | null; // прочитанное содержимое; null — не читали или файл не прочитался
+    doc: Doc | null; // карточка, разобранная рабочим пачки; null — не читали, не прочиталась или сломана
   }
   const entries: Entry[] = [];
   for (const file of files) {
@@ -132,7 +132,7 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
         cached.size === stats.size
           ? cached.doc
           : null,
-      text: null,
+      doc: null,
     });
   }
 
@@ -140,19 +140,52 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
   // тысячах карточек ожидание каждого readFile по одному съедало заметную часть
   // первого ответа, а открыть все разом нельзя — упрёмся в предел открытых файлов
   // и память. Рабочие разбирают общую очередь, поэтому одновременно идёт не больше
-  // READ_CONCURRENCY чтений. Файл, который исчез или не читается, пропускается один —
-  // остальные карточки его пачки остаются.
-  const misses = entries.filter((entry) => entry.hit === null);
+  // READ_CONCURRENCY чтений. Разбор карточки рабочий делает сразу после её чтения,
+  // пока остальные чтения ещё идут: иначе разбор тысяч карточек собирался бы в один
+  // длинный синхронный участок после всех чтений и держал цикл событий — а так он
+  // размазан по ожиданию диска, как при чтении по одной. Файл, который исчез или не
+  // читается, пропускается один — остальные карточки его пачки остаются.
+  // Дубликат файла (перекрывающиеся scope) в очередь попадает один раз: читаем и
+  // разбираем первый, а второй потом берём из кэша — как делало последовательное чтение.
+  const queued = new Set<string>();
+  const misses = entries.filter((entry) => {
+    if (entry.hit !== null || queued.has(entry.file)) return false;
+    queued.add(entry.file);
+    return true;
+  });
   let cursor = 0;
   await Promise.all(
     Array.from({ length: Math.min(READ_CONCURRENCY, misses.length) }, async () => {
       while (cursor < misses.length) {
         const entry = misses[cursor++];
+        let text: string;
         try {
-          entry.text = await readFile(entry.file, "utf8");
+          text = await readFile(entry.file, "utf8");
         } catch {
-          /* файл исчез между снимком и чтением — пропускаем его одного */
+          continue; // файл исчез между снимком и чтением — пропускаем его одного
         }
+        // Как при чтении по одной: считается само чтение, даже если разбор сломанной
+        // карточки ниже её отбросит. Дубликат в очередь не попадает, поэтому вторым
+        // чтением он не считается — тоже как при последовательном обходе.
+        cacheStats.fileReads++;
+        const rel = relative(vault, entry.file).split(sep).join("/");
+        // Карточку, которую владелец сломал руками, пропускаем поимённо: одна кривая
+        // кавычка не имеет права отменить поиск по всем остальным.
+        const indexed = cardIndex(text, rel);
+        if (indexed === null) continue;
+        const { fm, meta, body } = indexed;
+        const parts = splitHistory(body);
+        entry.doc = {
+          path: rel,
+          title: cardTitle(rel) || rel,
+          meta,
+          body: parts.body.slice(0, 8000),
+          history: parts.history.slice(0, 8000),
+          tags: fm.tags || "",
+          status: (fm.status || "").toLowerCase(),
+          confidence: (fm.confidence || "").toUpperCase(),
+          source: fm.source || "",
+        };
       }
     }),
   );
@@ -162,36 +195,20 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
       docs.push(entry.hit);
       continue;
     }
-    if (entry.text === null) continue;
-    // Файл может встретиться в обходе дважды (перекрывающиеся scope): первый дубликат
-    // уже прочитан и разобран выше — берём из кэша, как делало последовательное чтение,
-    // а не считаем вторым чтением.
-    const fresh = docCache.get(entry.file);
-    if (fresh && fresh.mtimeNs === entry.mtimeNs && fresh.size === entry.size) {
-      docs.push(fresh.doc);
+    if (entry.doc !== null) {
+      docCache.set(entry.file, {
+        mtimeNs: entry.mtimeNs,
+        size: entry.size,
+        doc: entry.doc,
+      });
+      docs.push(entry.doc);
       continue;
     }
-    cacheStats.fileReads++;
-    const rel = relative(vault, entry.file).split(sep).join("/");
-    // Карточку, которую владелец сломал руками, пропускаем поимённо: одна кривая
-    // кавычка не имеет права отменить поиск по всем остальным.
-    const indexed = cardIndex(entry.text, rel);
-    if (indexed === null) continue;
-    const { fm, meta, body } = indexed;
-    const parts = splitHistory(body);
-    const doc: Doc = {
-      path: rel,
-      title: cardTitle(rel) || rel,
-      meta,
-      body: parts.body.slice(0, 8000),
-      history: parts.history.slice(0, 8000),
-      tags: fm.tags || "",
-      status: (fm.status || "").toLowerCase(),
-      confidence: (fm.confidence || "").toUpperCase(),
-      source: fm.source || "",
-    };
-    docCache.set(entry.file, { mtimeNs: entry.mtimeNs, size: entry.size, doc });
-    docs.push(doc);
+    // Дубликат уже прочитанного и разобранного файла: первый разбор выше по порядку
+    // обхода положил карточку в кэш — берём оттуда и не считаем вторым чтением.
+    const fresh = docCache.get(entry.file);
+    if (fresh && fresh.mtimeNs === entry.mtimeNs && fresh.size === entry.size)
+      docs.push(fresh.doc);
   }
   // Удалённая карточка не должна держать память вечно. Чистим только то, что лежит в
   // просмотренных сейчас каталогах: вызов с узким scope не обязан выбрасывать из кэша
