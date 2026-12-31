@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - ⚡ **Отчёт о расходе за день считается почти сразу, даже когда ходов было много**: на журнале из 4096 шагов подсчёт занимает около 0,03 секунды вместо секунды и берёт вчетверо меньше памяти. Цифры в отчёте, история разговоров и настройки прежние. **The daily usage report is ready almost at once, even after a busy day**: on a journal of 4,096 steps the count takes about 0.03 seconds instead of one second and uses a quarter of the memory. The figures in the report, your conversation history and settings stay the same.
+- 🔎 **Первый поиск по памяти после перезапуска стал быстрее**: на 6000 карточек сам поиск занимает около 0,2 секунды вместо 0,3, а с большими карточками Ива берёт заметно меньше памяти. Находит то же, что и раньше; повторный поиск не изменился. **The first memory search after a restart is faster**: with 6,000 cards the search itself takes about 0.2 seconds instead of 0.3, and large cards need noticeably less memory. It finds the same cards as before; repeated searches are unchanged.
 
 ## [0.5.27] - 2026-12-22
 
