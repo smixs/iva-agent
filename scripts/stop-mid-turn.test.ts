@@ -7,6 +7,7 @@ import { cp, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   freePort,
   prepareApp,
@@ -221,11 +222,34 @@ function assertCancelledNotFailed(
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const inTime = <T>(what: string, promise: Promise<T>, ms = 60_000) =>
-  Promise.race([
-    promise,
-    sleep(ms).then(() => assert.fail(`${what} did not happen in ${ms}ms`)),
-  ]);
+// Таймер снимается сразу после исхода гонки, успешного или с ошибкой: иначе проигравший
+// таймер держал цикл событий до конца 60-секундного срока, и файл жил минутой дольше
+// самой проверки. Срок не сокращён: отказ по времени и исходная ошибка доходят как раньше.
+async function inTime<T>(what: string, promise: Promise<T>, ms = 60_000) {
+  const deadline = new AbortController();
+  try {
+    return await Promise.race([
+      promise,
+      delay(ms, undefined, { signal: deadline.signal }).then(() =>
+        assert.fail(`${what} did not happen in ${ms}ms`),
+      ),
+    ]);
+  } finally {
+    deadline.abort();
+  }
+}
+
+void test("inTime rejects a missed event and propagates the original failure", async () => {
+  await assert.rejects(
+    inTime("stop", new Promise<never>(() => {}), 5),
+    /stop did not happen in 5ms/,
+  );
+  const failure = new Error("provider failed");
+  await assert.rejects(
+    inTime("stop", Promise.reject(failure)),
+    (error) => error === failure,
+  );
+});
 
 type BridgeDeps = {
   replyImpl?: (chatId: number | undefined, text: string) => Promise<null>;
