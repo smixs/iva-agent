@@ -1,11 +1,12 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node owns test registrations. */
 import "./lib/ts-esm-hooks.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startIvaServer } from "eve/core/server";
+import { SessionManager } from "../packages/iva-core/src/sessions.ts";
 
 interface FixtureEvent {
   readonly type: string;
@@ -264,5 +265,70 @@ test("SessionInbox SteerCancelsActive: send without turnPolicy uses the steer de
     );
   } finally {
     await fixture.close();
+  }
+});
+
+function pendingInputSample(sessionId: string): ReturnType<SessionManager["create"]> {
+  const scratch = mkdtempSync(join(tmpdir(), "iva-session-format-"));
+  const record = new SessionManager(scratch).create({ channelKind: "telegram" });
+  rmSync(scratch, { recursive: true, force: true });
+  return {
+    ...record,
+    id: sessionId,
+    pendingInputs: [{
+      requestId: "req-1",
+      batchId: "batch-1",
+      turnId: "turn_0",
+      stepIndex: 0,
+      callId: "call-1",
+      toolName: "ask_question",
+      prompt: "continue?",
+      input: {},
+      createdAt: "2026-08-01T00:00:00.000Z",
+    }],
+  };
+}
+
+test("SessionFormat: session file has no indentation; old and new files are read both ways", () => {
+  const dir = mkdtempSync(join(tmpdir(), "iva-session-format-"));
+  try {
+    const manager = new SessionManager(dir);
+    const session = manager.create({ channelKind: "telegram" });
+    const file = join(dir, `${session.id}.json`);
+    session.messages.push({ role: "user", content: "привет" });
+    manager.save(session);
+    const saved = readFileSync(file, "utf8");
+    assert.equal(saved.includes("\n"), false, "saved session file must have no indentation/newlines");
+    assert.equal(saved, JSON.stringify(JSON.parse(saved)), "file is compact JSON");
+
+    // Old format (indentation 2), as written before this change.
+    const legacyId = "iva_legacy_indented";
+    const legacy = pendingInputSample(legacyId);
+    const legacyRecord = { ...legacy };
+    (legacyRecord as { pendingTurns?: unknown }).pendingTurns = [{
+      id: "pt_1",
+      message: "queued",
+      enqueuedAt: "2026-08-01T00:00:00.000Z",
+    }];
+    writeFileSync(join(dir, `${legacyId}.json`), JSON.stringify(legacyRecord, null, 2));
+    const legacyManager = new SessionManager(dir);
+    assert.ok(legacyManager.get(legacyId)?.pendingTurns?.length === 1, "new code reads the indented old file");
+    assert.ok(legacyManager.listPendingSessions().some((r) => r.id === legacyId));
+    assert.ok(legacyManager.listPendingInputSessions().some((r) => r.id === legacyId));
+
+    // New format (no indentation), as written after this change.
+    const compactId = "iva_compact";
+    const compactRecord = { ...legacyRecord, id: compactId };
+    const compactRaw = JSON.stringify(compactRecord);
+    assert.equal(compactRaw.includes("\n"), false);
+    writeFileSync(join(dir, `${compactId}.json`), compactRaw);
+    const compactManager = new SessionManager(dir);
+    assert.ok(compactManager.get(compactId)?.pendingTurns?.length === 1, "code reads the compact new file");
+    assert.ok(compactManager.listPendingSessions().some((r) => r.id === compactId));
+    assert.ok(compactManager.listPendingInputSessions().some((r) => r.id === compactId));
+    // Rollback is safe: the previous (indented) writer/reader parses compact JSON the same way.
+    assert.deepEqual(JSON.parse(compactRaw), compactRecord);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

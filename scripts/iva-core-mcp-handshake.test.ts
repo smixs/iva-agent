@@ -417,3 +417,344 @@ test("telegram-userbot connects without restart once setup writes telegram-userb
   );
   assert.equal(errors.mock.calls.length, 0);
 });
+
+/** Ждёт, пока условие станет истинным; жёсткий предел — не зависнуть на сломанном сценарии. */
+async function waitFor(condition: () => boolean): Promise<void> {
+  const startedAt = Date.now();
+  while (!condition()) {
+    if (Date.now() - startedAt > 5_000) throw new Error("waitFor timed out");
+    await new Promise((settle) => setTimeout(settle, 5));
+  }
+}
+
+/**
+ * Мини-сервер MCP для проверок одновременных чтений: задержка, отказ, потеря сеанса и смена
+ * каталога по требованию. Ответы `initialize`/`tools/list`/`tools/call` — минимальные и
+ * похожие на `services/mcp-proxy/proxy.ts`.
+ */
+async function startCoalesceServer(t: TestContext) {
+  const state = {
+    tools: [{ name: "alpha", description: "A", inputSchema: { type: "object", properties: {} } }],
+    listCalls: 0,
+    callCalls: 0,
+    inFlight: 0,
+    maxInFlight: 0,
+    delayMs: 0,
+    failLists: 0,
+    dropSession: false,
+    sessionId: "s1",
+    listHeaders: [] as IncomingHttpHeaders[],
+    listSessionIds: [] as Array<string | undefined>,
+  };
+  const server = createServer((request, response) => {
+    void (async () => {
+      const body = (await readBody(request)) as { method?: unknown; id?: unknown };
+      const method = String(body.method);
+      if (method === "initialize") {
+        response
+          .writeHead(200, { "content-type": "application/json", "mcp-session-id": state.sessionId })
+          .end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { protocolVersion: "2025-06-18" },
+            }),
+          );
+        return;
+      }
+      if (method === "notifications/initialized") {
+        response.writeHead(202).end();
+        return;
+      }
+      if (method === "tools/list") {
+        state.listCalls += 1;
+        state.listHeaders.push(request.headers);
+        state.listSessionIds.push(request.headers["mcp-session-id"] as string | undefined);
+        state.inFlight += 1;
+        state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
+        try {
+          if (state.delayMs > 0) {
+            await new Promise((settle) => setTimeout(settle, state.delayMs));
+          }
+          if (state.failLists > 0) {
+            state.failLists -= 1;
+            response.writeHead(503).end("unavailable");
+            return;
+          }
+          if (state.dropSession) {
+            response
+              .writeHead(404, { "content-type": "application/json" })
+              .end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: body.id,
+                  error: { code: -32001, message: "session lost" },
+                }),
+              );
+            return;
+          }
+          response
+            .writeHead(200, { "content-type": "application/json" })
+            .end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: body.id,
+                result: { tools: state.tools },
+              }),
+            );
+        } finally {
+          state.inFlight -= 1;
+        }
+        return;
+      }
+      if (method === "tools/call") {
+        state.callCalls += 1;
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { content: [{ type: "text", text: "called" }] },
+            }),
+          );
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" }).end("{}");
+    })();
+  });
+  await new Promise<void>((settle) => server.listen(0, "127.0.0.1", settle));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((settle) => server.close(settle));
+  });
+  const { port } = server.address() as AddressInfo;
+  return { state, url: `http://127.0.0.1:${port}/mcp` };
+}
+
+function coalesceBroker(client: ReturnType<typeof createMcpConnectionClient>) {
+  const dir = mkdtempSync(join(tmpdir(), "iva-mcp-coalesce-"));
+  const broker = new ToolBroker({ spillDir: dir });
+  broker.registerMcpServer(client);
+  return { broker, dir };
+}
+
+function searchForAlpha(broker: ToolBroker, grant: ReturnType<ToolBroker["issueGrant"]>) {
+  return broker.executeTool(grant, "connection_search", { query: "alpha" });
+}
+
+function matchNames(result: { readonly output: unknown }) {
+  return (result.output as { matches: { name: string }[] }).matches.map((match) => match.name);
+}
+
+test("eight concurrent connection_search calls share one tools/list", async (t) => {
+  const fake = await startCoalesceServer(t);
+  fake.state.delayMs = 40;
+  const client = createMcpConnectionClient(
+    "mcp-magnific--magnific",
+    defineMcpClientConnection({ url: fake.url }),
+  );
+  const { broker, dir } = coalesceBroker(client);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const grant = grantFor(broker);
+
+  const results = await Promise.all(
+    Array.from({ length: 8 }, () => searchForAlpha(broker, grant)),
+  );
+
+  for (const result of results) {
+    assert.equal(result.isError, false);
+    assert.deepEqual(matchNames(result), ["connection__mcp-magnific--magnific__alpha"]);
+  }
+  assert.equal(fake.state.listCalls, 1, "eight concurrent readers share one tools/list");
+  assert.equal(fake.state.maxInFlight, 1, "the shared request does not overlap");
+});
+
+test("concurrent readers of two clients keep separate tools/list requests", async (t) => {
+  const fake = await startCoalesceServer(t);
+  fake.state.delayMs = 30;
+  const definition = defineMcpClientConnection({ url: fake.url, headers: { "x-key": "same" } });
+  const one = createMcpConnectionClient("mcp-magnific--magnific", definition);
+  const two = createMcpConnectionClient("mcp-magnific--magnific", definition);
+  const first = coalesceBroker(one);
+  const second = coalesceBroker(two);
+  t.after(() => {
+    rmSync(first.dir, { recursive: true, force: true });
+    rmSync(second.dir, { recursive: true, force: true });
+  });
+
+  const results = await Promise.all([
+    searchForAlpha(first.broker, grantFor(first.broker)),
+    searchForAlpha(second.broker, grantFor(second.broker)),
+  ]);
+
+  for (const result of results) {
+    assert.equal(result.isError, false);
+    assert.deepEqual(matchNames(result), ["connection__mcp-magnific--magnific__alpha"]);
+  }
+  assert.equal(fake.state.listCalls, 2, "each client sends its own tools/list");
+});
+
+test("a key changed while a tools/list is in flight gets its own request", async (t) => {
+  const fake = await startCoalesceServer(t);
+  fake.state.delayMs = 40;
+  let key = "first";
+  const client = createMcpConnectionClient(
+    "mcp-magnific--magnific",
+    defineMcpClientConnection({ url: fake.url, headers: { "x-key": () => key } }),
+  );
+  const { broker, dir } = coalesceBroker(client);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const grant = grantFor(broker);
+
+  const first = searchForAlpha(broker, grant);
+  await waitFor(() => fake.state.inFlight > 0);
+  key = "second";
+  const second = searchForAlpha(broker, grant);
+  const [a, b] = await Promise.all([first, second]);
+
+  assert.equal(a.isError, false);
+  assert.equal(b.isError, false);
+  assert.equal(fake.state.listCalls, 2, "the changed key is its own tools/list");
+  assert.deepEqual(
+    fake.state.listHeaders.map((headers) => headers["x-key"]),
+    ["first", "second"],
+  );
+});
+
+test("the shared tools/list reply is dated from its start, not from its answer", async (t) => {
+  const fake = await startCoalesceServer(t);
+  fake.state.delayMs = 60;
+  let now = 1_700_000_000_000;
+  const client = createMcpConnectionClient(
+    "mcp-magnific--magnific",
+    defineMcpClientConnection({ url: fake.url }),
+  );
+  const { broker, dir } = coalesceBroker(client);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const grant = grantFor(broker);
+
+  const clock = t.mock.method(Date, "now", () => now);
+  t.after(() => clock.mock.restore());
+
+  const first = searchForAlpha(broker, grant);
+  await waitFor(() => fake.state.inFlight > 0);
+  const second = searchForAlpha(broker, grant);
+  // The reply lands 60 ms later, so the cache is dated from the start, not from here.
+  now += 20_000;
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.isError, false);
+  assert.equal(b.isError, false);
+  // 20 s after the start, still inside the 30 s window: no new request.
+  now += 9_000;
+  await searchForAlpha(broker, grant);
+  assert.equal(fake.state.listCalls, 1, "still cached from the start of the shared request");
+  // 30 s after the start: the window is over, a new request is made.
+  now += 1_500;
+  await searchForAlpha(broker, grant);
+  assert.equal(fake.state.listCalls, 2, "the 30 s window counts from the start");
+});
+
+test("a lost session during a shared read opens a new one once for all readers", async (t) => {
+  const fake = await startCoalesceServer(t);
+  fake.state.delayMs = 30;
+  const client = createMcpConnectionClient(
+    "mcp-magnific--magnific",
+    defineMcpClientConnection({ url: fake.url }),
+  );
+  const { broker, dir } = coalesceBroker(client);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const grant = grantFor(broker);
+
+  // Open the session, then make the server forget it.
+  await searchForAlpha(broker, grant);
+  assert.equal(fake.state.listCalls, 1);
+
+  // Past the 30 s window, the server drops the session (404) and answers the next
+  // handshake with a new session id.
+  let now = Date.now();
+  const clock = t.mock.method(Date, "now", () => now);
+  t.after(() => clock.mock.restore());
+  now += 60_000;
+  fake.state.dropSession = true;
+  fake.state.sessionId = "s2";
+
+  // Two concurrent readers hit the lost session: each retries once in the fresh session and
+  // both see the catalog.
+  const results = await Promise.all([
+    searchForAlpha(broker, grant),
+    searchForAlpha(broker, grant),
+  ]);
+  for (const result of results) {
+    assert.equal(result.isError, false);
+    assert.deepEqual(matchNames(result), ["connection__mcp-magnific--magnific__alpha"]);
+  }
+  fake.state.dropSession = false;
+  assert.equal(fake.state.listSessionIds.at(-1), "s2", "the repeated read goes in the new session");
+});
+
+test("a 503 shared by waiting readers falls back to the old list, the next read recovers", async (t) => {
+  const fake = await startCoalesceServer(t);
+  fake.state.delayMs = 20;
+  const client = createMcpConnectionClient(
+    "mcp-magnific--magnific",
+    defineMcpClientConnection({ url: fake.url }),
+  );
+  const { broker, dir } = coalesceBroker(client);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Fill the cache with the old list.
+  const first = await searchForAlpha(broker, grantFor(broker));
+  assert.equal(first.isError, false);
+  assert.equal(fake.state.listCalls, 1);
+
+  // Past the 30 s window, the server answers 503 to the shared request.
+  let now = Date.now();
+  const clock = t.mock.method(Date, "now", () => now);
+  t.after(() => clock.mock.restore());
+  now += 60_000;
+  fake.state.failLists = 1;
+  fake.state.tools = [
+    { name: "alpha", description: "fresh", inputSchema: { type: "object", properties: {} } },
+  ];
+  const waiting = await Promise.all(
+    Array.from({ length: 8 }, () => searchForAlpha(broker, grantFor(broker))),
+  );
+  for (const result of waiting) {
+    assert.equal(result.isError, false);
+    assert.deepEqual(matchNames(result), ["connection__mcp-magnific--magnific__alpha"]);
+  }
+  assert.equal(fake.state.listCalls, 2, "the shared request failed once, not once per reader");
+
+  // The failed request left nothing in flight: the next read asks again and sees the recovery.
+  const recovered = await searchForAlpha(broker, grantFor(broker));
+  assert.equal(recovered.isError, false);
+  assert.equal(fake.state.listCalls, 3);
+  const tools = await client.listTools();
+  assert.equal(tools[0]?.description, "fresh");
+});
+
+test("tools/call is never folded into a tools/list request", async (t) => {
+  const fake = await startCoalesceServer(t);
+  fake.state.delayMs = 30;
+  const client = createMcpConnectionClient(
+    "mcp-magnific--magnific",
+    defineMcpClientConnection({ url: fake.url }),
+  );
+  const { broker, dir } = coalesceBroker(client);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const grant = grantFor(broker);
+
+  const list = searchForAlpha(broker, grant);
+  await waitFor(() => fake.state.inFlight > 0);
+  const call = broker.executeTool(grant, "connection_call", {
+    name: "connection__mcp-magnific--magnific__alpha",
+    arguments: {},
+  });
+  const [listed, called] = await Promise.all([list, call]);
+
+  assert.equal(listed.isError, false);
+  assert.equal(called.isError, false);
+  assert.equal(fake.state.callCalls, 1);
+  assert.equal(fake.state.listCalls, 1);
+});

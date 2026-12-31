@@ -67,9 +67,9 @@ interface ActiveTurnRuntime {
 
 const MAX_STORED_EVENTS = 400;
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
+function writeJsonAtomic(filePath: string, data: unknown, indent = 2): void {
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+  writeFileSync(tmp, JSON.stringify(data, null, indent), "utf8");
   renameSync(tmp, filePath);
 }
 
@@ -205,10 +205,11 @@ export class SessionManager {
     }
     const durableCompaction: SessionCompactionState = { ...record.compaction };
     delete durableCompaction.backgroundInFlight;
+    // Компактный JSON: файл переписывается на каждом шаге хода, отступы — лишние байты.
     writeJsonAtomic(this.sessionFile(record.id), {
       ...record,
       compaction: durableCompaction,
-    });
+    }, 0);
   }
 
   emitEvent(sessionId: string, event: MessageStreamEvent): void {

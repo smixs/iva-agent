@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import test, { type TestContext } from "node:test";
 import fc from "fast-check";
 import {
@@ -56,7 +56,14 @@ function postCommand(
     stdin = "",
   }: { result?: SendResult; stdin?: string } = {},
 ): PostContext {
-  const dir = mkdtempSync(join(tmpdir(), "iva-post-"));
+  // Positive media fixtures need a non-hidden real path even under ~/.local.
+  // The explicit .cache case below must still be rejected.
+  const temp = realpathSync(tmpdir());
+  const root =
+    sep === "/" && temp.split(sep).some((part) => part.startsWith("."))
+      ? realpathSync("/tmp")
+      : temp;
+  const dir = mkdtempSync(join(root, "iva-post-"));
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
   });

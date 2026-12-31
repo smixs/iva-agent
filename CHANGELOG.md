@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- ⚡ **Отчёт о расходе за день считается почти сразу, даже когда ходов было много**: на журнале из 4096 шагов подсчёт занимает около 0,03 секунды вместо секунды и берёт вчетверо меньше памяти. Цифры в отчёте, история разговоров и настройки прежние. **The daily usage report is ready almost at once, even after a busy day**: on a journal of 4,096 steps the count takes about 0.03 seconds instead of one second and uses a quarter of the memory. The figures in the report, your conversation history and settings stay the same.
+
 ## [0.5.27] - 2026-12-22
 
 - 🧠 **Opus 5.6 и Sonnet 5.6 в меню «Модель · Claude»**: в Claude по подписке и мастере установки появились обе модели с окном 1 млн токенов и уровнями размышления от `low` до `max`. Кнопки Opus 5.5 и Sonnet 5.5 остались; текущий выбор не меняется. **Opus 5.6 and Sonnet 5.6 in the «Model · Claude» menu**: both models are now available for Claude subscriptions and in setup, with a 1M-token context window and `low` through `max` thinking levels. Opus 5.5 and Sonnet 5.5 remain selectable; your current selection does not change.

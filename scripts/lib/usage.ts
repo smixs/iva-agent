@@ -179,30 +179,17 @@ export function parseWindow(arg?: string): UsageWindow {
 
 // Локальная дата YYYY-MM-DD в TZ пользователя (как transcript.ts/telegram.ts) — строковое
 // сравнение, не ловит naive-UTC-midnight баг.
-function localDate(ts: string | number, tz: string | undefined): string {
+function localFormatter(tz: string | undefined): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: resolveTimeZone(tz),
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(new Date(ts));
+  });
 }
 
-function inWindow(
-  entry: UsageRecord,
-  window: string,
-  now: number,
-  tz: string | undefined,
-): boolean {
-  const time = Date.parse(entry.ts);
-  if (Number.isNaN(time)) return false;
-  if (window === "today") return localDate(entry.ts, tz) === localDate(now, tz);
-  if (window === "month")
-    return (
-      localDate(entry.ts, tz).slice(0, 7) === localDate(now, tz).slice(0, 7)
-    );
-  if (window === "week") return time >= now - 7 * 86400000;
-  return true; // lifetime — by-model/by-source
+function localDate(ts: string | number, tz: string | undefined): string {
+  return localFormatter(tz).format(new Date(ts));
 }
 
 // Ход субагента пишется как "<ход родителя>#<субагент>" (agent/hooks/usage.ts): ключ
@@ -435,7 +422,20 @@ function summarizeWindow(
   now: number,
   tz: string | undefined,
 ): WindowSummary {
-  const matching = entries.filter((entry) => inWindow(entry, window, now, tz));
+  const formatter = localFormatter(tz);
+  const start = formatter.format(
+    new Date(window === "week" ? now - 7 * 86400000 : now),
+  );
+  const matching = entries.filter((entry) => {
+    const time = Date.parse(entry.ts);
+    if (Number.isNaN(time)) return false;
+    if (window === "week") return time >= now - 7 * 86400000;
+    if (window !== "today" && window !== "month") return true;
+    const day = formatter.format(new Date(entry.ts));
+    return window === "today"
+      ? day === start
+      : day.slice(0, 7) === start.slice(0, 7);
+  });
   const total = blank();
   const bySource = new Map<string, Accumulator>();
   const byModel = new Map<string, Accumulator>();
@@ -449,12 +449,8 @@ function summarizeWindow(
   // говорит датами, и «Today since сегодня» было бы шумом, а не предупреждением.
   const oldest = entries.find((entry) => !Number.isNaN(Date.parse(entry.ts)));
   const startsOn =
-    window === "today"
-      ? localDate(now, tz)
-      : window === "week"
-        ? localDate(now - 7 * 86400000, tz)
-        : `${localDate(now, tz).slice(0, 7)}-01`;
-  const oldestDate = oldest ? localDate(oldest.ts, tz) : null;
+    window === "today" || window === "week" ? start : `${start.slice(0, 7)}-01`;
+  const oldestDate = oldest ? formatter.format(new Date(oldest.ts)) : null;
   return {
     window: window as AggregateWindow,
     totals: finalize(total),
