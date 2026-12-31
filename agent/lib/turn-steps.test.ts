@@ -66,6 +66,26 @@ void test("turnSteps invalid fields fall back field by field", () => {
   assert.equal(lines.length, 3);
 });
 
+void test("a valid reminder ceiling moves runaway protection without changing the chat policy", () => {
+  const chat = turnStepPolicyFromSettings({}, "chat");
+  const defaults = turnStepPolicyFromSettings({}, "reminder");
+  const margin = defaults.coyoteSteps + defaults.runawayMarginSteps;
+  for (let reminder = 1; reminder <= 10_000; reminder++) {
+    const settings = { turnSteps: { ceilings: { reminder } } };
+    const policy = turnStepPolicyFromSettings(settings, "reminder");
+    assert.equal(policy.ceilingSteps, reminder);
+    assert.equal(runawayStepOf(policy), reminder + margin);
+    assert.deepEqual(turnStepPolicyFromSettings(settings, "chat"), chat);
+  }
+  for (const invalid of [0, 10_001]) {
+    const parsed = parseTurnSteps(
+      { turnSteps: { ceilings: { reminder: invalid } } },
+      () => {},
+    );
+    assert.equal(parsed.ceilings.reminder, defaults.ceilingSteps);
+  }
+});
+
 void test("core keeps an explicit legacy maxSteps ceiling hard, without coyote time", () => {
   const legacy = legacyTurnStepPolicy(2);
   assert.deepEqual(sanitizeTurnStepPolicy(legacy, {
