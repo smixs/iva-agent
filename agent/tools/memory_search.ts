@@ -33,6 +33,12 @@ const READ_CONCURRENCY = 32;
 // карточка может читаться одна, мелкие — по-прежнему до READ_CONCURRENCY за раз.
 const READ_BATCH_BYTES = 512 * 1024;
 
+// В V8 slice длинной строки может остаться видом на неё: маленький body в кэше тогда
+// удерживает весь исходный файл. Поэтому усечённый кусок копируем через Buffer —
+// после разбора сырой текст карточки действительно освобождается.
+const flatString = (value: string): string =>
+  Buffer.from(value, "utf8").toString("utf8");
+
 interface Doc {
   // КОНТРАКТ ПУТЕЙ: vault-relative, без ведущего "./" — ровно в таком виде путь уезжает
   // в hits[].file. read_file умеет резолвить такие пути от ASSISTANT_VAULT_DIR (см.
@@ -180,8 +186,8 @@ export async function loadDocs(scopeDirs: string[]): Promise<LoadedDocs> {
       path: rel,
       title: cardTitle(rel) || rel,
       meta,
-      body: parts.body.slice(0, 8000),
-      history: parts.history.slice(0, 8000),
+      body: flatString(parts.body.slice(0, 8000)),
+      history: flatString(parts.history.slice(0, 8000)),
       tags: fm.tags || "",
       status: (fm.status || "").toLowerCase(),
       confidence: (fm.confidence || "").toUpperCase(),
