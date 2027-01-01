@@ -6,6 +6,7 @@ import HeroChat from "./HeroChat.astro";
 import Reviews from "./Reviews.astro";
 import Willow from "./Willow.astro";
 import InstallCopied from "./InstallCopied.astro";
+import CloudIva from "./CloudIva.astro";
 import { homeCopy, rich, phrase, glue, type Lang } from "../lib/copy";
 import { sprite } from "../lib/services";
 import { wall } from "../lib/wall";
@@ -120,6 +121,7 @@ const schema = [
       </div>
     </div>
   </section>
+  <CloudIva lang={lang} as="band" />
   <section id="faq" class="section faq" aria-labelledby="faq-title">
     <span id="pricing" class="legacy-anchor" aria-hidden="true"></span>
     <span id="works" class="legacy-anchor" aria-hidden="true"></span>

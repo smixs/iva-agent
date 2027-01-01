@@ -2,6 +2,7 @@
 import "../styles/global.css";
 import Analytics from "../components/Analytics.astro";
 import Footer from "../components/Footer.astro";
+import CloudIva from "../components/CloudIva.astro";
 
 import type { Lang } from "../lib/copy";
 const {
@@ -144,8 +145,8 @@ const menu: [string, string][] = [
           <a href={href}>{name}</a>
         ))}
       </nav>
+      <CloudIva lang={lang} />
       <div class="header-actions">
-        <a class="cloud" href="https://cloud.iva-agent.com/" hreflang="ru">Iva Cloud</a>
         <a
           class="language"
           href={isRu ? enPath : ruPath}
@@ -188,7 +189,6 @@ const menu: [string, string][] = [
         {menu.map(([name, href]) => (
           <a href={href}><span>{name}</span></a>
         ))}
-        <a class="menu-github" href="https://github.com/smixs/iva-agent"><span>GitHub</span></a>
       </div>
       <div class="mobile-nav-footer">
         <span>{isRu ? "Язык" : "Language"}</span>

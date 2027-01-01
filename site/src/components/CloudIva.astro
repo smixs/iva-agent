@@ -1,0 +1,69 @@
+---
+// The other Iva: Iva Cloud runs without a server of one's own. Her face is the cloud, so she is
+// told apart at a glance. `tag` stands in the header of every page, `band` under the install steps.
+const { lang = "en", as = "tag" } = Astro.props as { lang?: string; as?: "tag" | "band" };
+const ru = lang === "ru";
+const href = "https://cloud.iva-agent.com/";
+---
+
+{as === "tag" ? (
+  <a class="cloud-tag" href={href} hreflang="ru">
+    <img src="/brand/cloud.svg" alt="" width="52" height="52" decoding="async" />
+    <span>
+      <b>Iva Cloud</b>
+      <small>{ru ? "работает без сервера" : "no server needed"}<span class="cloud-more">{ru ? ", сразу в Telegram" : ", right in Telegram"}</span></small>
+    </span>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+  </a>
+) : (
+  <section id="cloud" class="cloud-band" aria-labelledby="cloud-title">
+    <div class="section cloud-in">
+      <div>
+        <h2 id="cloud-title">{ru ? "Нет своего сервера? Есть Iva Cloud" : "No server? There is Iva Cloud"}</h2>
+        <p>{ru ? "Она уже запущена в облаке: откройте Telegram и пользуйтесь, ставить ничего не нужно. Сейчас идёт закрытая бета, она бесплатна." : "She already runs in the cloud: open Telegram and start, nothing to install. The closed beta is free and speaks Russian."}</p>
+        <a class="button" href={href} hreflang="ru">{ru ? "Открыть Iva Cloud" : "Open Iva Cloud"}</a>
+      </div>
+      <img src="/brand/cloud-wave.svg" alt="" width="1680" height="1560" loading="lazy" decoding="async" />
+    </div>
+  </section>
+)}
+
+<style>
+  .cloud-tag { position:relative; display:flex; align-items:center; gap:9px; min-height:48px; padding:5px 12px 5px 8px; border-radius:14px; background:#2f6fd0; line-height:1.2; white-space:nowrap; transition:background-color 160ms ease; }
+  /* Any header link turns blue under the pointer; on this blue it stays white. */
+  :global(.header) .cloud-tag, :global(.header) .cloud-tag:hover { color:#fff; }
+  .cloud-tag img { flex:none; width:52px; height:52px; margin:-14px 0 -4px; transform-origin:50% 100%; }
+  .cloud-tag b { display:block; font-size:15px; font-weight:var(--w-strong); }
+  .cloud-tag small { display:block; font-size:12px; font-weight:400; }
+  .cloud-more { display:none; }
+  .cloud-tag svg { flex:none; width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round; }
+  .cloud-tag:active { background:#2559ab; }
+  @media (hover:hover) and (pointer:fine) {
+    .cloud-tag:hover { background:#2a63bd; }
+    .cloud-tag:hover img { animation:cloud-hop 420ms cubic-bezier(.3, .7, .4, 1.5); }
+  }
+  @keyframes cloud-hop { 30% { transform:scale(1.08, .9); } 62% { transform:translateY(-7px) scale(.97, 1.05); } }
+
+  .cloud-band { position:relative; overflow:hidden; color:#fff; background:linear-gradient(#2f6fd0, #3573d2 60%, #7fb2f3); }
+  .cloud-band::after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:64px; background:var(--canvas, #fbfcf8); -webkit-mask:url("/brand/cloud-bank.svg") left bottom / auto 100% repeat-x; mask:url("/brand/cloud-bank.svg") left bottom / auto 100% repeat-x; }
+  .cloud-in { display:grid; grid-template-columns:minmax(0, 1fr) 380px; align-items:end; gap:48px; padding-block:72px 0; }
+  .cloud-in > div { padding-bottom:132px; }
+  .cloud-in h2 { max-width:14em; color:#fff; text-wrap:balance; }
+  .cloud-in p { max-width:34em; margin:18px 0 28px; }
+  .cloud-in img { width:100%; height:auto; margin-bottom:-4px; }
+
+  @media (max-width:1240px) and (min-width:961px) {
+    .cloud-tag small, .cloud-tag svg { display:none; }
+  }
+  @media (max-width:960px) {
+    /* A phone has no room beside the logo: the tag takes its own row, whole and with more words. */
+    .cloud-tag { order:5; flex:1 0 100%; margin:10px 0 4px; padding-right:14px; }
+    .cloud-tag > span { flex:1; }
+    .cloud-more { display:inline; }
+    .cloud-in { grid-template-columns:minmax(0, 1fr); gap:0; padding-block:48px 0; }
+    .cloud-in > div { padding-bottom:12px; }
+    .cloud-in img { width:min(280px, 72vw); margin:0 auto 6px; }
+  }
+  @media (max-width:374px) { .cloud-more { display:none; } }
+  @media (prefers-reduced-motion:reduce) { .cloud-tag:hover img { animation:none; } }
+</style>
