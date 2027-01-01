@@ -13,27 +13,16 @@ const phrases = {
   ru: `Установи мне Иву, инструкция: ${INSTALL_URL}`,
 };
 
-void test("install.txt pins every link to an existing file in the current or next patch release", () => {
-  const { version } = JSON.parse(read("package.json")) as { version: string };
-  // A beta prerelease (0.5.6-beta.1) already names its coming release.
-  const [core = "", prerelease] = version.split("-");
-  const [major, minor, patch] = core.split(".").map(Number);
-  const unreleased = /^## (?:\[Unreleased\]|Unreleased)$/mu.test(
-    read("CHANGELOG.md"),
-  );
-  const tags = [`v${core}`];
-  if (prerelease === undefined && unreleased)
-    tags.push(`v${major}.${minor}.${patch + 1}`);
-  const links = read("docs/install.txt").match(/https?:\/\/[^\s<>]+/gu) ?? [];
+// main holds releases only (ADR-0018), so the file never names a version and never goes stale on the site.
+void test("install.txt links to existing files of the current release and names no version", () => {
+  const text = read("docs/install.txt");
+  assert.doesNotMatch(text, /\d+\.\d+/u);
+  const links = text.match(/https?:\/\/[^\s<>]+/gu) ?? [];
   assert.ok(links.length > 0);
+  const prefix = "https://raw.githubusercontent.com/smixs/iva-agent/main/";
   for (const link of links) {
-    const url = new URL(link);
-    assert.equal(url.origin, "https://raw.githubusercontent.com");
-    const prefix = tags
-      .map((tag) => `/smixs/iva-agent/${tag}/`)
-      .find((candidate) => url.pathname.startsWith(candidate));
-    assert.ok(prefix, `${link} must use ${tags.join(" or ")}`);
-    const path = url.pathname.slice(prefix.length);
+    assert.ok(link.startsWith(prefix), link);
+    const path = link.slice(prefix.length);
     assert.ok(resolve(ROOT, path).startsWith(ROOT));
     assert.ok(existsSync(join(ROOT, path)), `missing ${path}`);
   }

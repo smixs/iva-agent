@@ -15,16 +15,6 @@ export const pluginUrl = (lang: Lang, name: string) =>
 export const categoryName = (lang: Lang, id: string) =>
   categories.find((category) => category.id === id)?.[lang] ?? id;
 
-/** The address of the plugin's files at the commit people install. */
-export function sourceUrl(plugin: Plugin): string {
-  const [, repository, folder] =
-    /^(https:\/\/github\.com\/[^/]+\/[^/]+)(?:\/tree\/[^/]+\/(.+))?$/.exec(
-      plugin.repository,
-    ) ?? [];
-  if (!repository) return plugin.repository;
-  return `${repository}/tree/${plugin.commit}${folder ? "/" + folder : ""}`;
-}
-
 export const labels = {
   en: {
     title: "Plugins for Iva",
@@ -53,7 +43,6 @@ export const labels = {
     copied: "Copied",
     author: "Author",
     repository: "Repository",
-    version: "Version",
     runs: "What it starts",
     keys: "Keys",
     noKeys: "None needed",
@@ -91,7 +80,6 @@ export const labels = {
     copied: "Скопировано",
     author: "Автор",
     repository: "Репозиторий",
-    version: "Версия",
     runs: "Что запускает",
     keys: "Ключи",
     noKeys: "Не нужны",

@@ -4,7 +4,7 @@
 import Base from "../layouts/Base.astro";
 import Plug from "./Plug.astro";
 import type { Lang } from "../lib/copy";
-import { categoryName, labels, pluginUrl, pluginsUrl, sourceUrl, type Plugin } from "../lib/plugins";
+import { categoryName, labels, pluginUrl, pluginsUrl, type Plugin } from "../lib/plugins";
 import { breadcrumbs, clip, pageTitle, SITE } from "../lib/seo";
 const { lang, plugin } = Astro.props as { lang: Lang; plugin: Plugin };
 const t = labels[lang];
@@ -24,7 +24,6 @@ const schema = [
     name: plugin.title,
     description: plugin.summary[lang],
     url: SITE + pluginUrl(lang, plugin.name),
-    softwareVersion: plugin.version,
     applicationCategory: "UtilitiesApplication",
     operatingSystem: "Ubuntu, Debian, macOS",
     isAccessibleForFree: true,
@@ -80,7 +79,6 @@ const schema = [
       <div><dt>{t.runs}</dt><dd>{plugin.runs[lang]}</dd></div>
       <div><dt>{t.keys}</dt><dd>{plugin.keys.length ? plugin.keys.map((key) => <code>{key}</code>) : t.noKeys}</dd></div>
       <div><dt>{t.network}</dt><dd>{plugin.network.length ? plugin.network.join(", ") : t.noNetwork}</dd></div>
-      <div><dt>{t.version}</dt><dd>{plugin.version} · <a href={sourceUrl(plugin)}><code>{plugin.commit.slice(0, 12)}</code></a></dd></div>
       <div><dt>{t.repository}</dt><dd><a href={plugin.repository}>{plugin.repository.replace("https://github.com/", "").replace(/\/tree\/[^/]+/, "")}</a></dd></div>
     </dl>
     <a class="back" href={pluginsUrl(lang)}>← {t.back}</a>
