@@ -319,8 +319,16 @@ code {
 .header .github svg {
   fill: currentColor;
 }
+/* The way to the other Iva is on screen at every width, never inside the menu. */
+.header .cloud {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  white-space: nowrap;
+}
 .mobile-toggle,
-.mobile-nav {
+.mobile-nav,
+.mobile-nav .menu-github {
   display: none;
 }
 .hero {
@@ -2087,5 +2095,26 @@ section[tabindex="-1"]:focus {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* The narrowest phones have no room for five things in the header: GitHub moves into the menu. */
+@media (max-width: 389px) {
+  .header .github {
+    display: none;
+  }
+  .header .cloud {
+    margin-right: 8px;
+  }
+  .mobile-nav .menu-github {
+    display: flex;
+  }
+}
+@media (max-width: 340px) {
+  .logo .full-logo {
+    display: none;
+  }
+  .mobile-mark {
+    display: block;
   }
 }

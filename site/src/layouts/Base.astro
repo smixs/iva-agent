@@ -145,6 +145,7 @@ const menu: [string, string][] = [
         ))}
       </nav>
       <div class="header-actions">
+        <a class="cloud" href="https://cloud.iva-agent.com/" hreflang="ru">Iva Cloud</a>
         <a
           class="language"
           href={isRu ? enPath : ruPath}
@@ -187,6 +188,7 @@ const menu: [string, string][] = [
         {menu.map(([name, href]) => (
           <a href={href}><span>{name}</span></a>
         ))}
+        <a class="menu-github" href="https://github.com/smixs/iva-agent"><span>GitHub</span></a>
       </div>
       <div class="mobile-nav-footer">
         <span>{isRu ? "Язык" : "Language"}</span>
