@@ -1,15 +1,7 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registration promises. */
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  chmodSync,
-  mkdtempSync,
-  writeFileSync,
-  readFileSync,
-  existsSync,
-  statSync,
-  rmSync,
-} from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -666,67 +658,6 @@ test("voice: список из .env на экране экранирован и 
   assert.ok(line.includes("a\\<b>\\*c\\*"), line);
   assert.ok(line.length < 400, `${line.length}`);
   assert.match(line, /… \(81\)\.$/);
-});
-
-// ── 3. gws: валидация shape client_secret.json (bad JSON / неверная форма / успех 0600) ──
-test("gws.gwsjson: bad JSON и неверная форма отвергаются, валидный секрет пишется 0600", async () => {
-  const home = tempDir("iva-home-");
-  const prevHome = process.env.HOME;
-  process.env.HOME = home; // до импорта — SECRET_PATH возьмёт этот homedir
-  const gws = (await import("./gws.ts")).default as unknown as Screen;
-  const h = makeCtx({ lang: "ru", screens: { gws } });
-  const st = newState({
-    screen: "gws",
-    awaitText: { kind: "gwsjson", secret: true, data: {} },
-  });
-  h.st = st;
-  const fakeMsg = (id: number) => ({ chat: { id: 10 }, message_id: id });
-
-  // Невалидный JSON → повтор-приглашение, awaitText не снят, файла нет.
-  await gws.texts?.gwsjson("не json {", fakeMsg(1), st, h.ctx);
-  assert.ok(st.awaitText, "awaitText сохранён после битого JSON");
-  assert.match(st._last?.text ?? "", /файла клиента Google/u);
-  assert.doesNotMatch(st._last?.text ?? "", /client_secret|\.json/u);
-
-  // JSON-примитив синтаксически валиден, но не проходит отдельную проверку формы.
-  await gws.texts?.gwsjson("null", fakeMsg(2), st, h.ctx);
-  assert.ok(st.awaitText, "awaitText сохранён после JSON-примитива");
-  assert.match(st._last?.text ?? "", /не файл клиента Google/u);
-
-  // Валидный JSON, но не client_secret (нет installed/web с client_id).
-  await gws.texts?.gwsjson(JSON.stringify({ foo: 1 }), fakeMsg(3), st, h.ctx);
-  assert.ok(st.awaitText, "awaitText сохранён после неверной формы");
-  assert.match(st._last?.text ?? "", /не файл клиента Google/u);
-
-  // Корректный client_secret.json (Desktop app: installed + client_id).
-  const secret = JSON.stringify({
-    installed: {
-      client_id: "abc.apps.googleusercontent.com",
-      client_secret: "shhh",
-      redirect_uris: ["http://localhost"],
-    },
-  });
-  await gws.texts?.gwsjson(secret, fakeMsg(4), st, h.ctx);
-  assert.equal(st.awaitText, null, "awaitText снят при успехе");
-  const path = join(home, ".config/gws/client_secret.json");
-  assert.ok(existsSync(path), "client_secret.json записан");
-  assert.equal(statSync(path).mode & 0o777, 0o600, "права 0600");
-  assert.equal(readFileSync(path, "utf8"), secret);
-
-  chmodSync(path, 0o644);
-  const replacement = JSON.stringify({
-    installed: { client_id: "replacement.apps.googleusercontent.com" },
-  });
-  st.awaitText = { kind: "gwsjson", secret: true, data: {} };
-  await gws.texts?.gwsjson(replacement, fakeMsg(5), st, h.ctx);
-  assert.equal(readFileSync(path, "utf8"), replacement);
-  assert.equal(
-    statSync(path).mode & 0o777,
-    0o600,
-    "replacement restores strict mode before publishing",
-  );
-
-  process.env.HOME = prevHome;
 });
 
 test("repair 17: search selection, key fallback, restart outcomes and deferred apply", async (t) => {

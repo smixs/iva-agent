@@ -277,6 +277,11 @@ export function button(
   return `<tg-button type="callback_data"${styled} data="${attribute(callbackData)}">${text}</tg-button>` as unknown as RichButton;
 }
 
+/** Кнопка-ссылка: открывает страницу в браузере владельца. */
+export function urlButton(text: string, url: string): RichButton {
+  return `<tg-button type="url" url="${attribute(url)}">${text}</tg-button>` as unknown as RichButton;
+}
+
 /** Ряд равноправных кнопок (до 8): только там, где у каждой нет своего пояснения. */
 export function buttonRow(buttons: readonly string[]): string {
   return `<tg-button-row>${buttons.join("")}</tg-button-row>`;

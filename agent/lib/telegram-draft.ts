@@ -15,7 +15,11 @@ import {
 } from "./outbox.ts";
 import { scanOutbound } from "./security-gate.ts";
 import { traceOutboundGate, traceWithScope } from "./trace.ts";
-import { NONE_MARKER, SILENT_MARKER } from "eve/core/turn-outcome";
+import {
+  CONFETTI_MARKER,
+  NONE_MARKER,
+  SILENT_MARKER,
+} from "eve/core/turn-outcome";
 import { parseTelegramDelivery } from "./telegram-delivery.ts";
 import { splitWidgets } from "./telegram-widget.ts";
 import { tr } from "./i18n.ts";
@@ -113,9 +117,13 @@ export function draftText(text: string, complete: boolean): string {
   const start = text.lastIndexOf("<");
   if (
     start >= 0 &&
-    [NONE_MARKER, SILENT_MARKER, "<tg-button", "<tg-button-row"].some((marker) =>
-      marker.startsWith(text.slice(start)),
-    )
+    [
+      CONFETTI_MARKER,
+      NONE_MARKER,
+      SILENT_MARKER,
+      "<tg-button",
+      "<tg-button-row",
+    ].some((marker) => marker.startsWith(text.slice(start)))
   )
     text = text.slice(0, start);
   if (text.length > 3500) {

@@ -3,9 +3,8 @@
 // рендере; общая userbot-проба systemd/HTTP/Telethon НЕ ждётся синхронно — сначала
 // заглушка «…», затем async-edit по завершении. Так единственный getUpdates-цикл моста не
 // блокируется дольше ~1.5с.
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { readEnvValues } from "../env-file.ts";
 import { catalogProvider } from "../model-catalog.ts";
 import { modelSummary, compactNumber } from "../model-summary.ts";
@@ -17,6 +16,7 @@ import {
   type UserbotHealth,
 } from "../userbot-health.ts";
 import { button, escapeRichText, menuBackLine } from "../telegram-buttons.ts";
+import { googleConnected, onOldGoogle } from "./gws-auth.ts";
 
 const PARENT = "gsys";
 
@@ -106,7 +106,7 @@ function fastFields(env: Env, ctx: MenuContext) {
     searchProv,
     hasKey: Boolean(searchCat && env[searchCat.keyVar]),
     lang: ctx.getLang(),
-    gws: existsSync(join(homedir(), ".config/gws/client_secret.json")),
+    gws: googleConnected() || onOldGoogle(),
     usage: usageToday(ctx.deps.dataDir, env.ASSISTANT_TIMEZONE, ctx.tr),
   };
 }

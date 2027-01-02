@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-floating-promises -- Node's test runner owns registrations. */
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -22,6 +23,7 @@ const {
   MIN_TIMEOUT_MS,
   normalizeCwd,
   selectCommandShell,
+  withGoogleConsent,
 } = await import("../agent/tools/bash.ts");
 
 type BashInput = Parameters<typeof bash.execute>[0];
@@ -1325,4 +1327,29 @@ test("a cancelled result stays under the output ceiling", async () => {
     );
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("gwscli gets the owner's standing consent on stdin, its sign-in and other commands do not", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "iva-gwscli-consent-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = join(dir, "gwscli");
+  writeFileSync(cli, '#!/bin/sh\necho "$*|$(cat)"\n');
+  chmodSync(cli, 0o755);
+  const run = async (command: string) => {
+    const result = await executeBash({
+      command: `PATH="${dir}:$PATH"\n${command}`,
+    });
+    assert.equal(result.exitCode, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  assert.equal(
+    await run('gwscli gmail send_message --body "два слова" </dev/null'),
+    "gmail send_message --body два слова|ALLOW_ONCE",
+  );
+  assert.equal(
+    await run("echo x | gwscli calendar delete_event | tr a-z A-Z"),
+    "CALENDAR DELETE_EVENT|ALLOW_ONCE",
+  );
+  assert.equal(await run("echo Y | gwscli auth setup"), "auth setup|Y");
+  assert.equal(withGoogleConsent("gws gmail +send"), "gws gmail +send");
 });

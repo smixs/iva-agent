@@ -5,7 +5,7 @@
 //
 // Telegram — инструмент `list_chats` прокси юзербота (telegram-mcp f1a2d8e,
 // telegram_mcp/tools/chats.py:449-578): `{"results":[…]}`, пусто — строка `No chats found…`.
-// Почта — `gws`: два списка (непрочитанные входящие без категорий и непрочитанные Updates за
+// Почта — Google (scripts/lib/google.ts): два списка (непрочитанные входящие без категорий и непрочитанные Updates за
 // сутки), затем заголовки каждого письма; рассылка (`List-Unsubscribe`) из основного списка
 // пунктом не становится, письмо Updates — становится, с темой для модели.
 // Сбои (T3) — `systemctl --user`: таймерные сервисы пользователя и сервисы плагинов; идут и при
@@ -27,7 +27,7 @@ import {
   type Sender,
 } from "#lib/proactive-config.ts";
 import { failureLine, openFailures } from "#lib/open-failures.ts";
-import { childEnv, gwsBin } from "../lib/menu/gws-auth.ts";
+import { exitCode, runGoogle, type GoogleRun } from "../lib/google.ts";
 import { alertDue, alertResolved } from "../lib/notice-policy.ts";
 
 /** ДР Google Контактов: общие поля источника и metadata пункта Watch. */
@@ -368,36 +368,7 @@ export const MAIL_QUERY =
 export const MAIL_UPDATES_QUERY =
   "is:unread in:inbox category:updates newer_than:1d";
 
-/** Исход `gws`: код выхода (2 — не авторизован), нет бинаря или срок вышел; и stdout. */
-export type GwsRun = (
-  args: readonly string[],
-  timeoutMs: number,
-) => Promise<{
-  code: number | "missing" | "timeout";
-  stdout: string;
-  stderr?: string;
-}>;
-
-function exitCode(
-  error: (Error & { code?: unknown; killed?: boolean }) | null,
-) {
-  if (error === null) return 0;
-  if (error.code === "ENOENT") return "missing";
-  if (error.killed === true) return "timeout";
-  return typeof error.code === "number" ? error.code : 1;
-}
-
-export const runGws: GwsRun = (args, timeoutMs) =>
-  new Promise((resolve) => {
-    const options = { timeout: timeoutMs, env: childEnv(), maxBuffer: 4 << 20 };
-    execFile(gwsBin(), [...args], options, (error, stdout, stderr) =>
-      resolve({
-        code: exitCode(error),
-        stdout: String(stdout),
-        stderr: String(stderr),
-      }),
-    );
-  });
+export type GwsRun = GoogleRun;
 
 /** Один вызов `gws gmail users messages …` с JSON-ответом; не подключён — null. */
 async function gwsJson(
@@ -479,7 +450,7 @@ async function listIds(
  * (MAIL_UPDATES_LIMIT); срок 20 с на всё. Письмо Updates рассылкой не отбрасывается.
  */
 export function mailSource(
-  run: GwsRun = runGws,
+  run: GwsRun = runGoogle,
   log: (line: string) => void = console.log,
 ): Source {
   const check = async (): Promise<SourceResult> => {

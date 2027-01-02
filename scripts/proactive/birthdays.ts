@@ -7,7 +7,8 @@ import {
   BIRTHDAY_TIMEOUT_MS,
 } from "#lib/proactive-config.ts";
 import { addDaysToDate, zonedParts, zonedToUtcMs } from "#lib/zoned-time.ts";
-import { runGws, type Birthday, type GwsRun, type Source } from "./precheck.ts";
+import { runGoogle } from "../lib/google.ts";
+import type { Birthday, GwsRun, Source } from "./precheck.ts";
 
 const BIRTHDAY_KEY_PREFIX = "birthday:contact:";
 
@@ -159,7 +160,7 @@ async function birthdayPage(
 export async function readBirthdays(
   now: number,
   timeZone: string,
-  run: GwsRun = runGws,
+  run: GwsRun = runGoogle,
 ): Promise<Birthdays> {
   const { today, params } = windowOf(now, timeZone);
   const deadline = Date.now() + BIRTHDAY_TIMEOUT_MS;

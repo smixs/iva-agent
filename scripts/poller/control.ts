@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { TELEGRAM_COMPACT_ROUTE } from "#lib/telegram-compact-route.ts";
 import { localChannelUrl } from "#lib/telegram-cancel-route.ts";
 import { botCommands, helpText, startText, tr } from "#lib/i18n.ts";
@@ -60,7 +61,14 @@ import {
   SECRET,
   log,
 } from "./config.ts";
-import { downloadTelegramFile, edit, reply, sc, tg } from "./transport.ts";
+import {
+  downloadTelegramFile,
+  edit,
+  reply,
+  sc,
+  sendPictureScreen,
+  tg,
+} from "./transport.ts";
 import { chatKey } from "./offset.ts";
 import {
   performScopedReset,
@@ -445,6 +453,8 @@ const menu = createMenu({
     root: ROOT,
     sc,
     reply,
+    sendStep: (chatId: number, image: string, markdown: string) =>
+      sendPictureScreen(chatId, join(ROOT, "assets/google", image), markdown),
     // Синтетическая дистилляция делит acceptance, пейсинг и уборку failed-ingress
     // с обычной прямой доставкой, но намеренно не проходит busy-time FIFO.
     deliver: (update) =>
@@ -525,7 +535,7 @@ function awaitedInput(pending: PendingFlow): AwaitText | null {
   return isAwaitText(pending.awaitText) ? pending.awaitText : null;
 }
 
-// Файл принимает только экран меню, чей промпт умеет файл (client_secret gws).
+// Файл принимает только экран меню, чей промпт умеет файл (ключ Google).
 function acceptsSecretFile(
   pending: PendingFlow,
   awaited: AwaitText | null,
@@ -547,7 +557,7 @@ function isOversizedSecretFile(document: TelegramDocument): boolean {
 
 // A non-text message arrived while a menu/wizard awaits a SECRET (the caller gates this to
 // secret/file-capable states — a non-secret interview attachment falls through to eve untouched).
-// It must never reach eve. For a file-capable prompt (gws client_secret) a document is captured;
+// It must never reach eve. For a file-capable prompt (the Google key) a document is captured;
 // crucially the message is DELETED FIRST, before the download, so the secret doesn't linger in the
 // chat for the download's duration. Anything else is deleted with a clear ack telling the user how
 // to send it. Always returns true (the update is consumed, not delivered).
@@ -628,8 +638,8 @@ async function rejectAttachment(
 function attachmentHint(awaited: AwaitText | null): string {
   return awaited?.file
     ? tr(
-        "Send the Google client file as text or attach the file itself — not a photo.",
-        "Пришли файл клиента Google текстом или прикрепи сам файл — не фото.",
+        "Send the Google key file itself or its contents as text — not a photo.",
+        "Пришли сам файл ключа Google или его содержимое текстом — не фото.",
       )
     : tr("Send it as text, please.", "Пришли это, пожалуйста, текстом.");
 }
@@ -1230,7 +1240,7 @@ async function abandonPendingInput({ pending }: PendingInput) {
   return UNCLAIMED;
 }
 
-// Menu screens own their capture (interview / key intake / gws JSON / ubcred).
+// Menu screens own their capture (interview / key intake / Google key / ubcred).
 // e.message never contains a secret value.
 function captureMenuText({ msg, pending }: PendingInput) {
   return settleLogged(menu.onText(msg, pending), "menu capture error:", true);

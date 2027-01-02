@@ -213,6 +213,7 @@ export async function main(
   entryUrl = import.meta.url,
   check: () => ReturnType<typeof runDailyUpdateCheck> = runDailyUpdateCheck,
   call: () => Promise<void> = () => rollCall(ROOT, process.env),
+  offerSwitch: () => Promise<void> = () => googleSwitch(ROOT, process.env),
 ): Promise<void> {
   if (!isEntrypoint(entryUrl)) return;
   try {
@@ -231,6 +232,32 @@ export async function main(
   // After the check and whatever it said: the roll call neither waits on the check nor
   // changes how the check ended (ADR-0031).
   await call();
+  await offerSwitch();
+}
+
+/** Раз в неделю до 1 февраля 2027: владельцу с прежним подключением Google — предложение перейти. */
+export async function googleSwitch(
+  root: string,
+  env: UpdateEnvironment,
+  send: typeof sendUpdateOffer = sendUpdateOffer,
+): Promise<void> {
+  const token = String(env.TELEGRAM_BOT_TOKEN ?? "").trim();
+  const chatId = notificationChat(env);
+  if (!token || !chatId) return;
+  try {
+    // Внутри вызова: проверка обновлений обязана подниматься и без authored tree.
+    const { offerGoogleSwitch } = await import("./lib/google-switch.ts");
+    const sent = await offerGoogleSwitch(
+      dataDir(root, env),
+      await noticeLang(env),
+      (text) => send({ token, chatId, offer: { text, actions: "" } }),
+    );
+    if (sent) console.log("Google switch offered");
+  } catch (error) {
+    console.error(
+      `Google switch offer failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 /**

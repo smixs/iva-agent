@@ -222,6 +222,10 @@ IVA_NVM_INSTALLER
     if [ "$IVA_TEST_FAIL_ARTIFACT_DOWNLOAD" = "$artifact" ]; then exit 22; fi
     printf 'synthetic npm package\n' >"$out"
     ;;
+  *dl.google.com/workspace-cli/*)
+    if [ "$IVA_TEST_FAIL_ARTIFACT_DOWNLOAD" = gwscli ]; then exit 22; fi
+    printf '#!/bin/sh\necho "gwscli 1.0.24"\nexit \${IVA_TEST_GWSCLI_EXIT:-0}\n' >"$out"
+    ;;
   *google-workspace-cli-*-unknown-linux-musl.tar.gz)
     if [ "$IVA_TEST_FAIL_ARTIFACT_DOWNLOAD" = musl ]; then exit 22; fi
     mkdir -p "$TMPDIR/musl"
@@ -2825,6 +2829,54 @@ for (const env of gwsRepairFailures) {
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stdout + result.stderr, /Google.*unavailable/u);
     assert.deepEqual(leftovers(world.tmp), []);
+  });
+}
+
+for (const [arch, platform] of [
+  ["aarch64", "linux_arm64"],
+  ["x86_64", "linux"],
+]) {
+  void test(`updater GWS also installs the official Google CLI on ${arch}`, (t) => {
+    const world = createWorld(t);
+    const prefix = join(world.home, "prefix with spaces");
+    const result = world.run({
+      args: ["--update-gws", prefix],
+      env: { IVA_TEST_ARCH: arch },
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(
+      world
+        .calls()
+        .includes(`https://dl.google.com/workspace-cli/${platform}/gwscli`),
+    );
+    assert.match(
+      readFileSync(join(prefix, "bin/gwscli"), "utf8"),
+      /gwscli 1\.0\.24/u,
+    );
+  });
+}
+
+const gwscliFailures: Array<Record<string, string>> = [
+  { IVA_TEST_FAIL_ARTIFACT_DOWNLOAD: "gwscli" },
+  { IVA_TEST_GWSCLI_EXIT: "1" },
+];
+for (const env of gwscliFailures) {
+  void test(`a failed official Google CLI keeps the working one and still updates gws: ${JSON.stringify(env)}`, (t) => {
+    const world = createWorld(t);
+    const bin = join(world.home, ".local/bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "gwscli"), "working", { mode: 0o755 });
+    const result = world.run({
+      args: ["--update-gws", join(world.home, ".local")],
+      env,
+    });
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.equal(readFileSync(join(bin, "gwscli"), "utf8"), "working");
+    assert.deepEqual(
+      readdirSync(bin).filter((name) => name.startsWith(".gwscli")),
+      [],
+    );
+    assert.match(world.calls(), /npm i -g --prefix/u);
   });
 }
 

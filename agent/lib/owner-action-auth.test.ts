@@ -547,6 +547,46 @@ test("classifyBashCommandForOwnerAction enforces gws gmail writes and distinguis
   assert.deepEqual(plain, { kind: "read", untrustedRead: false });
 });
 
+test("classifyBashCommandForOwnerAction reads gwscli the way it reads gws", () => {
+  const write = (command: string) => {
+    const result = classifyBashCommandForOwnerAction(command);
+    assert.equal(result.kind, "write", command);
+    return result.kind === "write" ? result : assert.fail();
+  };
+  const send = write(
+    'gwscli gmail send_message --to Alice@Example.com --subject "Update" --body "Hello"',
+  );
+  assert.deepEqual(
+    [send.action, send.target, send.payloadText],
+    ["mail:send", "alice@example.com", "Hello"],
+  );
+  const two = write(
+    'gwscli gmail send_message --to a@b.com --to c@d.com --subject "S" --body "B"',
+  );
+  const other = write(
+    'gwscli gmail send_message --to x@y.com --to c@d.com --subject "S" --body "B"',
+  );
+  assert.equal(two.target, null);
+  assert.notDeepEqual(two.subject, other.subject);
+  assert.equal(
+    write('~/.local/bin/gwscli gmail reply --messageId=Msg-42 --body "Done"').action,
+    "mail:reply",
+  );
+  assert.equal(
+    write("gwscli gmail forward --messageId=m1 --to=a@b.com").action,
+    "mail:send",
+  );
+  for (const read of ["search_threads --query=x", "get_thread --threadId=1", "get_message --messageId=1"])
+    assert.deepEqual(classifyBashCommandForOwnerAction(`gwscli gmail ${read}`), {
+      kind: "read",
+      untrustedRead: true,
+    });
+  assert.deepEqual(classifyBashCommandForOwnerAction("gwscli calendar list_events"), {
+    kind: "read",
+    untrustedRead: false,
+  });
+});
+
 test("canonicalOperationSubject and deriveOperationKey distinguish objects and stay stable across firing windows", () => {
   const reply11 = canonicalOperationSubject("telegram:reply", {
     chat_id: "@alice",

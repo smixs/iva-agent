@@ -27,6 +27,7 @@ import {
 } from "../../agent/lib/outbox.ts";
 import { traceOutbox, type TraceScope } from "../../agent/lib/trace.ts";
 import {
+  confettiOnce,
   parseTelegramDelivery,
   telegramSendDidNotConnect,
   telegramSendNetworkCode,
@@ -359,10 +360,11 @@ export async function sendTelegramHtml(
   messageIds?: readonly number[];
 }> {
   await loadOutboundPluginMounts();
-  const { text, silent } =
+  const { text, silent, confetti } =
     typeof md === "string"
       ? parseTelegramDelivery(md)
-      : { text: md, silent: false };
+      : { text: md, silent: false, confetti: false };
+  const effect = confettiOnce(confetti, chat);
   const messageIds: number[] = [];
   const sendPost = poster(bot, retryTransient, {
     fetchImpl,
@@ -373,7 +375,7 @@ export async function sendTelegramHtml(
   const transport = messageTransport(
     chat,
     async (method, body) => {
-      const ack = await sendPost(method, body);
+      const ack = await sendPost(method, { ...body, ...effect() });
       if (ack.ok && ack.messageId !== undefined) {
         messageIds.push(ack.messageId);
         const origin = trace?.source;

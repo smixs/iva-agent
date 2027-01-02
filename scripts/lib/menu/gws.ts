@@ -1,218 +1,356 @@
-// Экран «Google» (gws) меню (/menu → 🔗). Подключение Google Workspace CLI `gws`.
-// Источник правды по шагам/кодам — agent/skills/google-workspace.md (коды выхода gws:
-// 0 ок · 1 ошибка API · 2 НЕ авторизован · 3 неверные аргументы; проверка подключения —
-// `gws gmail +triage`). Проба execFile ограничена 1.5с и кэшируется на 60с (единственный
-// getUpdates-цикл моста нельзя блокировать дольше).
+// Экран «Google» меню (/menu → 🔗): подключение официального `gwscli` в два шага.
 //
-// client_secret.json — секрет: принимаем текстом только в личке (сообщение удаляет движок,
-// secret:true), содержимое НЕ печатаем/не логируем; пишем файл 0600.
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { execFile } from "node:child_process";
-import { join } from "node:path";
+// Шаг 1 — владелец создаёт ключ на одной странице Google и присылает файл. Шаг 2 — входит по
+// ссылке и присылает адрес страницы, на которой остановился браузер. Остальное делает код:
+// ключ, ссылка, обмен кода, проверка сервисов. Тот же путь ведёт с прежнего `gws`: он работает,
+// пока новый вход не проверен, и его файлы остаются плагинам.
+//
+// Файл ключа и адрес с кодом — секреты: сообщения удаляет движок (secret:true), содержимое не
+// печатаем и не логируем. Ссылка готовится до полуминуты, а getUpdates-цикл моста один, поэтому
+// всё долгое идёт фоном (`st.gwsWork`), а продолжение сверяет, что его ещё ждут (`st.gwsRun`).
 import { randomUUID } from "node:crypto";
-import { writeFileAtomic } from "#lib/fs-atomic.ts";
 import {
   handScreenFailure,
-  screenHandedText,
   wakeOnScreenFailure,
 } from "#lib/agent-wake-store.ts";
 import {
+  dropGoogle,
+  extractCallbackQuery,
+  googleConnected,
+  hasGoogleClient,
+  onOldGoogle,
+  relayCode,
+  saveGoogleClient,
+  signedIn,
   startAuth,
   stopAuth,
-  GWS_DIR,
-  relayCode,
-  extractCallbackQuery,
-  gwsBin,
-  childEnv,
-  AUTH_SERVICES,
 } from "./gws-auth.ts";
-import { button, menuBackLine } from "../telegram-buttons.ts";
+import { checkGoogle, type GoogleCheck } from "../google.ts";
+import { celebrate } from "../confetti.ts";
+import { button, menuBackLine, urlButton } from "../telegram-buttons.ts";
 import type { AwaitText } from "../tg-flow.ts";
 
 const SID = "gws";
 const PARENT = "gcon";
-const SECRET_PATH = join(GWS_DIR, "client_secret.json");
-const TOKEN_PATHS = ["token_cache.json", "credentials.enc"].map((file) =>
-  join(GWS_DIR, file),
-);
-const hasConnectionFiles = () =>
-  existsSync(SECRET_PATH) || TOKEN_PATHS.some((file) => existsSync(file));
-const CACHE_TTL_MS = 60_000;
-const SCOPES = AUTH_SERVICES.split(",").join(", ");
-type AuthStatus = "missing" | "unauth" | "ok";
+
+/** Одна страница Google: проект, все API, ключ для ИИ-агента; срока в 7 дней у него нет. */
+const KEY_PAGE =
+  "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true";
+
 type GwsAuth = { pid: number; port: number };
 type MenuState = {
   chatId: number;
   awaitText: AwaitText | null;
+  msgId?: number | null;
   gwsAuth?: GwsAuth | null;
   gwsConfirm?: { action: "replace" | "disconnect"; id: string } | null;
+  gwsRun?: string | null;
+  gwsWork?: Promise<void>;
 };
 type MenuContext = {
   tr: (english: string, russian: string) => string;
+  tg?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   show: (state: MenuState, screen: string) => Promise<void>;
   flows: {
     screen: (state: MenuState, text: string) => Promise<void>;
+    get?: (chatId: number, userId: string) => unknown;
+    touch?: (state: MenuState) => void;
+    start?: (
+      chatId: number,
+      userId: string,
+      flow: string,
+      extra: Record<string, unknown>,
+    ) => MenuState;
+  };
+  deps?: {
+    /** Картинка шага с текстом и кнопками; нет файла или отказ — null, шаг уйдёт текстом. */
+    sendStep?: (
+      chatId: number,
+      image: string,
+      markdown: string,
+    ) => Promise<number | null>;
   };
 };
-type ClientSecret = {
-  installed?: { client_id?: unknown };
-  web?: { client_id?: unknown };
-};
-let cache: { at: number; status: AuthStatus | null } = { at: 0, status: null };
+
+/** Когда чат в последний раз нажал эту кнопку в сообщении Ивы. */
+const opened = new Map<string, number>();
+const DOUBLE_TAP_MS = 10_000;
 
 const isPrivate = (st: MenuState) => Number(st.chatId) > 0;
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
-
+const tap = (step: string) => `iva_menu:${SID}:do:${step}`;
 const cancelLine = (ctx: MenuContext) =>
   button(ctx.tr("Cancel", "Отмена"), `iva_menu:${SID}:o`, "danger");
-const connectLine = (ctx: MenuContext) =>
-  button(
-    ctx.tr("Connect", "Подключить"),
-    `iva_menu:${SID}:do:connect`,
-    "success",
-  );
-const checkLine = (ctx: MenuContext) =>
-  button(ctx.tr("Check again", "Проверить"), `iva_menu:${SID}:do:check`);
+const againLine = (ctx: MenuContext) =>
+  button(ctx.tr("Sign in again", "Войти ещё раз"), tap("connect"), "success");
+const startLine = (ctx: MenuContext, label?: string) =>
+  button(label ?? ctx.tr("Start", "Начать"), tap("start"), "success");
+const names = (items: GoogleCheck["ok"], ctx: MenuContext) =>
+  items.map((item) => ctx.tr(item.en, item.ru)).join(", ");
 
-// Проба авторизации. Возвращает "missing" (нет бинаря gws), "unauth" (код 2) или "ok".
-// Неавторизованный gws выходит с кодом 2 сразу (без сети); авторизованный `+triage` может
-// не уложиться в 1.5с — таймаут трактуем как «похоже, подключено» (код != 2).
-function probeAuth(): Promise<AuthStatus> {
-  return new Promise((resolve: (status: AuthStatus) => void) => {
-    execFile(
-      gwsBin(),
-      ["gmail", "+triage"],
-      { timeout: 1500, encoding: "utf8", env: childEnv() },
-      (err) => {
-        if (err && err.code === "ENOENT") return resolve("missing");
-        const code = typeof err?.code === "number" ? err.code : err ? 1 : 0;
-        resolve(code === 2 ? "unauth" : "ok");
-      },
-    );
-  });
+function homeScreen(ctx: MenuContext): string[] {
+  const T = ctx.tr;
+  if (googleConnected())
+    return [
+      T(
+        "✅ Connected through Google's official system: mail, calendar, Drive, Docs, Sheets, Slides, tasks and contacts.",
+        "✅ Подключён через официальную систему Google: почта, календарь, Диск, Документы, Таблицы, Презентации, задачи и контакты.",
+      ),
+      button(T("Check", "Проверить"), tap("check")),
+      button(T("Sign in again", "Войти ещё раз"), tap("connect")),
+      button(T("Replace the key", "Заменить ключ"), tap("replace")),
+      button(T("Disconnect", "Отключить"), tap("disconnect"), "danger"),
+    ];
+  if (onOldGoogle())
+    return [
+      T(
+        "Google is moving AI agents to its new official connection on February 1. Switching takes two steps and a couple of minutes. The current connection keeps working until the new one is checked.",
+        "С 1 февраля Google переводит ИИ-агентов на новое официальное подключение. Переключиться - два шага, пара минут. Пока новое не проверено, работает прежнее.",
+      ),
+      startLine(ctx, T("Switch", "Переключить")),
+      ...(hasGoogleClient() ? [againLine(ctx)] : []),
+      button(T("Disconnect", "Отключить"), tap("disconnect"), "danger"),
+    ];
+  if (hasGoogleClient())
+    return [
+      T(
+        "The key is saved. One step left: sign in to Google.",
+        "Ключ сохранён. Остался один шаг: войти в Google.",
+      ),
+      button(T("Sign in", "Войти"), tap("connect"), "success"),
+      button(T("Replace the key", "Заменить ключ"), tap("replace")),
+      button(T("Disconnect", "Отключить"), tap("disconnect"), "danger"),
+    ];
+  return [
+    T(
+      "I'll work with your mail, calendar, Drive and tasks. Connecting takes two steps and a couple of minutes, easiest on a computer. After that I send mail and change your calendar and files without asking each time.",
+      "Буду работать с твоей почтой, календарём, Диском и задачами. Подключить - два шага, пара минут, удобнее с компьютера. Дальше письма, календарь и файлы - без подтверждений на каждый раз.",
+    ),
+    startLine(ctx),
+  ];
 }
 
-async function authStatus() {
-  if (cache.status && Date.now() - cache.at < CACHE_TTL_MS) return cache.status;
-  const status = await probeAuth();
-  cache = { at: Date.now(), status };
-  return status;
-}
-
-const invalidate = () => (cache = { at: 0, status: null });
-
-async function resetClient(
+/** Шаг с картинкой: текст и кнопки под ней. Картинка не ушла — тот же текст экраном. */
+async function showStep(
   st: MenuState,
   ctx: MenuContext,
-  replacement?: string,
+  image: string,
+  text: string,
 ) {
-  st.gwsAuth = null;
-  invalidate();
-  try {
-    stopAuth();
-    for (const file of TOKEN_PATHS) await rm(file, { force: true });
-    if (replacement)
-      await writeFileAtomic(SECRET_PATH, replacement, { mode: 0o600 });
-    else await rm(SECRET_PATH, { force: true });
-    return true;
-  } catch (error) {
-    wakeOnScreenFailure("menu: Google Workspace", error, {
-      step: "removing the gws tokens or writing client_secret.json",
-    });
-    await ctx.flows.screen(
-      st,
-      `${screenHandedText(ctx.tr)}\n\n${cancelLine(ctx)}`,
-    );
-    return false;
-  }
+  const sent = await ctx.deps?.sendStep?.(st.chatId, image, text);
+  if (sent) st.msgId = sent;
+  else await ctx.flows.screen(st, text);
+  ctx.flows.touch?.(st);
 }
 
-function instructions(ctx: MenuContext) {
+function askForKey(st: MenuState, ctx: MenuContext, confirmed = false) {
   const T = ctx.tr;
-  const text = [
-    `# ${T("🔗 Google Workspace", "🔗 Google Workspace")}`,
-    T(
-      "No OAuth client yet. In a browser on your computer:",
-      "OAuth-клиента ещё нет. В браузере на компьютере:",
-    ),
-    T(
-      "1) At console.cloud.google.com, create or select a project.\n2) Google Auth Platform → Audience → External. In Testing, add yourself to Test users. Access expires after 7 days. To avoid weekly sign-ins, choose Publish app → In production.\n3) Create an OAuth client of type Desktop app and download the JSON.",
-      "1) На console.cloud.google.com создай или выбери проект.\n2) Google Auth Platform → Audience → External. В режиме Testing добавь себя в Test users. Доступ истечёт через 7 дней. Чтобы не входить каждую неделю, нажми Publish app и проверь статус In production.\n3) Создай OAuth-клиент типа Desktop app и скачай JSON.",
-    ),
-    T(
-      "Tap «Send client JSON» before sending the file in a private chat.",
-      "Нажми «Прислать client JSON», затем отправь файл в личном чате.",
-    ),
-    button(
-      T("Send client JSON", "Прислать client JSON"),
-      `iva_menu:${SID}:do:secret`,
-    ),
-    menuBackLine(ctx, PARENT),
-  ].join("\n\n");
-  return { text };
+  st.awaitText = {
+    kind: "gwsjson",
+    secret: true,
+    file: true,
+    ...(confirmed ? { data: { confirmed } } : {}),
+  };
+  return showStep(
+    st,
+    ctx,
+    "step-1.png",
+    [
+      `**${T("Step 1 of 2", "Шаг 1 из 2")}**`,
+      T(
+        "1. Open the page and sign in to your Google.\n2. Tick I agree.\n3. Press Continue.\n4. Press Download JSON and send me the file. I'll delete the message at once.",
+        "1. Открой страницу и войди в свой Google.\n2. Поставь галочку I agree.\n3. Нажми Continue («Продолжить»).\n4. Нажми Download JSON («Скачать JSON») и пришли мне этот файл. Сообщение сразу удалю.",
+      ),
+      urlButton(T("Open the Google page", "Открыть страницу Google"), KEY_PAGE),
+      cancelLine(ctx),
+    ].join("\n\n"),
+  );
 }
 
-export default {
+async function askForAddress(st: MenuState, ctx: MenuContext, url: string) {
+  const T = ctx.tr;
+  st.awaitText = { kind: "gwsauthcode", secret: true };
+  ctx.flows.touch?.(st);
+  await ctx.flows.screen(
+    st,
+    [
+      `**${T("Step 2 of 2", "Шаг 2 из 2")}**`,
+      T(
+        "1. Press the button below and pick the same Google account.\n2. Press Select all at the top of the list, then Continue at the bottom.\n3. The last page won't open, and that's fine. Copy its whole address from the address bar and send it to me.",
+        "1. Нажми кнопку ниже и выбери тот же аккаунт Google.\n2. Нажми Select all («Выбрать все») вверху списка, потом Continue («Продолжить») внизу.\n3. Последняя страница не откроется, так и должно быть. Скопируй её адрес целиком из адресной строки и пришли мне.",
+      ),
+      T(
+        "The button works for five minutes. Once you're in, I send mail and change your calendar and files without asking each time.",
+        "Кнопка работает пять минут. После входа отправляю письма, меняю календарь и файлы без подтверждений на каждый раз.",
+      ),
+      urlButton(T("Sign in to Google", "Войти в Google"), url),
+      cancelLine(ctx),
+    ].join("\n\n"),
+  );
+}
+
+/** Сбой на сервере разбирает агент (ADR-0040); владельцу — обещание и кнопка. */
+function handOver(st: MenuState, ctx: MenuContext, what: string, step: string) {
+  st.awaitText = null;
+  st.gwsAuth = null;
+  return ctx.flows.screen(
+    st,
+    [
+      handScreenFailure("menu: Google sign-in", what, ctx.tr, { step }),
+      againLine(ctx),
+      menuBackLine(ctx, PARENT),
+    ].join("\n\n"),
+  );
+}
+
+/** Долгая работа мимо цикла моста. `current()` ложно, когда владелец ушёл или начал заново. */
+function inBackground(
+  st: MenuState,
+  ctx: MenuContext,
+  work: (current: () => boolean) => Promise<unknown>,
+) {
+  const run = randomUUID();
+  st.gwsRun = run;
+  const userId = (st as { userId?: string }).userId ?? "";
+  const current = () =>
+    st.gwsRun === run &&
+    (!ctx.flows.get || ctx.flows.get(st.chatId, userId) === st);
+  st.gwsWork = work(current).then(
+    () => undefined,
+    async (error: unknown) => {
+      if (current())
+        await handOver(st, ctx, String(error), "connecting Google").catch(
+          () => undefined,
+        );
+    },
+  );
+}
+
+async function openSignIn(
+  st: MenuState,
+  ctx: MenuContext,
+  current: () => boolean,
+) {
+  const challenge = await startAuth();
+  if (!current()) {
+    if (challenge) stopAuth(challenge.pid);
+    return;
+  }
+  if (!challenge)
+    return handOver(
+      st,
+      ctx,
+      "gwscli auth login printed no sign-in link",
+      "starting the Google sign-in",
+    );
+  st.gwsAuth = { pid: challenge.pid, port: challenge.port };
+  await askForAddress(st, ctx, challenge.url);
+}
+
+async function finish(st: MenuState, ctx: MenuContext, switched: boolean) {
+  const T = ctx.tr;
+  const { ok, failed } = await checkGoogle();
+  if (ok.length === 0) {
+    // Ни один сервис не ответил: вход снимаем, и прежнее подключение остаётся рабочим.
+    await dropGoogle({ client: false });
+    return handOver(
+      st,
+      ctx,
+      failed.map((item) => item.reason).join("; "),
+      "reading mail, calendar, Drive and tasks after the sign-in",
+    );
+  }
+  if (failed.length > 0) {
+    wakeOnScreenFailure(
+      "menu: Google sign-in",
+      failed.map((item) => item.reason).join("; "),
+      { step: "reading every Google service after the sign-in" },
+    );
+    return ctx.flows.screen(
+      st,
+      [
+        T(
+          `Connected: ${names(ok, ctx)}. Still closed: ${names(failed, ctx)}. Most likely a box stayed empty on the Google page: sign in again and press Select all.`,
+          `Подключила: ${names(ok, ctx)}. Не открылось: ${names(failed, ctx)}. Скорее всего, на странице Google осталась пустая галочка: войди ещё раз и нажми Select all.`,
+        ),
+        againLine(ctx),
+        menuBackLine(ctx, PARENT),
+      ].join("\n\n"),
+    );
+  }
+  await ctx.flows.screen(
+    st,
+    `${T("✅ Google is connected.", "✅ Google подключён.")}\n\n${menuBackLine(ctx, PARENT)}`,
+  );
+  if (ctx.tg)
+    await celebrate(
+      ctx.tg,
+      st.chatId,
+      [
+        `**${T("🎉 Hooray, it all worked!", "🎉 Ура, всё получилось!")}**`,
+        switched
+          ? T(
+              "We now work through Google's new official system. I've checked mail, calendar, Drive and tasks.",
+              "Теперь мы работаем на новой официальной системе Google. Почту, календарь, Диск и задачи проверила.",
+            )
+          : T(
+              "Google is connected through its official system. I've checked mail, calendar, Drive and tasks.",
+              "Google подключён через его официальную систему. Почту, календарь, Диск и задачи проверила.",
+            ),
+        T(
+          "I won't ask for confirmations. Just tell me what to do.",
+          "Подтверждений спрашивать не буду. Просто говори, что сделать.",
+        ),
+      ].join("\n\n"),
+    );
+}
+
+const preparing = (ctx: MenuContext) =>
+  ctx.tr(
+    "⏳ Preparing the sign-in link. Takes up to half a minute.",
+    "⏳ Готовлю ссылку для входа. Это до полуминуты.",
+  );
+
+const STARTERS = new Set(["start", "connect", "check"]);
+
+const screen = {
   parent: PARENT,
 
-  async render(st: MenuState, ctx: MenuContext) {
-    const T = ctx.tr;
-    // Возврат на экран (отмена, «Назад») с незавершённой авторизацией: awaitText уже снят
-    // движком, код принять некому — приберём процесс и лог, а не оставим их висеть.
+  render(st: MenuState, ctx: MenuContext) {
+    // Возврат на экран (отмена, «Назад») посреди входа: ответ принять уже некому — гасим процесс.
     st.gwsConfirm = null;
+    st.gwsRun = null;
     if (st.gwsAuth && st.awaitText?.kind !== "gwsauthcode") {
       stopAuth(st.gwsAuth.pid);
       st.gwsAuth = null;
     }
-    if (!existsSync(SECRET_PATH)) return instructions(ctx);
-
-    const status = await authStatus();
-    const head = `# ${T("🔗 Google Workspace", "🔗 Google Workspace")}`;
-
-    const lines = [head];
-    if (status === "missing") {
-      // Нет программы gws на сервере — это дело Ивы, не владельца: причина — агенту (W1897),
-      // экран без текста сбоя; повторные открытия держит дроссель экрана.
-      lines.push(
-        handScreenFailure(
-          "menu: Google Workspace",
-          `the gws CLI is not on this server (looked for ${gwsBin()})`,
-          T,
-          { step: "probing gws for the Google screen" },
-        ),
-      );
-    } else if (status === "unauth") {
-      lines.push(
-        T(
-          "The Google client file is in place. One step left: tap «Connect» and sign in.",
-          "Файл клиента Google на месте. Остался один шаг: нажми «Подключить» и войди.",
-        ),
-        connectLine(ctx),
-      );
-    } else {
-      // A working token may predate some scopes. Reconnect requests all of them.
-      lines.push(
-        T(`✅ Connected: ${SCOPES}.`, `✅ Подключён: ${SCOPES}.`),
-        button(T("Reconnect", "Переподключить"), `iva_menu:${SID}:do:connect`),
-      );
-    }
     const text = [
-      ...lines,
-      checkLine(ctx),
-      button(
-        T("Replace client JSON", "Заменить client JSON"),
-        `iva_menu:${SID}:do:replace`,
-      ),
-      button(
-        T("Disconnect", "Отключить"),
-        `iva_menu:${SID}:do:disconnect`,
-        "danger",
-      ),
+      `# ${ctx.tr("🔗 Google", "🔗 Google")}`,
+      ...homeScreen(ctx),
       menuBackLine(ctx, PARENT),
     ].join("\n\n");
-    return { text };
+    return Promise.resolve({ text });
+  },
+
+  /** Кнопка из сообщения Ивы (предложение переключиться, ответ агента) или после рестарта моста. */
+  async recover(
+    verb: string,
+    args: string[],
+    event: { chatId: number; userId: string; messageId: number },
+    ctx: MenuContext,
+  ) {
+    if (verb !== "do" || !STARTERS.has(args[0]) || !ctx.flows.start)
+      return undefined;
+    // Чат ответил не сразу, и кнопку нажали дважды: второе нажатие не шлёт шаг ещё раз.
+    const tapped = `${event.chatId}:${args[0]}`;
+    if (Date.now() - (opened.get(tapped) ?? 0) < DOUBLE_TAP_MS) return true;
+    opened.set(tapped, Date.now());
+    // Своё сообщение: предложение остаётся в чате как было, шаги идут ниже.
+    const st = ctx.flows.start(event.chatId, event.userId, "menu", {
+      screen: SID,
+      page: 0,
+    });
+    await screen.on(verb, args, st, ctx);
+    return true;
   },
 
   async on(verb: string, args: string[], st: MenuState, ctx: MenuContext) {
@@ -222,31 +360,38 @@ export default {
     const pending = st.gwsConfirm;
     st.gwsConfirm = null;
     st.awaitText = null;
-    if (
-      step === "replace" ||
-      step === "disconnect" ||
-      (step === "secret" && hasConnectionFiles())
-    ) {
-      const disconnect = step === "disconnect";
+    st.gwsRun = null;
+    if (!isPrivate(st))
+      return ctx.flows.screen(
+        st,
+        `${T(
+          "The Google key is a secret. Open a private chat with me and continue there.",
+          "Ключ Google - секрет. Открой личный чат со мной и продолжи там.",
+        )}\n\n${menuBackLine(ctx, PARENT)}`,
+      );
+    // Старое предложение переключиться нажали уже после перехода.
+    if (step === "start" && googleConnected()) return ctx.show(st, SID);
+    if (step === "start") return askForKey(st, ctx);
+    if (step === "replace" || step === "disconnect") {
       const id = randomUUID();
-      st.gwsConfirm = { action: disconnect ? "disconnect" : "replace", id };
+      st.gwsConfirm = { action: step, id };
       return ctx.flows.screen(
         st,
         [
-          disconnect
+          step === "disconnect"
             ? T(
-                "Disconnect Google? I'll delete the client JSON and saved tokens on this server. This won't revoke access in Google.",
-                "Отключить Google? Удалю client JSON и токены с этого сервера. Доступ в самом Google останется.",
+                "Disconnect Google? I'll delete the key and the sign-in from this server.",
+                "Отключить Google? Удалю ключ и вход с этого сервера.",
               )
             : T(
-                "Replace the Google client? Once you send valid JSON, I'll clear the saved tokens. You'll need to sign in again.",
-                "Заменить клиент Google? Когда пришлёшь корректный JSON, удалю старые токены. Понадобится войти заново.",
+                "Replace the Google key? Once you send the new file, the current sign-in ends and you sign in again.",
+                "Заменить ключ Google? Когда пришлёшь новый файл, текущий вход закончится и надо будет войти заново.",
               ),
           button(
-            disconnect
+            step === "disconnect"
               ? T("Yes, disconnect", "Да, отключить")
               : T("Yes, replace", "Да, заменить"),
-            `iva_menu:${SID}:do:confirm:${id}`,
+            tap(`confirm:${id}`),
             "danger",
           ),
           cancelLine(ctx),
@@ -255,146 +400,97 @@ export default {
     }
     if (step === "confirm") {
       if (!pending || pending.id !== args[1]) return ctx.show(st, SID);
-      if (pending.action === "disconnect") {
-        if (await resetClient(st, ctx)) return ctx.show(st, SID);
-        return;
-      }
-    }
-    if (step === "secret" || step === "confirm") {
-      if (!isPrivate(st)) {
-        st.awaitText = null;
-        return ctx.flows.screen(
-          st,
-          `${ctx.tr(
-            "The Google client file is a secret — open a private chat and send it there.",
-            "Файл клиента Google — секрет. Открой личный чат и пришли его там.",
-          )}\n\n${menuBackLine(ctx, PARENT)}`,
-        );
-      }
-      st.awaitText = {
-        kind: "gwsjson",
-        secret: true,
-        data: { initial: step === "secret" },
-        file: true,
-      };
-      return ctx.flows.screen(
-        st,
-        [
-          `# ${ctx.tr("🔑 Google client secret", "🔑 Google client secret")}`,
-          ctx.tr(
-            "Send the Google client file you downloaded in Google Cloud — either paste its contents as text, or attach the file itself. I'll delete the message right away and store it securely.",
-            "Пришли файл клиента Google, который скачал в Google Cloud: вставь его содержимое текстом ИЛИ прикрепи сам файл. Сообщение сразу удалю, файл сохраню безопасно.",
-          ),
-          cancelLine(ctx),
-        ].join("\n\n"),
-      );
-    }
-
-    if (step === "connect") {
+      if (pending.action === "replace") return askForKey(st, ctx, true);
       st.gwsAuth = null;
-      const challenge = await startAuth();
-      if (!challenge) {
-        st.awaitText = null;
-        // Вход gws не запустился — причина на сервере, её разбирает агент (W1897/W1900).
-        return ctx.flows.screen(
+      await dropGoogle({ client: true });
+      return ctx.show(st, SID);
+    }
+    if (step === "connect") {
+      if (!hasGoogleClient()) return askForKey(st, ctx);
+      st.gwsAuth = null;
+      await ctx.flows.screen(st, preparing(ctx));
+      return inBackground(st, ctx, (current) => openSignIn(st, ctx, current));
+    }
+    if (step === "check" && googleConnected()) {
+      await ctx.flows.screen(st, T("⏳ Checking…", "⏳ Проверяю…"));
+      return inBackground(st, ctx, async (current) => {
+        const { ok, failed } = await checkGoogle();
+        if (!current()) return;
+        await ctx.flows.screen(
           st,
           [
-            `# ${T("🔗 Google Workspace", "🔗 Google Workspace")}`,
-            handScreenFailure(
-              "menu: Google Workspace sign-in",
-              `gws auth login did not start (${gwsBin()})`,
-              T,
-              { step: "starting the gws sign-in for «Connect»" },
-            ),
+            failed.length === 0
+              ? T(
+                  `✅ All working: ${names(ok, ctx)}.`,
+                  `✅ Всё работает: ${names(ok, ctx)}.`,
+                )
+              : T(
+                  `Not answering: ${names(failed, ctx)}. Sign in again and press Select all.`,
+                  `Не отвечает: ${names(failed, ctx)}. Войди ещё раз и нажми Select all.`,
+                ),
+            ...(failed.length === 0 ? [] : [againLine(ctx)]),
             menuBackLine(ctx, PARENT),
           ].join("\n\n"),
         );
-      }
-      st.gwsAuth = { pid: challenge.pid, port: challenge.port };
-      // secret:true — движок удалит сообщение с одноразовым code из чата после приёма.
-      st.awaitText = { kind: "gwsauthcode", secret: true };
-      const text = [
-        `# ${T("🔗 Connecting Google", "🔗 Подключение Google")}`,
-        T(
-          "1) Open this link, pick your account and approve access:",
-          "1) Открой ссылку, выбери аккаунт и подтверди доступ:",
-        ),
-        challenge.url,
-        T(
-          "2) Your browser will jump to a http://localhost:… page that WON'T load — that's expected. Copy the WHOLE URL from the address bar and paste it back here.",
-          "2) Браузер перекинет на страницу http://localhost:… — она НЕ загрузится, это нормально. Скопируй ВЕСЬ URL из адресной строки и пришли сюда.",
-        ),
-        cancelLine(ctx),
-      ].join("\n\n");
-      return ctx.flows.screen(st, text);
-    }
-
-    if (step === "check") {
-      invalidate();
-      // Re-rendering the same status yields an identical message → Telegram "not modified" → the
-      // tap looks like it did nothing. Flash a transient "checking…" first so the re-render always
-      // differs and the result is visibly refreshed.
-      await ctx.flows.screen(st, ctx.tr("⏳ Checking…", "⏳ Проверяю…"));
-      return ctx.show(st, SID);
+      });
     }
     return ctx.show(st, SID);
   },
 
   texts: {
-    // Приём client_secret.json текстом. Сообщение уже удалено движком (secret:true).
-    // Содержимое НЕ логируем/не печатаем в чат ни при каком исходе; файл пишем 0600.
+    // Файл ключа. Сообщение уже удалено движком; содержимое не логируем и не печатаем.
     async gwsjson(
       text: unknown,
       _msg: unknown,
       st: MenuState,
       ctx: MenuContext,
     ) {
+      const T = ctx.tr;
       const raw = String(text).trim();
-      let parsed: unknown;
+      let client: { client_id?: unknown; client_secret?: unknown } | undefined;
       try {
-        parsed = JSON.parse(raw);
+        client = (JSON.parse(raw) as { installed?: typeof client } | null)
+          ?.installed;
       } catch {
+        client = undefined;
+      }
+      if (
+        typeof client?.client_id !== "string" ||
+        !client.client_id ||
+        typeof client.client_secret !== "string"
+      )
         return ctx.flows.screen(
           st,
-          `${ctx.tr(
-            "Send the whole contents of the Google client file as text, or cancel.",
-            "Пришли всё содержимое файла клиента Google текстом или отмени.",
-          )}\n\n${cancelLine(ctx)}`,
+          [
+            T(
+              "That's not the Google key. I need the file the page gives you after Download JSON; its name starts with client_secret.",
+              "Это не ключ Google. Нужен файл, который страница отдаёт по кнопке Download JSON, его имя начинается с client_secret.",
+            ),
+            urlButton(
+              T("Open the Google page", "Открыть страницу Google"),
+              KEY_PAGE,
+            ),
+            cancelLine(ctx),
+          ].join("\n\n"),
         );
-      }
-      // Форма client_secret.json: корневой ключ installed (Desktop app) или web, с client_id.
-      const candidate = parsed as ClientSecret | null | undefined;
-      const node = candidate?.installed || candidate?.web;
-      if (!node || typeof node.client_id !== "string" || !node.client_id) {
-        return ctx.flows.screen(
-          st,
-          `${ctx.tr(
-            "That is not a Google client file: I need the OAuth client of type Desktop app from Google Cloud. Send it again or cancel.",
-            "Это не файл клиента Google: нужен OAuth-клиент типа Desktop app из Google Cloud. Пришли его ещё раз или отмени.",
-          )}\n\n${cancelLine(ctx)}`,
-        );
-      }
-      const initial = st.awaitText?.data?.initial;
+      const confirmed = st.awaitText?.data?.confirmed === true;
       st.awaitText = null;
-      // A second setup may have finished while the user was downloading the file.
-      if (initial && hasConnectionFiles()) return ctx.show(st, SID);
-      if (!(await resetClient(st, ctx, raw))) return;
-      return ctx.flows.screen(
+      st.gwsAuth = null;
+      // Google подключили в другом окне, пока это ждало файл: без подтверждения не заменяем.
+      if (googleConnected() && !confirmed) return ctx.show(st, SID);
+      await ctx.flows.screen(
         st,
-        [
-          ctx.tr(
-            "Saved. Now tap «Connect» to log in.",
-            "Сохранил. Теперь нажми «Подключить» для входа.",
-          ),
-          connectLine(ctx),
-          menuBackLine(ctx, PARENT),
-        ].join("\n\n"),
+        `${T("✅ Got the key.", "✅ Ключ получила.")}\n\n${preparing(ctx)}`,
       );
+      inBackground(st, ctx, async (current) => {
+        if (!(await saveGoogleClient(raw)))
+          throw new Error("gwscli auth setup refused the client file");
+        if (current()) await openSignIn(st, ctx, current);
+      });
     },
 
-    // Приём redirect-URL из браузера после согласия Google. Достаём callback-запрос (в нём code)
-    // и локально проигрываем его на loopback-слушателе gws на сервере → gws завершает обмен и
-    // сохраняет токен. code одноразовый — сам URL/код не логируем и в чат не печатаем.
+    // Адрес страницы после согласия: в нём одноразовый код. Проигрываем запрос на слушателе
+    // gwscli на этом сервере, он меняет код на вход. Адрес не логируем и в чат не печатаем.
     async gwsauthcode(
       text: string,
       _msg: unknown,
@@ -402,76 +498,41 @@ export default {
       ctx: MenuContext,
     ) {
       const T = ctx.tr;
-      const auth = st.gwsAuth;
-      if (!auth?.port) {
-        st.awaitText = null;
-        return ctx.flows.screen(
-          st,
-          [
-            T(
-              "That login session expired. Tap «Connect» to start over.",
-              "Сессия входа истекла. Нажми «Подключить», чтобы начать заново.",
-            ),
-            connectLine(ctx),
-            menuBackLine(ctx, PARENT),
-          ].join("\n\n"),
-        );
-      }
       const query = extractCallbackQuery(text);
-      if (!query) {
+      if (!query)
         return ctx.flows.screen(
           st,
           `${T(
-            "Paste the whole redirect URL from the address bar, or cancel.",
-            "Пришли ВЕСЬ redirect-URL из адресной строки или отмени.",
+            "I need the whole address of the last page. It starts with http://127.0.0.1 and has code= inside.",
+            "Нужен адрес последней страницы целиком. Он начинается с http://127.0.0.1, внутри есть code=.",
           )}\n\n${cancelLine(ctx)}`,
         );
-      }
+      const auth = st.gwsAuth;
       st.awaitText = null;
       st.gwsAuth = null;
-      // The pasted message is gone (secret) and relay+probe takes a couple of seconds — a brief
-      // working indicator makes the process feel under control before the final status lands.
-      await ctx.flows.screen(st, T("⏳ Working…", "⏳ Работаю…"));
-      const relay = await relayCode(auth.port, query);
-      // На успехе gws ещё меняет код на токен. Маркер и лог снимет обработчик exit.
-      if (!relay.ok) {
-        stopAuth(auth.pid);
-        return ctx.flows.screen(
-          st,
-          [
-            T(
-              "The login window has closed. Tap «Connect» and sign in again.",
-              "Окно входа закрылось. Нажми «Подключить» и войди ещё раз.",
-            ),
-            connectLine(ctx),
-            menuBackLine(ctx, PARENT),
-          ].join("\n\n"),
-        );
-      }
-      await sleep(2500); // let gws exchange the code and write the token before we re-probe
-      invalidate();
-      // A final status is mandatory — always edit the menu message to an explicit outcome, so the
-      // user never has to guess whether the login finished. (The op is short; no working spinner.)
-      if ((await authStatus()) === "ok") {
-        return ctx.flows.screen(
-          st,
-          `${T(
-            `✅ Google account connected. Scopes: ${SCOPES}.`,
-            `✅ Google-аккаунт подключён. Права: ${SCOPES}.`,
-          )}\n\n${menuBackLine(ctx, PARENT)}`,
-        );
-      }
-      return ctx.flows.screen(
+      await ctx.flows.screen(
         st,
-        [
-          T(
-            "The Google account is not connected yet. Tap «Connect» and sign in again.",
-            "Google-аккаунт пока не подключён. Нажми «Подключить» и войди ещё раз.",
-          ),
-          connectLine(ctx),
-          menuBackLine(ctx, PARENT),
-        ].join("\n\n"),
+        T(
+          "⏳ Checking mail, calendar, Drive and tasks…",
+          "⏳ Проверяю почту, календарь, Диск и задачи…",
+        ),
       );
+      const switched = onOldGoogle();
+      inBackground(st, ctx, async (current) => {
+        const relay = auth ? await relayCode(auth.port, query) : null;
+        if (relay?.ok && auth && (await signedIn(auth.pid)))
+          return current() ? finish(st, ctx, switched) : undefined;
+        if (auth) stopAuth(auth.pid);
+        if (!current()) return;
+        // Ссылка прожила своё или код уже использован: сразу новая, без лишнего нажатия.
+        await ctx.flows.screen(
+          st,
+          `${T("That link has expired.", "Та ссылка уже устарела.")}\n\n${preparing(ctx)}`,
+        );
+        await openSignIn(st, ctx, current);
+      });
     },
   },
 };
+
+export default screen;

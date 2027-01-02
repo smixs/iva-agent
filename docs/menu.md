@@ -114,7 +114,9 @@ userbot is opt-in; the full picture, including the anti-ban guardrail:
 
 ## Google Workspace
 
-The **🔗 Google** screen checks for `~/.config/gws/client_secret.json`. Missing, it walks you through console.cloud.google.com — create an OAuth client of type _Desktop app_, download the JSON, and send it into the chat — paste the contents or attach the `.json` file (it's shape-checked and written `0600`). Present, it probes authorization; if you're not signed in yet it shows a **Connect** button that runs the whole sign-in for you — no SSH. `gws auth login` only supports the loopback flow (it waits for the browser to hit `http://localhost:<port>` on the server), which can't complete from a browser on another machine. So Iva starts `gws` itself, sends you the Google consent link, and when you approve and paste the redirect URL back — the one that lands on a `http://localhost:…` page your browser can't load — it replays that callback against the loopback listener locally, finishing the exchange and storing the token. The pasted URL carries a one-time code, so Iva deletes that message and never logs it, then edits the screen to a final status (connected, or retry). What `gws` reaches: Gmail, Calendar, Tasks, Drive, Sheets, Docs.
+The **🔗 Google** screen connects Iva through `gwscli`, Google's official CLI for AI agents, in two steps. Step 1 opens one Google page that creates a personal project, turns on every API and gives a key; you send the downloaded file to the bot. Step 2 is the sign-in link; the last page points at the server's own `127.0.0.1` and does not open, so you copy its address back to the bot. Iva then reads mail, calendar, Drive and tasks once each and says it worked. Both messages are deleted from the chat as soon as they arrive.
+
+The sign-in asks for full access once, and Iva works without confirmations after it. Connected through the former `gws`, you get an offer to switch once a week until February 1, 2027; until you do, the old connection keeps working. Its files stay in `~/.config/gws` for plugins that still call `gws`; **Disconnect** removes both.
 
 ## Timers, Skills, Status
 

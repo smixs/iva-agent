@@ -66,6 +66,7 @@ existing boundary.
    `rich-replies`; button data names the goal id and action. An absent goal
    gets a text reply. The owner's instruction or tap calls `goal close` or
    `goal resume`; a stale button gets the tool's refusal in plain words.
+   The reply that closes a reached goal starts with `<!-- iva:confetti -->`.
    For "правка держится", verify the original install tap agreed to a 7-day
    check and closure on success. A `done` Outcome with daily evidence then
    calls `goal close` in this conversation and tells the owner in one phrase.

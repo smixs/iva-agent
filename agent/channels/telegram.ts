@@ -54,6 +54,7 @@ import {
 } from "../lib/outbox.js";
 import { hasRichButtons } from "../lib/telegram-format.js";
 import {
+  confettiOnce,
   parseTelegramDelivery,
   parseTelegramQuiet,
   telegramSendDidNotConnect,
@@ -159,7 +160,9 @@ export function outboxTransport(
   richReplies: RichReplies,
   silent = false,
   botToken?: string,
+  confetti = false,
 ): OutboxTransport {
+  const effect = confettiOnce(confetti, tg.chatId);
   const failedSend = (method: string, err: unknown, html = false): OutboxAck => {
     const status = err instanceof TelegramSendRejected ? err.status : undefined;
     const code = telegramSendNetworkCode(err);
@@ -187,6 +190,7 @@ export function outboxTransport(
           text: html,
           parse_mode: "HTML",
           ...(silent ? { disable_notification: true } : {}),
+          ...effect(),
         } as TelegramMessageBody & { parse_mode: "HTML" });
         return { ok: true };
       } catch (err) {
@@ -214,6 +218,7 @@ export function outboxTransport(
           ? { message_thread_id: tg.messageThreadId }
           : {}),
         ...(silent ? { disable_notification: true } : {}),
+        ...effect(),
       });
       if (res.ok) return { ok: true };
       const reason = (res.body as { description?: unknown } | null)
@@ -901,7 +906,7 @@ export function createTelegramChannel(
             if (quietEligible && parseTelegramQuiet(data.message).quiet) {
               return;
             }
-            const { text: message, silent } = parseTelegramDelivery(
+            const { text: message, silent, confetti } = parseTelegramDelivery(
               data.message,
               { requireChatReply: !quietEligible },
             );
@@ -930,6 +935,7 @@ export function createTelegramChannel(
                     TELEGRAM_RICH_REPLIES,
                     silent,
                     bot?.token,
+                    confetti,
                   ),
                 ),
             );

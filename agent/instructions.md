@@ -11,6 +11,7 @@ markdown: Outbox delivers it as a rich message. For another allowlisted chat use
 For reminders, `content: "text"` sends ready text when due; `content: "task"` runs a turn then.
 A file goes to the current chat only through `send_file`.
 Silent delivery: `<!-- iva:silent -->` first line — sent without sound.
+Confetti: `<!-- iva:confetti -->` first line — only for a real win: goal reached, account connected.
 No message (fired Reminder task turn only, nothing to tell): `<!-- iva:none -->`
 first line + one-line journal outcome. Plain reminders always deliver; ignored in
 chat and Signal turns.

@@ -1,4 +1,10 @@
-import { NONE_MARKER, SILENT_MARKER, turnMarker } from "eve/core/turn-outcome";
+import {
+  CONFETTI_EFFECT_ID,
+  CONFETTI_MARKER,
+  NONE_MARKER,
+  SILENT_MARKER,
+  turnMarker,
+} from "eve/core/turn-outcome";
 
 // A 4xx refusal is definitive, except a timeout. A 5xx or an unexpected response
 // may come from an intermediary after Telegram took the write.
@@ -25,20 +31,41 @@ export function telegramSendDidNotConnect(code: string | undefined): boolean {
 
 /** Extract the delivery choice from a model reply before it reaches the Outbox. */
 export function parseTelegramDelivery(
-  message: string,
+  raw: string,
   { requireChatReply = false } = {},
-): { text: string; silent: boolean } {
+): { text: string; silent: boolean; confetti: boolean } {
+  const confetti = raw.includes(CONFETTI_MARKER);
+  const message = confetti
+    ? raw.replaceAll(CONFETTI_MARKER, "").replace(/^\s*\n/u, "")
+    : raw;
   const choice = turnMarker(message);
-  if (!choice) return { text: message, silent: false };
+  if (!choice) return { text: message, silent: false, confetti };
   if (choice.marker === SILENT_MARKER)
-    return { text: choice.body, silent: true };
+    return { text: choice.body, silent: true, confetti };
   // In an ordinary chat a leading none cannot cancel the reply (ADR-0030).
   // Never forward a prefixed journal entry, even in that chat.
   const text =
     requireChatReply && choice.index === 0 && !choice.body.includes(SILENT_MARKER)
       ? choice.body
       : "";
-  return { text, silent: false };
+  return { text, silent: false, confetti };
+}
+
+/**
+ * The confetti field for the first send of a reply, then nothing. Telegram plays the effect once
+ * per message and refuses it outside a private chat, so later chunks and the fallback after a
+ * refusal go without it.
+ */
+export function confettiOnce(
+  confetti: boolean,
+  chatId: unknown,
+): () => { message_effect_id?: string } {
+  let left = confetti && Number(chatId) > 0;
+  return () => {
+    if (!left) return {};
+    left = false;
+    return { message_effect_id: CONFETTI_EFFECT_ID };
+  };
 }
 
 /** Explicit silence in a colleague chat or a Reminder turn. */

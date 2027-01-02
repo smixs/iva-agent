@@ -70,7 +70,7 @@ The bridge long-polls Telegram, so no public HTTPS, domain or webhook is needed.
 - **Decision cards** — what you chose, when and why; old versions stay in a dated History.
 - **[Tasks](docs/tasks.md) & reminders** — priorities, due dates and a daily brief.
 - **Web search** — four pluggable providers: Tavily, Exa, Parallel or Brave.
-- **Google Workspace** — Gmail, Calendar, Drive, Sheets, Docs and Tasks from chat via the `gws` CLI; installed for you, with a guided key setup right in the conversation.
+- **Google Workspace** — Gmail, Calendar, Drive, Sheets, Docs and Tasks from chat through Google's official CLI for AI agents; installed for you, connected in two steps right in the conversation.
 - **Skills & MCP** — drop one file to add a procedure or connect an MCP server; keys stay in `.env`.
 - **Personal Telegram — userbot** — read and send from your _own_ account, not just the bot; connect by chat (QR, no terminal). Opt-in, **at your own risk**. A server-side anti-ban guardrail (FloodWait compliance + randomized pacing + circuit-breaker) is enforced, not just advised. [Details](docs/userbot.md).
 - **Safe to forward** — forwarded text, captions and voice transcripts pass an injection screen before the model reads them. A flagged message or transcript reaches the model tagged as data rather than as an instruction; for media captions the screen runs but the tag does not travel with it yet.

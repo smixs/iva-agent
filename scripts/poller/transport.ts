@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-base-to-string -- Telegram payload fields retain source-compatible permissive coercion. */
 import { execFile } from "node:child_process";
-import { screenPayload } from "../lib/telegram-buttons.ts";
+import { readFile } from "node:fs/promises";
+import { classicScreen, screenPayload } from "../lib/telegram-buttons.ts";
 import { redactTelegramBody } from "../lib/notice.ts";
 import { API, TOKEN, log } from "./config.ts";
 import { serviceManager } from "../lib/service-manager.ts";
@@ -167,6 +168,43 @@ async function edit(
   }
 }
 
+/**
+ * A screen with a picture above its text: the picture ships with Iva, so it is uploaded, and the
+ * screen's text and buttons become its caption and keyboard. Null when the file is missing or
+ * Telegram refused — the caller then shows the same screen as text.
+ */
+async function sendPictureScreen(
+  chatId: number | string,
+  file: string,
+  markdown: string,
+): Promise<number | null> {
+  try {
+    const { text, reply_markup } = classicScreen(markdown);
+    const { caption } = await redactTelegramBody({ caption: text });
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    form.set("caption", caption);
+    if (reply_markup) form.set("reply_markup", JSON.stringify(reply_markup));
+    form.set(
+      "photo",
+      new Blob([new Uint8Array(await readFile(file))], { type: "image/png" }),
+      "step.png",
+    );
+    const res = await fetch(`${API}/sendPhoto`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(20_000),
+    });
+    const data = (await res.json()) as TelegramResponse;
+    if (!data.ok)
+      throw new Error(String(data.description || "sendPhoto failed"));
+    return (data.result as { message_id?: number }).message_id ?? null;
+  } catch (error) {
+    log("picture screen failed:", errorMessage(error));
+    return null;
+  }
+}
+
 const sc = (...args: string[]) =>
   new Promise<boolean>((resolve) =>
     serviceManager() === "launchd"
@@ -174,4 +212,4 @@ const sc = (...args: string[]) =>
       : execFile("systemctl", ["--user", ...args], (err) => resolve(!err)),
   );
 
-export { tg, downloadTelegramFile, reply, edit, sc };
+export { tg, downloadTelegramFile, reply, edit, sc, sendPictureScreen };

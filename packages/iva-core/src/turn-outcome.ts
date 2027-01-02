@@ -6,6 +6,10 @@ export type TurnOutcome =
 
 export const NONE_MARKER = "<!-- iva:none -->";
 export const SILENT_MARKER = "<!-- iva:silent -->";
+/** The reply arrives with Telegram confetti (private chat only). */
+export const CONFETTI_MARKER = "<!-- iva:confetti -->";
+/** Telegram's `message_effect_id` for confetti. */
+export const CONFETTI_EFFECT_ID = "5046509860389126442";
 
 /** A draft may be glued to a marker. Silence wins even if both choices occur. */
 export function turnMarker(text: string) {

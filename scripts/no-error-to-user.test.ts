@@ -65,6 +65,7 @@ const SYSTEM_PATHS: Readonly<Record<string, PathClass>> = {
   "scripts/lib/menu/index.ts": "screen",
   "scripts/lib/notice-policy.ts": "notice",
   "scripts/lib/telegram-send.ts": "transport",
+  "scripts/lib/confetti.ts": "screen",
   "scripts/lib/telegram-status.ts": "screen",
   "scripts/lib/tg-flow.ts": "screen",
   "scripts/lib/update-check.ts": "notice",

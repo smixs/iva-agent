@@ -45,6 +45,7 @@ GWS_TARBALL_SHA256="b3d415a6d1b09589b13f6a71451d3d3927c4dc4701822d6aae549f8ff8f3
 GWS_MUSL_RELEASE="https://github.com/googleworkspace/cli/releases/download/v0.22.5"
 GWS_MUSL_X86_64_SHA256="4db473dde4b1ab872e4ff35d769b0d4af1f1a6441a605e79d5cf8ada9c87e920"
 GWS_MUSL_AARCH64_SHA256="e700fe63524932b10ec2130b47ece90aa850e66005fe52ccfc4cf8767bf9919a"
+GWSCLI_BASE_URL="https://dl.google.com/workspace-cli"
 CHECKSUM_MISMATCH_RC=86
 VERIFIED_DOWNLOAD_DIR=""
 VERIFIED_DOWNLOAD=""
@@ -163,12 +164,37 @@ install_gws() {
   return 1
 }
 
+# Google's official Workspace CLI for AI agents. Google publishes only the current build, with no
+# versioned URL and no checksum, so there is nothing to pin: the bytes come over HTTPS from
+# dl.google.com, and the binary has to run here before it replaces the installed one.
+install_gwscli() {
+  local bin="$1/bin" platform staged
+  case "$(uname -s)/$(uname -m)" in
+    Linux/x86_64|Linux/amd64) platform=linux ;;
+    Linux/aarch64|Linux/arm64) platform=linux_arm64 ;;
+    Darwin/arm64) platform=macos_silicon ;;
+    Darwin/x86_64) platform=macos_intel ;;
+    *) return 1 ;;
+  esac
+  mkdir -p "$bin" && staged="$(mktemp "$bin/.gwscli.XXXXXX")" || return
+  if curl -fsSL "$GWSCLI_BASE_URL/$platform/gwscli" -o "$staged" \
+    && chmod 755 "$staged" && "$staged" version && mv -f "$staged" "$bin/gwscli"; then
+    return 0
+  fi
+  rm -f "$staged"
+  return 1
+}
+
 # Internal updater entry: exactly the same pins, download and checksum as installation.
 # Runs before setup, repository discovery, units or service changes.
 if [ "${1:-}" = --update-gws ]; then
   [ "$#" -eq 2 ] || exit 2
-  install_gws "$2"
-  exit "$?"
+  gwscli_rc=0
+  install_gwscli "$2" || gwscli_rc=$?
+  # The former CLI stays current until February 1, 2027: owners who have not switched and
+  # plugins that call `gws` still work through it.
+  install_gws "$2" || exit "$?"
+  exit "$gwscli_rc"
 fi
 
 INSTALL_DIR="${INSTALL_DIR:-$HOME/iva}"
@@ -1135,7 +1161,7 @@ else
   if run_stage "$(t "Installing Google Workspace CLI" "Ставлю Google Workspace CLI")" "$(t "gws installed" "gws установлен")" \
     install_gws "$HOME/.local" \
     && command -v gws >/dev/null 2>&1; then
-    ok "$(t "gws ready — connect Google later: message the bot \"connect Google\"" "gws готов — Google подключишь позже: напиши боту «подключи Google»")"
+    ok "$(t "gws ready" "gws готов")"
   else
     gws_rc=$?
     if [ "$gws_rc" -eq "$CHECKSUM_MISMATCH_RC" ]; then
@@ -1143,6 +1169,17 @@ else
     fi
     warn "$(t "couldn't install gws — Google-service tasks unavailable, everything else works (retry: run install.sh again)" "не удалось поставить gws — задачи с Google-сервисами недоступны, остальное работает (повторить: снова запустить install.sh)")"
   fi
+fi
+
+# 5d. Google's official CLI (`gwscli`), the one Iva connects Google through.
+CURRENT_STEP="gwscli"
+if command -v gwscli >/dev/null 2>&1 && gwscli version >/dev/null 2>&1; then
+  ok "$(t "gwscli already installed" "gwscli уже установлен")"
+elif run_stage "$(t "Installing Google's official CLI" "Ставлю официальную программу Google")" "$(t "gwscli installed" "gwscli установлен")" \
+  install_gwscli "$HOME/.local"; then
+  ok "$(t "Google is ready to connect: message the bot \"connect Google\"" "Google можно подключать: напиши боту «подключи Google»")"
+else
+  warn "$(t "couldn't install gwscli — Google tasks unavailable, everything else works (retry: run install.sh again)" "не удалось поставить gwscli — задачи с Google недоступны, остальное работает (повторить: снова запустить install.sh)")"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────

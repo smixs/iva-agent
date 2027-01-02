@@ -54,7 +54,7 @@ function bashHead(command: string): string {
   if (!HEAD.test(program) || READING_HEADS.has(program)) return "";
   const second = words[0] ?? "";
   const sub =
-    /^(gws|tg|iva|gh|git|npm|bun)$/u.test(program) &&
+    /^(gwscli|gws|tg|iva|gh|git|npm|bun)$/u.test(program) &&
     /^[a-z][a-z0-9-]{0,19}$/u.test(second) &&
     !/^[0-9a-f]{12,}$/u.test(second);
   const head = program + (sub ? ` ${second}` : "");
